@@ -2856,17 +2856,6 @@ private struct SubpostListSheet: View {
                 } else {
                     ScrollView {
                         LazyVStack(spacing: 0) {
-                            GeometryReader { proxy in
-                                Color.clear.preference(
-                                    key: SubpostSheetScrollTopPreferenceKey.self,
-                                    value: Optional(proxy.frame(
-                                        in: .named(SubpostSheetScrollCoordinateSpace.name)
-                                    ).minY)
-                                )
-                            }
-                            .frame(height: 0)
-                            .accessibilityHidden(true)
-
                             ReaderCard(
                                 showsDivider: false,
                                 contentBottomPadding: ThreadPostMetadataPlacement.standaloneReply.cardBottomPadding
@@ -2973,8 +2962,7 @@ private struct SubpostListSheet: View {
                         }
                         .readableWidth()
                     }
-                    .coordinateSpace(name: SubpostSheetScrollCoordinateSpace.name)
-                    .subpostSheetLegacyScrollTelemetry()
+                    .subpostSheetScrollTelemetry()
                     .background(TiebaPureTheme.ColorToken.readerGroupedBackground)
                 }
                 }
@@ -3460,6 +3448,7 @@ private extension View {
             presentationDetents([.large])
                 .presentationDragIndicator(.hidden)
                 .presentationBackground(.clear)
+                .presentationContentInteraction(.scrolls)
                 .interactiveDismissDisabled()
         } else {
             presentationDetents([.large])
