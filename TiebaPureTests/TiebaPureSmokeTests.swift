@@ -2037,6 +2037,46 @@ final class TiebaPureSmokeTests: XCTestCase {
     }
 
     @MainActor
+    func testImagePreviewMeasurementViewCannotDisplaceMountedThumbnail() {
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+        let controller = UIViewController()
+        window.rootViewController = controller
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true }
+
+        let identity = "fixture-measured-image"
+        let anchor = ImagePreviewSourceAnchor(sourceIdentity: identity)
+        let thumbnail = ImagePreviewSourceView()
+        thumbnail.frame = CGRect(x: 24, y: 100, width: 96, height: 180)
+        controller.view.addSubview(thumbnail)
+        let image = UIGraphicsImageRenderer(size: CGSize(width: 4, height: 4)).image {
+            $0.cgContext.fill(CGRect(x: 0, y: 0, width: 4, height: 4))
+        }
+        anchor.attach(thumbnail, sourceIdentity: identity)
+        anchor.store(image: image, sourceIdentity: identity)
+        let token = anchor.transitionToken
+        // SwiftUI may build a second, off-window representation for measurement.
+        let measurement = ImagePreviewSourceView()
+        anchor.attach(measurement, sourceIdentity: identity)
+
+        XCTAssertTrue(thumbnail.image === image)
+        XCTAssertTrue(anchor.transitionSourceView(token: token) === thumbnail)
+        XCTAssertNotNil(anchor.frameInWindow)
+        anchor.clearImage(sourceIdentity: identity)
+        XCTAssertNil(thumbnail.image)
+        XCTAssertNil(measurement.image)
+        anchor.store(image: image, sourceIdentity: identity)
+        XCTAssertTrue(thumbnail.image === image)
+
+        anchor.detach(measurement, sourceIdentity: identity)
+        XCTAssertTrue(anchor.view === thumbnail)
+        XCTAssertTrue(anchor.transitionSourceView(token: token) === thumbnail)
+        anchor.prepareForReuse(sourceIdentity: "next-image")
+        XCTAssertNil(thumbnail.image)
+        XCTAssertNil(anchor.transitionSourceView(token: token))
+    }
+
+    @MainActor
     func testImagePreviewSourceReaderMovesReusedViewBetweenAnchorAndIdentity() {
         let firstIdentity = "fixture-reused-image-a"
         let secondIdentity = "fixture-reused-image-b"
