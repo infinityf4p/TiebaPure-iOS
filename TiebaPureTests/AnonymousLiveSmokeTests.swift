@@ -56,6 +56,7 @@ final class AnonymousLiveSmokeTests: XCTestCase {
         XCTAssertTrue(threads.contains { $0.author.id > 0 && !$0.author.displayName.isEmpty })
     }
 
+    @MainActor
     func testAnonymousTargetedFloorAndAllNestedPages() async throws {
         guard ProcessInfo.processInfo.environment["RUN_ANONYMOUS_LIVE_SMOKE"] == "1" else {
             throw XCTSkip("仅在手动启用时读取公开楼层。")
@@ -75,7 +76,7 @@ final class AnonymousLiveSmokeTests: XCTestCase {
         let post = try XCTUnwrap(page.posts.first { $0.id == postID })
         XCTAssertEqual(post.floor, 9)
         XCTAssertEqual(post.author.id, page.thread.author.id)
-        var ids = Set<UInt64>()
+        var replies: [Subpost] = []
         var sizes: [Int] = []
         var next: Int? = 1
         while let number = next, sizes.count < 10 {
@@ -83,13 +84,30 @@ final class AnonymousLiveSmokeTests: XCTestCase {
                 account: nil, threadID: threadID, postID: postID, forumID: page.forum.id, page: number
             )
             sizes.append(loaded.items.count)
-            ids.formUnion(loaded.items.map(\.id))
+            replies.mergePage(loaded.items, replacing: false)
             next = loaded.nextPage
         }
-        print("Public nested reply page sizes \(sizes), unique \(ids.count), expected \(post.subpostCount)")
+        print("Public nested reply page sizes \(sizes), unique \(replies.count), expected \(post.subpostCount)")
         XCTAssertNil(next)
         XCTAssertGreaterThan(sizes.count, 1)
-        XCTAssertGreaterThanOrEqual(ids.count, post.subpostCount)
+        XCTAssertGreaterThanOrEqual(replies.count, post.subpostCount)
+
+        // Validate the selected floor and its replies on disk without fetching
+        // the entire public thread or touching the app's saved library.
+        let main = try XCTUnwrap(ThreadPageMainPostPolicy.mainPost(in: page))
+        let sample = SavedThreadSnapshot(
+            thread: page.thread, forum: page.forum,
+            posts: [SavedThreadPost(post: main, subposts: []), SavedThreadPost(post: post, subposts: replies)],
+            savedAt: Date()
+        )
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        try SavedThreadStore(baseDirectoryURL: directory).save(sample)
+        let reopened = try XCTUnwrap(SavedThreadStore(baseDirectoryURL: directory).entries.first)
+        let saved = try XCTUnwrap(reopened.posts.first { $0.id == postID })
+        XCTAssertEqual(saved.subposts.map(\.id), replies.map(\.id))
+        print("Reopened \(saved.subposts.count) children, \(saved.subposts.filter { $0.floor == 0 }.count) unnumbered")
     }
 
     func testAnonymousDescendingRepliesStartFromLatestPage() async throws {

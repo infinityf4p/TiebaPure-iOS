@@ -18,6 +18,32 @@ final class SavedThreadTests: XCTestCase {
         XCTAssertEqual(snapshot.subpostCount, 2)
     }
 
+    func testUnnumberedNestedRepliesSurviveCaptureAndReopenInServerOrder() async throws {
+        let snapshot = try await SavedThreadCaptureService(api: FixtureTiebaAPI(scenario: .unnumberedSubposts)).capture(
+            account: nil, threadID: FixtureTiebaAPI.threads[0].id, forumID: FixtureTiebaAPI.forum.id
+        )
+        let directory = try makeTemporaryDirectory()
+        try SavedThreadStore(baseDirectoryURL: directory).save(snapshot)
+        let reopened = try XCTUnwrap(SavedThreadStore(baseDirectoryURL: directory).entries.first)
+        let items = try XCTUnwrap(reopened.posts.last?.subposts)
+        XCTAssertEqual(items.map(\.id), (1...35).map { UInt64(4_000 - $0) })
+        XCTAssertTrue(items.allSatisfy { $0.floor == 0 })
+        XCTAssertEqual(reopened.posts.last?.displayPost.subpostCount, 35)
+    }
+
+    func testValidationRejectsNegativeChildFloorZeroIDAndUnnumberedParent() async throws {
+        let original = try await capturedSnapshot()
+        var invalid = original
+        invalid.posts[1].subposts[0].floor = -1
+        XCTAssertThrowsError(try invalid.validated())
+        invalid = original
+        invalid.posts[1].subposts[0].id = 0
+        XCTAssertThrowsError(try invalid.validated())
+        invalid = original
+        invalid.posts[1].post.floor = 0
+        XCTAssertThrowsError(try invalid.validated())
+    }
+
     func testStoreRoundTripsAndUpdatesExistingThreadAtomically() async throws {
         let directory = FileManager.default.temporaryDirectory
             .appendingPathComponent(UUID().uuidString, isDirectory: true)
