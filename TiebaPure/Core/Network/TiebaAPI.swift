@@ -44,12 +44,15 @@ struct TiebaAPI: TiebaAPIService {
         }
         try Task.checkCancellation()
 
-        if let account = account(from: loginResponse, nickname: nickname, cookies: cookies) {
+        // A rejected client response may still contain stale identity and token fields.
+        // A successful token-only response remains useful with a verified web identity.
+        let acceptedLogin = loginResponse.flatMap { $0.canSupplyIdentity ? $0 : nil }
+        if let account = account(from: acceptedLogin, nickname: nickname, cookies: cookies) {
             return account
         }
 
         let webInfo = try await webMyInfo(cookies: cookies)
-        guard let account = account(from: webInfo, fallbackTBS: loginResponse?.anti?.tbs, cookies: cookies) else {
+        guard let account = account(from: webInfo, fallbackTBS: acceptedLogin?.anti?.tbs, cookies: cookies) else {
             throw LoginValidationError.missingAccountInfo
         }
         return account
@@ -131,9 +134,8 @@ struct TiebaAPI: TiebaAPIService {
         cookies: BaiduCookies
     ) -> Account? {
         guard let user = login?.user,
-              let tbs = login?.anti?.tbs,
-              user.id.isEmpty == false,
-              tbs.isEmpty == false else {
+              let tbs = firstNonEmpty(login?.anti?.tbs).nonEmpty,
+              user.id.isEmpty == false else {
             return nil
         }
 
@@ -155,9 +157,10 @@ struct TiebaAPI: TiebaAPIService {
         fallbackTBS: String?,
         cookies: BaiduCookies
     ) -> Account? {
-        guard let data = webInfo.data,
+        guard (webInfo.no ?? 0) == 0, let data = webInfo.data,
               data.isLogin != false,
               let uid = firstNonEmpty(data.uid, data.id).nonEmpty,
+              (Int64(uid) ?? 0) > 0,
               let tbs = firstNonEmpty(fallbackTBS, data.tbs, data.itbTbs).nonEmpty else {
             return nil
         }
@@ -196,7 +199,7 @@ struct LoginResponseDTO: Decodable {
 
         init(from decoder: Decoder) throws {
             let container = try decoder.container(keyedBy: CodingKeys.self)
-            id = container.decodeStringIfPresent(forKey: .id) ?? ""
+            id = container.decodeStringIfPresent(forKey: .id)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
             name = container.decodeStringIfPresent(forKey: .name) ?? ""
             portrait = container.decodeStringIfPresent(forKey: .portrait) ?? ""
         }
@@ -220,6 +223,14 @@ struct LoginResponseDTO: Decodable {
     var errorCode: String?
     var errorMessage: String?
 
+    var statusCode: Int { Int(errorCode ?? "0") ?? -1 }
+
+    var canSupplyIdentity: Bool {
+        guard statusCode == 0 else { return false }
+        guard let id = user?.id, !id.isEmpty else { return true }
+        return (Int64(id) ?? 0) > 0
+    }
+
     enum CodingKeys: String, CodingKey {
         case user
         case anti
@@ -231,7 +242,9 @@ struct LoginResponseDTO: Decodable {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         user = try? container.decodeIfPresent(User.self, forKey: .user)
         anti = try? container.decodeIfPresent(Anti.self, forKey: .anti)
-        errorCode = container.decodeStringIfPresent(forKey: .errorCode)
+        errorCode = container.contains(.errorCode)
+            ? (container.decodeStringIfPresent(forKey: .errorCode) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            : nil
         errorMessage = container.decodeStringIfPresent(forKey: .errorMessage)
     }
 }
@@ -293,8 +306,14 @@ struct WebMyInfoResponseDTO: Decodable {
             tbs = container.decodeStringIfPresent(forKey: .tbs)
             itbTbs = container.decodeStringIfPresent(forKey: .itbTbs)
             isLogin = try? container.decodeIfPresent(Bool.self, forKey: .isLogin)
-            if isLogin == nil, let text = container.decodeStringIfPresent(forKey: .isLogin) {
-                isLogin = text != "0" && text.lowercased() != "false"
+            if isLogin == nil, container.contains(.isLogin) {
+                let text = container.decodeStringIfPresent(forKey: .isLogin)?
+                    .trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                switch text {
+                case "1", "true": isLogin = true
+                case "0", "false": isLogin = false
+                default: throw LoginValidationError.missingAccountInfo
+                }
             }
         }
     }
@@ -302,6 +321,23 @@ struct WebMyInfoResponseDTO: Decodable {
     var no: Int?
     var error: String?
     var data: DataDTO?
+
+    private enum CodingKeys: String, CodingKey {
+        case no, error, data
+    }
+
+    init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        if values.contains(.no) {
+            guard let code = values.decodeStringIfPresent(forKey: .no),
+                  let parsed = Int(code.trimmingCharacters(in: .whitespacesAndNewlines)) else {
+                throw LoginValidationError.missingAccountInfo
+            }
+            no = parsed
+        }
+        error = values.decodeStringIfPresent(forKey: .error)
+        data = try values.decodeIfPresent(DataDTO.self, forKey: .data)
+    }
 }
 
 enum LoginValidationError: Error, Equatable, CustomStringConvertible {

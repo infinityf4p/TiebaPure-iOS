@@ -352,25 +352,16 @@ extension TiebaAPI {
                 baiduID: account.baiduID ?? ""
             )
             try Task.checkCancellation()
-            let code = Int(response.errorCode ?? "0") ?? 0
-            if code == 0 {
-                let tbs = response.anti?.tbs.trimmingCharacters(
-                    in: CharacterSet.whitespacesAndNewlines
-                ) ?? ""
-                if tbs.isEmpty == false {
-                    return tbs
-                }
-                clientError = TiebaMutationError.missingTBS
-            } else {
-                do {
-                    try TiebaResponseValidator.validate(
-                        code: code,
-                        message: response.errorMessage ?? ""
-                    )
-                } catch {
-                    clientError = error
-                }
+            try TiebaResponseValidator.validate(
+                code: response.statusCode,
+                message: response.errorMessage ?? ""
+            )
+            if response.canSupplyIdentity,
+               let tbs = response.anti?.tbs.trimmingCharacters(in: .whitespacesAndNewlines),
+               !tbs.isEmpty {
+                return tbs
             }
+            clientError = TiebaMutationError.missingTBS
         } catch is CancellationError {
             throw CancellationError()
         } catch {
@@ -395,6 +386,7 @@ extension TiebaAPI {
                 throw TiebaAPIError.sessionExpired(code: 4, message: "网页登录状态已失效")
             }
 
+            try TiebaResponseValidator.validate(code: webInfo.no ?? 0, message: webInfo.error ?? "")
             if let data = webInfo.data {
                 for candidate in [data.tbs, data.itbTbs] {
                     let tbs = candidate?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
