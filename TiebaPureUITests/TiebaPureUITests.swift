@@ -5678,8 +5678,17 @@ final class TiebaPureUITests: XCTestCase {
         )
         XCTAssertTrue(app.buttons["搜索本吧"].exists)
         XCTAssertTrue(waitForHittable(app.buttons["搜索本吧"], expected: true, timeout: 5))
-        XCTAssertTrue(app.buttons["forum-more-menu"].exists)
-        XCTAssertTrue(waitForHittable(app.buttons["forum-more-menu"], expected: true, timeout: 5))
+        // iOS 18 can report the outer SwiftUI Menu as non-hittable even
+        // when its inner button accepts the tap. Verify the actual actions.
+        let more = app.buttons["forum-more-menu"]
+        XCTAssertTrue(more.waitForExistence(timeout: 5))
+        XCTAssertTrue(app.frame.contains(more.frame))
+        more.tap()
+        let refresh = app.buttons["刷新"]
+        XCTAssertTrue(refresh.waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["屏蔽测试吧"].exists)
+        refresh.tap()
+        XCTAssertTrue(refresh.waitForNonExistence(timeout: 5))
 
         let pinnedThread = app.buttons["默认折叠的置顶测试帖"]
         XCTAssertFalse(pinnedThread.exists, "置顶内容默认必须折叠")
