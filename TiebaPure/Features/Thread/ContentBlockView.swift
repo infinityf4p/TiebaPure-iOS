@@ -1214,7 +1214,7 @@ struct InlineContentText: UIViewRepresentable {
         var onOpenUser: ((UserSummary) -> Void)?
         var onPlainTextTap: (() -> Void)?
         private var observedArtworkImageNames: Set<String> = []
-        private var artworkNotificationToken: NSObjectProtocol?
+        private var artworkObservation: MainQueueObservation?
         private var rerenderArtwork: (() -> Void)?
         private var cachedRenderKey: RenderKey?
         private var cachedRenderedContent: RenderedContent?
@@ -1228,10 +1228,6 @@ struct InlineContentText: UIViewRepresentable {
             self.onPlainTextTap = onPlainTextTap
         }
 
-        deinit {
-            stopObservingArtwork()
-        }
-
         func observeArtwork(
             imageNames: Set<String>,
             rerender: @escaping () -> Void
@@ -1239,21 +1235,15 @@ struct InlineContentText: UIViewRepresentable {
             observedArtworkImageNames = imageNames
             rerenderArtwork = rerender
             guard imageNames.isEmpty == false else {
-                stopObservingArtwork()
+                artworkObservation = nil
                 return
             }
-            guard artworkNotificationToken == nil else { return }
-            artworkNotificationToken = NotificationCenter.default.addObserver(
-                forName: TiebaEmoticonArtwork.didChangeNotification,
-                object: nil,
-                queue: .main
-            ) { [weak self] notification in
-                guard let self,
-                      self.observedArtworkImageNames.isDisjoint(
-                        with: TiebaEmoticonArtwork.imageNames(from: notification)
-                      ) == false else {
-                    return
-                }
+            guard artworkObservation == nil else { return }
+            artworkObservation = MainQueueObservation(
+                TiebaEmoticonArtwork.didChangeNotification,
+                extract: { TiebaEmoticonArtwork.imageNames(from: $0) }
+            ) { [weak self] changed in
+                guard let self, !self.observedArtworkImageNames.isDisjoint(with: changed) else { return }
                 self.invalidateRenderedContent()
                 self.rerenderArtwork?()
             }
@@ -1288,18 +1278,11 @@ struct InlineContentText: UIViewRepresentable {
         /// Called when the representable goes away, so a late artwork
         /// notification cannot redraw this run into a view another row now owns.
         func detachFromTextView() {
-            stopObservingArtwork()
+            artworkObservation = nil
             rerenderArtwork = nil
             observedArtworkImageNames = []
             onOpenLink = nil
             textView = nil
-        }
-
-        private func stopObservingArtwork() {
-            if let artworkNotificationToken {
-                NotificationCenter.default.removeObserver(artworkNotificationToken)
-                self.artworkNotificationToken = nil
-            }
         }
 
         // UITextView activates links from its own recognizers. A second tap

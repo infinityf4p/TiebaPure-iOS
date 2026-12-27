@@ -84,6 +84,7 @@
 		560E7C25470B13349BE24055 /* ContentBlock.swift in Sources */ = {isa = PBXBuildFile; fileRef = EDD67FF51E0529813111A68A /* ContentBlock.swift */; };
 		568856E8203C6DDBCBD7F027 /* PbFloor_PbFloorRequest.pb.swift in Sources */ = {isa = PBXBuildFile; fileRef = 532EEE9965373A3008560F53 /* PbFloor_PbFloorRequest.pb.swift */; };
 		5A56CE0B756E52E025521190 /* Error.pb.swift in Sources */ = {isa = PBXBuildFile; fileRef = 221856558BEBEBF7F21F19A9 /* Error.pb.swift */; };
+		5AB67C0BC2FCC06598163CDA /* MainQueueObservation.swift in Sources */ = {isa = PBXBuildFile; fileRef = A66147906A22A92716974E6F /* MainQueueObservation.swift */; };
 		5B4467804B2B693EBB8D89D6 /* PostRowView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8ADF8B92CA2483FCA22CEEE6 /* PostRowView.swift */; };
 		5B9AC5C434DB275F2F83B65F /* ContentSubmissionChallengeTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = DDE6112C89D517C91A860C0B /* ContentSubmissionChallengeTests.swift */; };
 		5BC60D81A144316FA7381D09 /* LegacyScrollTelemetry.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9DC309A0384A60EB41BF7B46 /* LegacyScrollTelemetry.swift */; };
@@ -118,6 +119,7 @@
 		85EFBF3494B6DBAE4707E464 /* TiebaPostingBootstrapTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2792F6DFB423B6000542ADFB /* TiebaPostingBootstrapTests.swift */; };
 		884DB9F5E1CF43887524D6EC /* ForumMapper.swift in Sources */ = {isa = PBXBuildFile; fileRef = ED135C7D7263C882A3B2FF09 /* ForumMapper.swift */; };
 		89331B1C9CEFD4999D01A906 /* AppEnvironment.swift in Sources */ = {isa = PBXBuildFile; fileRef = 22D652931311ACE40A9A096D /* AppEnvironment.swift */; };
+		8936F0FFF6521F83EBF5AC92 /* AudioSessionEvent.swift in Sources */ = {isa = PBXBuildFile; fileRef = F9057F3E1A748D756FEEA0FC /* AudioSessionEvent.swift */; };
 		89CFC3B17B93F48527220A39 /* PersistencePrimitives.swift in Sources */ = {isa = PBXBuildFile; fileRef = 511250E8EAC9A3A1E00A990B /* PersistencePrimitives.swift */; };
 		8CF348082F0201BCE9ED6E27 /* ForumThreadsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0060EA54C03E209E46FB2C40 /* ForumThreadsView.swift */; };
 		8D25383D8C4B4FEFBBDCB658 /* OpenInTiebaPure.js in Resources */ = {isa = PBXBuildFile; fileRef = 3C4F59298557DEA63197CAA5 /* OpenInTiebaPure.js */; };
@@ -410,6 +412,7 @@
 		9F1C4599FA7188B0D810AE19 /* UserProfileMutationTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = UserProfileMutationTests.swift; sourceTree = "<group>"; };
 		9F66E0D4FBBBBF5F6DA8C979 /* HomeNavigationTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HomeNavigationTests.swift; sourceTree = "<group>"; };
 		A37648A3CE4B69FBC511A204 /* ContentDraftCodecPolicyTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ContentDraftCodecPolicyTests.swift; sourceTree = "<group>"; };
+		A66147906A22A92716974E6F /* MainQueueObservation.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MainQueueObservation.swift; sourceTree = "<group>"; };
 		A87CD00DD298F86614F66AAD /* Lbs.pb.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Lbs.pb.swift; sourceTree = "<group>"; };
 		A8FC3906D642656961F9DAE4 /* ContentSubmissionCoordinator.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ContentSubmissionCoordinator.swift; sourceTree = "<group>"; };
 		AABE9716DCC2C5720A003041 /* VideoPlayerView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VideoPlayerView.swift; sourceTree = "<group>"; };
@@ -468,6 +471,7 @@
 		EFE6592A34B15BF182198BFA /* ContentDraftFilePersistenceTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ContentDraftFilePersistenceTests.swift; sourceTree = "<group>"; };
 		F159C859125D33A23786365A /* LoginWebView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LoginWebView.swift; sourceTree = "<group>"; };
 		F2419465F1782FB4E2EF7638 /* TiebaPureTests.xctest */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.cfbundle; path = TiebaPureTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
+		F9057F3E1A748D756FEEA0FC /* AudioSessionEvent.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AudioSessionEvent.swift; sourceTree = "<group>"; };
 		FB433765723C53B6E8A6CA9B /* TiebaPureUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TiebaPureUITests.swift; sourceTree = "<group>"; };
 		FB7052589118D7A5827C4467 /* PostMapper.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PostMapper.swift; sourceTree = "<group>"; };
 		FD087D4F0E7FA8246D26D8CB /* Media.pb.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Media.pb.swift; sourceTree = "<group>"; };
@@ -732,8 +736,10 @@
 		83CD19E2D26B92FC58D823F0 /* State */ = {
 			isa = PBXGroup;
 			children = (
+				F9057F3E1A748D756FEEA0FC /* AudioSessionEvent.swift */,
 				A8FC3906D642656961F9DAE4 /* ContentSubmissionCoordinator.swift */,
 				88E584A15854A6EEB4753F0B /* ForumSignCoordinator.swift */,
+				A66147906A22A92716974E6F /* MainQueueObservation.swift */,
 				703A3E007139EC93BECB057F /* OwnThreadMutationState.swift */,
 				2E5B4C5570D72B5D840721B1 /* SocialMutationCoordinator.swift */,
 				B9718D80CC5DA7EC934BCFEB /* SocialRelationshipState.swift */,
@@ -1151,6 +1157,7 @@
 				89331B1C9CEFD4999D01A906 /* AppEnvironment.swift in Sources */,
 				42DE9B83B9572D1EA986C997 /* AppPersistence.swift in Sources */,
 				F91AF0FEAF078DC66EA3C184 /* AppPosInfo.pb.swift in Sources */,
+				8936F0FFF6521F83EBF5AC92 /* AudioSessionEvent.swift in Sources */,
 				C093E45405F12EC29B1F62B5 /* AuthSession.swift in Sources */,
 				B0A89B13400DEB2576E1A025 /* AvatarView.swift in Sources */,
 				4979452A9C2D300494708927 /* Blocklist.swift in Sources */,
@@ -1198,6 +1205,7 @@
 				48D079846A66652EED2BC55A /* LoginView.swift in Sources */,
 				4CC783BD1274CE79745DE038 /* LoginWebView.swift in Sources */,
 				1D73C1F9246A5740B5D63601 /* LogoutCoordinator.swift in Sources */,
+				5AB67C0BC2FCC06598163CDA /* MainQueueObservation.swift in Sources */,
 				3350633EF8736792C66DA2B4 /* MeView.swift in Sources */,
 				4121F3AF9F06FDC97D3C39C1 /* Media.pb.swift in Sources */,
 				DB2E0B012007D19C5D4F3B9D /* MediaGridView.swift in Sources */,

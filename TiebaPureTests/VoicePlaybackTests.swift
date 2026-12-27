@@ -243,6 +243,44 @@ final class VoicePlaybackCoordinatorTests: XCTestCase {
         XCTAssertEqual(audioSession.deactivationCount, 0)
     }
 
+    func testObservationIgnoresUnrelatedObjectsAndStopsWhenReleased() {
+        let center = NotificationCenter()
+        let name = Notification.Name("test-playback-event")
+        let item = NSObject()
+        var calls = 0
+        var observation: MainQueueObservation? = MainQueueObservation(
+            name, object: item, center: center
+        ) {
+            calls += 1
+        }
+        center.post(name: name, object: NSObject())
+        XCTAssertEqual(calls, 0)
+        center.post(name: name, object: item)
+        XCTAssertEqual(calls, 1)
+        XCTAssertNotNil(observation)
+        observation = nil
+        center.post(name: name, object: item)
+        XCTAssertEqual(calls, 1)
+    }
+
+    func testPlaybackEventExtractionIgnoresMissingValuesAndHandlesRouteChanges() {
+        let empty = Notification(name: AVAudioSession.interruptionNotification)
+        XCTAssertNil(AudioSessionEvent.interruption(from: empty))
+        XCTAssertNil(AudioSessionEvent.routeChange(from: empty))
+        let change = Notification(
+            name: AVAudioSession.routeChangeNotification,
+            userInfo: [AVAudioSessionRouteChangeReasonKey: AVAudioSession.RouteChangeReason.oldDeviceUnavailable.rawValue]
+        )
+        XCTAssertEqual(AudioSessionEvent.routeChange(from: change), .oldDeviceUnavailable)
+        let ended = Notification(
+            name: AVAudioSession.interruptionNotification,
+            userInfo: [AVAudioSessionInterruptionTypeKey: AVAudioSession.InterruptionType.ended.rawValue]
+        )
+        guard case .ended(false) = AudioSessionEvent.interruption(from: ended) else {
+            return XCTFail("An interruption without options must not restart playback")
+        }
+    }
+
     func testBackgroundNotificationSynchronouslyCancelsLoading() async throws {
         let loader = ControlledVoiceAudioLoader()
         let playerFactory = FakeVoiceAudioPlayerFactory()
