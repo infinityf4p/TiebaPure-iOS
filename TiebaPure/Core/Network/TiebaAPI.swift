@@ -600,6 +600,7 @@ extension TiebaAPI {
         )
         try validateTiebaError(response.error)
         guard response.hasData else { throw TiebaAPIError.emptyResponse }
+        try TiebaResponseValidator.validateParent(response.data, threadID: threadID, postID: postID)
         return PostMapper.subpostPage(from: response, requestedPage: page)
     }
 
@@ -1027,6 +1028,20 @@ enum TiebaAPIError: Error, Equatable, CustomStringConvertible {
 }
 
 enum TiebaResponseValidator {
+    static func validateParent(
+        _ data: Tieba_PbFloor_PbFloorResponseData,
+        threadID: Int64,
+        postID: UInt64
+    ) throws {
+        // Older payloads omit some IDs. Never attach a response that
+        // explicitly identifies a different thread or parent.
+        guard data.post.id == 0 || data.post.id == postID,
+              data.post.tid == 0 || data.post.tid == threadID,
+              data.thread.id == 0 || data.thread.id == threadID else {
+            throw TiebaHTTPError.invalidResponse
+        }
+    }
+
     static func validate(code: Int, message: String) throws {
         guard code != 0 else { return }
         if TiebaAPIError.isSessionExpired(code: code, message: message) {

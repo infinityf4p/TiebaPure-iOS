@@ -583,6 +583,25 @@ final class ContentMappingTests: XCTestCase {
         XCTAssertEqual(PostMapper.subposts(from: response).first?.blocks, nested.blocks)
     }
 
+    func testSubpostPageRejectsConflictingParentWithoutRequiringOptionalIDs() throws {
+        var data = Tieba_PbFloor_PbFloorResponseData()
+        func check() throws {
+            try TiebaResponseValidator.validateParent(data, threadID: 42, postID: 101)
+        }
+        try check()
+        data.post.id = 101
+        data.thread.id = 42
+        try check()
+        data.post.tid = 77
+        XCTAssertThrowsError(try check())
+        data.post.tid = 42
+        data.thread.id = 71
+        XCTAssertThrowsError(try check())
+        data.thread.id = 42
+        data.post.id = 102
+        XCTAssertThrowsError(try check())
+    }
+
     func testSubpostPaginationFollowsServerPagesEvenWithShortOrLocallyHiddenRows() {
         var response = Tieba_PbFloor_PbFloorResponse()
         response.data.page.currentPage = 1

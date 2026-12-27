@@ -17,6 +17,7 @@ enum FixtureScenario: String {
     case readerLinks
     case largeLikeCount
     case subpostReference
+    case unnumberedSubposts
     case imageGesture
     case privateProfile
     case profileManagement
@@ -347,6 +348,8 @@ struct FixtureTiebaAPI: TiebaAPIService {
             replySubposts = Self.largeLikeCountSubpostFixtures
         case .subpostReference:
             replySubposts = Self.referenceSubpostFixtures
+        case .unnumberedSubposts:
+            replySubposts = Array(Self.unnumberedReplies.prefix(4))
         default:
             replySubposts = Self.subpostFixtures
         }
@@ -360,7 +363,7 @@ struct FixtureTiebaAPI: TiebaAPIService {
             blocks: usesVoicePlayback
                 ? [.text("失败与重试夹具"), .voice(Self.failingVoice)]
                 : [.text(replyText), .mention(userID: 1, text: "@合成作者")],
-            subpostCount: replySubposts.count,
+            subpostCount: scenario == .unnumberedSubposts ? Self.unnumberedReplies.count : replySubposts.count,
             likeCount: usesLargeLikeCount ? 123_456 : 3,
             previewSubposts: replySubposts
         )
@@ -400,6 +403,14 @@ struct FixtureTiebaAPI: TiebaAPIService {
         )
     }
 
+    // pb/floor may omit every floor number. IDs need not follow display order.
+    private static let unnumberedReplies: [Subpost] = (1...35).map { index in
+        var item = subpostFixtures[0]
+        item.id = UInt64(4_000 - index)
+        item.floor = 0
+        return item
+    }
+
     func subposts(
         account: Account?,
         threadID: Int64,
@@ -409,6 +420,13 @@ struct FixtureTiebaAPI: TiebaAPIService {
         subpostID: UInt64
     ) async throws -> SubpostPage {
         try await prepare(page: page)
+        if scenario == .unnumberedSubposts, postID == 2_002 {
+            switch page {
+            case 1: return SubpostPage(items: Array(Self.unnumberedReplies.prefix(29)), nextPage: 2)
+            case 2: return SubpostPage(items: Array(Self.unnumberedReplies.dropFirst(29)), nextPage: nil)
+            default: return SubpostPage(items: [], nextPage: nil)
+            }
+        }
         guard page == 1 else { return SubpostPage(items: [], nextPage: nil) }
         let fixtureSubposts: [Subpost]
         switch scenario {

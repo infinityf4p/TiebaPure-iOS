@@ -52,7 +52,9 @@ struct SavedThreadSnapshot: Identifiable, Equatable, Codable, Sendable {
                   savedPost.post.id > 0
                       && savedPost.post.threadID == thread.id
                       && savedPost.post.floor > 0
-                      && savedPost.subposts.allSatisfy { $0.id > 0 && $0.floor > 0 }
+                      // pb/floor omits child floor numbers on ordinary replies.
+                      // The positive ID still identifies each child uniquely.
+                      && savedPost.subposts.allSatisfy { $0.id > 0 && $0.floor >= 0 }
                       && Set(savedPost.subposts.map(\.id)).count == savedPost.subposts.count
               }),
               (latestReplyCount ?? thread.replyCount) >= 0 else {
@@ -801,6 +803,9 @@ struct SavedThreadCaptureService {
                 guard result.count >= max(post.subpostCount, post.previewSubposts.count) else {
                     throw SavedThreadError.incompleteThread
                 }
+                // Preserve page order when the server has not numbered every
+                // child. Sorting by ID would reorder these conversations.
+                guard result.allSatisfy({ $0.floor > 0 }) else { return result }
                 return result.sorted {
                     if $0.floor == $1.floor { return $0.id < $1.id }
                     return $0.floor < $1.floor
