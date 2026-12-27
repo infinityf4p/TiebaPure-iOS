@@ -5,11 +5,14 @@ import UIKit
 import UniformTypeIdentifiers
 
 struct ContentComposerView: View {
+    typealias SaveDraftAction = @MainActor (ContentSubmissionRequest) async throws -> Void
+    typealias SendAction = @MainActor (ContentSubmissionRequest) async throws -> ContentSubmissionReceipt
+
     let target: ContentSubmissionTarget
 
     private let onCancel: () -> Void
-    private let onSaveDraft: ((ContentSubmissionRequest) async throws -> Void)?
-    private let onSend: (ContentSubmissionRequest) async throws -> ContentSubmissionReceipt
+    private let onSaveDraft: SaveDraftAction?
+    private let onSend: SendAction
     private let onSent: (ContentSubmissionReceipt) -> Void
 
     @State private var title: String
@@ -36,8 +39,8 @@ struct ContentComposerView: View {
         initialBody: String = "",
         initialImages: [ContentSubmissionImage] = [],
         onCancel: @escaping () -> Void,
-        onSaveDraft: ((ContentSubmissionRequest) async throws -> Void)?,
-        onSend: @escaping (ContentSubmissionRequest) async throws -> ContentSubmissionReceipt,
+        onSaveDraft: SaveDraftAction?,
+        onSend: @escaping SendAction,
         onSent: @escaping (ContentSubmissionReceipt) -> Void = { _ in }
     ) {
         self.target = target

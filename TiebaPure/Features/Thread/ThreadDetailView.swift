@@ -535,7 +535,7 @@ struct ThreadDetailView: View {
                     title: "暂无内容",
                     message: "下拉即可刷新帖子。",
                     actionTitle: hasMore && didLoad ? "继续加载" : nil,
-                    action: hasMore && didLoad ? requestLoadMore : nil
+                    action: hasMore && didLoad ? { requestLoadMore() } : nil
                 )
             }
         } else {
@@ -642,7 +642,7 @@ struct ThreadDetailView: View {
                 title: "暂无回复",
                 message: seeLz ? "这个帖子暂时没有楼主回复。" : "这个帖子暂时没有更多回复。",
                 actionTitle: hasMore ? "继续加载" : nil,
-                action: hasMore ? requestLoadMore : nil
+                action: hasMore ? { requestLoadMore() } : nil
             )
             .frame(maxWidth: .infinity)
             .background(Color(uiColor: .systemBackground))
@@ -2856,55 +2856,7 @@ private struct SubpostListSheet: View {
                 } else {
                     ScrollView {
                         LazyVStack(spacing: 0) {
-                            ReaderCard(
-                                showsDivider: false,
-                                contentBottomPadding: ThreadPostMetadataPlacement.standaloneReply.cardBottomPadding
-                            ) {
-                                VStack(alignment: .leading, spacing: ThreadReplyLayout.headerContentSpacing) {
-                                    UserHeaderView(
-                                        author: post.author,
-                                        floor: post.floor,
-                                        isThreadAuthor: post.author.id == threadAuthorID,
-                                        trailingLikeCount: post.likeCount,
-                                        isLiked: post.isLiked,
-                                        isLikeUpdating: updatingLikeIDs.contains(post.id),
-                                        onToggleLike: contentSubmissionSettingsStore.likesEnabled
-                                            ? { togglePostLike() }
-                                            : nil,
-                                        likeAccessibilityIdentifier: "thread-subpost-parent-like-button",
-                                        onOpenUser: { openUser(post.author) }
-                                    )
-
-                                    VStack(alignment: .leading, spacing: ThreadReplyLayout.bodyStackSpacing) {
-                                        ContentBlocksView(
-                                            blocks: post.blocks,
-                                            textStyle: .reply,
-                                            lineLimit: ThreadContentDisplayPolicy.detailLineLimit,
-                                            readerFontSize: readingPreferences.fontSize,
-                                            readerFontFamily: readingPreferences.fontFamily,
-                                            readerLineSpacing: readingPreferences.lineSpacing,
-                                            inlineAccessibilityIdentifier: "thread-subpost-parent-text",
-                                            onPlainTextTap: contentSubmissionSettingsStore.repliesEnabled
-                                                ? openParentReplyComposer
-                                                : nil
-                                        )
-                                        ThreadPostMetadataView(
-                                            createdAt: post.createdAt,
-                                            ipAddress: ThreadPostMetadataText.firstLocation(
-                                                post.ipAddress,
-                                                post.author.ipAddress
-                                            ),
-                                            accessibilityIdentifier: "thread-subpost-parent-metadata",
-                                            replyAccessibilityLabel: "回复第\(post.floor)楼",
-                                            replyAccessibilityIdentifier: "subposts-compose-reply-button",
-                                            onReply: contentSubmissionSettingsStore.repliesEnabled
-                                                ? openParentReplyComposer
-                                                : nil
-                                        )
-                                    }
-                                    .padding(.leading, ThreadReplyLayout.bodyLeadingInset)
-                                }
-                            }
+                            parentPostCard
 
                             SubpostSectionSeparator()
 
@@ -3059,6 +3011,57 @@ private struct SubpostListSheet: View {
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .background(Color(uiColor: .systemBackground))
+        }
+    }
+
+    private var parentPostCard: some View {
+        let onReply: (() -> Void)? = contentSubmissionSettingsStore.repliesEnabled
+            ? { openParentReplyComposer() }
+            : nil
+        return ReaderCard(
+            showsDivider: false,
+            contentBottomPadding: ThreadPostMetadataPlacement.standaloneReply.cardBottomPadding
+        ) {
+            VStack(alignment: .leading, spacing: ThreadReplyLayout.headerContentSpacing) {
+                UserHeaderView(
+                    author: post.author,
+                    floor: post.floor,
+                    isThreadAuthor: post.author.id == threadAuthorID,
+                    trailingLikeCount: post.likeCount,
+                    isLiked: post.isLiked,
+                    isLikeUpdating: updatingLikeIDs.contains(post.id),
+                    onToggleLike: contentSubmissionSettingsStore.likesEnabled
+                        ? { togglePostLike() }
+                        : nil,
+                    likeAccessibilityIdentifier: "thread-subpost-parent-like-button",
+                    onOpenUser: { openUser(post.author) }
+                )
+
+                VStack(alignment: .leading, spacing: ThreadReplyLayout.bodyStackSpacing) {
+                    ContentBlocksView(
+                        blocks: post.blocks,
+                        textStyle: .reply,
+                        lineLimit: ThreadContentDisplayPolicy.detailLineLimit,
+                        readerFontSize: readingPreferences.fontSize,
+                        readerFontFamily: readingPreferences.fontFamily,
+                        readerLineSpacing: readingPreferences.lineSpacing,
+                        inlineAccessibilityIdentifier: "thread-subpost-parent-text",
+                        onPlainTextTap: onReply
+                    )
+                    ThreadPostMetadataView(
+                        createdAt: post.createdAt,
+                        ipAddress: ThreadPostMetadataText.firstLocation(
+                            post.ipAddress,
+                            post.author.ipAddress
+                        ),
+                        accessibilityIdentifier: "thread-subpost-parent-metadata",
+                        replyAccessibilityLabel: "回复第\(post.floor)楼",
+                        replyAccessibilityIdentifier: "subposts-compose-reply-button",
+                        onReply: onReply
+                    )
+                }
+                .padding(.leading, ThreadReplyLayout.bodyLeadingInset)
+            }
         }
     }
 

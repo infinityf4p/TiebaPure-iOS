@@ -1,6 +1,7 @@
 import XCTest
 import UIKit
 
+@MainActor
 final class TiebaPureUITests: XCTestCase {
     override func setUp() {
         super.setUp()
@@ -6669,6 +6670,7 @@ final class TiebaPureUITests: XCTestCase {
     }
 }
 
+@MainActor
 extension XCTestCase {
     func assertMinimumTapTarget(
         _ element: XCUIElement, file: StaticString = #filePath, line: UInt = #line
