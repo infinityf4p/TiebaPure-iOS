@@ -885,6 +885,60 @@ final class AuthSessionTests: XCTestCase {
         XCTAssertEqual(state.clearCount, 0)
     }
 
+    func testRejectedClientPayloadCannotSupplyIdentityOrFallbackToken() async throws {
+        for client in [
+            #"{"error_code":110001,"user":{"id":42},"anti":{"tbs":"stale"}}"#,
+            #"{"error_code":"invalid","user":{"id":42},"anti":{"tbs":"stale"}}"#,
+            #"{"error_code":0,"user":{"id":"0"},"anti":{"tbs":"stale"}}"#
+        ] {
+            let api = makeAPI { request in
+                switch request.url?.path {
+                case "/c/s/login": return Data(client.utf8)
+                case "/c/s/initNickname": return Data("{}".utf8)
+                case "/mo/q/newmoindex": return Self.webMyInfoJSON
+                default: throw URLError(.unsupportedURL)
+                }
+            }
+            let account = try await api.validateLogin(
+                cookies: BaiduCookies(bduss: "bduss", stoken: "stoken", baiduID: nil)
+            )
+            XCTAssertEqual(account.uid, "10001")
+            XCTAssertEqual(account.tbs, "web-tbs")
+        }
+    }
+
+    func testWebIdentityRequiresAUsableUserAndNoExplicitFailure() async throws {
+        for web in [
+            #"{"no":4,"data":{"uid":42,"tbs":"stale","is_login":true}}"#,
+            #"{"no":0,"data":{"uid":42,"tbs":"stale","is_login":"false "}}"#,
+            #"{"no":0,"data":{"uid":"-1","tbs":"stale","is_login":true}}"#
+        ] {
+            let api = makeAPI { request in
+                request.url?.path == "/mo/q/newmoindex" ? Data(web.utf8) : Data("{}".utf8)
+            }
+            do {
+                _ = try await api.validateLogin(
+                    cookies: BaiduCookies(bduss: "bduss", stoken: "stoken", baiduID: nil)
+                )
+                XCTFail("An unusable response must not create a signed-in account")
+            } catch {
+                XCTAssertEqual(error as? LoginValidationError, .missingAccountInfo)
+            }
+        }
+    }
+
+    func testWebIdentityDecodesStringStatusAndTrimsToken() async throws {
+        let api = makeAPI { request in
+            guard request.url?.path == "/mo/q/newmoindex" else { return Data("{}".utf8) }
+            return Data(#"{"no":"0","data":{"uid":42,"tbs":" fresh ","is_login":"1"}}"#.utf8)
+        }
+        let account = try await api.validateLogin(
+            cookies: BaiduCookies(bduss: "bduss", stoken: "stoken", baiduID: nil)
+        )
+        XCTAssertEqual(account.uid, "42")
+        XCTAssertEqual(account.tbs, "fresh")
+    }
+
     func testWebFallbackPrefersClientTBSOverWebTBS() async throws {
         let api = makeAPI { request in
             let path = try XCTUnwrap(request.url?.path)

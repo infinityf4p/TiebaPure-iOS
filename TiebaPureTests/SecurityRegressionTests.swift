@@ -445,8 +445,65 @@ final class SecurityRegressionTests: XCTestCase {
         }
     }
 
+    private func mediaSample(brand: String) -> Data {
+        Data([0, 0, 0, 24]) + Data("ftyp".utf8) + Data(brand.utf8)
+            + Data([0, 0, 0, 0]) + Data("isommp42".utf8)
+    }
+
+    func testVideoDownloadRejectsMislabeledImagesAndTextWithNoLeakedFiles() async throws {
+        let directory = try Self.makeVideoTemporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let client = TiebaVideoDownloadClient(
+            configuration: Self.sessionConfiguration(),
+            temporaryDirectory: directory
+        )
+        let source = try XCTUnwrap(URL(string: "https://tb-video.bdstatic.com/mislabeled.mp4"))
+        for payload in [Data("<html>try again".utf8), mediaSample(brand: "heic"), mediaSample(brand: "avif")] {
+            SecurityURLProtocol.response.payload = payload
+            SecurityURLProtocol.response.mimeType = "video/mp4"
+            do {
+                let lease = try await client.download(from: source)
+                lease.release()
+                XCTFail("A non-video response must not reach the player")
+            } catch {
+                XCTAssertEqual(error as? TiebaVideoDownloadError, .invalidResponse)
+            }
+            XCTAssertTrue(try FileManager.default.contentsOfDirectory(atPath: directory.path).isEmpty)
+        }
+    }
+
+    func testOfflineVideoHonorsTheClientLimitAndNeverDeletesTheSavedFile() async throws {
+        let directory = try Self.makeVideoTemporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        SavedThreadMediaAuthorization.shared.register(rootURL: directory)
+        let source = directory.appendingPathComponent("demo.mp4")
+        let payload = mediaSample(brand: "isom")
+        try payload.write(to: source)
+        let client = TiebaVideoDownloadClient(maximumBytes: payload.count)
+        let lease = try await client.download(from: source)
+        lease.release()
+        XCTAssertEqual(try Data(contentsOf: source), payload)
+        try (payload + Data([0])).write(to: source)
+        do {
+            _ = try await client.download(from: source)
+            XCTFail("The client limit applies to offline playback too")
+        } catch {
+            XCTAssertEqual(error as? TiebaVideoDownloadError, .responseTooLarge(limit: payload.count))
+        }
+        try mediaSample(brand: "avif").write(to: source)
+        do {
+            _ = try await client.download(from: source)
+            XCTFail("An image is not a video")
+        } catch {
+            XCTAssertEqual(error as? TiebaVideoDownloadError, .invalidResponse)
+        }
+        XCTAssertTrue(FileManager.default.fileExists(atPath: source.path))
+    }
+
     func testVideoDownloadStreamsTrustedMP4ToLeaseAndReleaseDeletesFile() async throws {
-        SecurityURLProtocol.response.payload = Data(repeating: 0x5a, count: 128 * 1_024)
+        let sample = mediaSample(brand: "isom") + Data(repeating: 0x5a, count: 128 * 1_024)
+        SecurityURLProtocol.response.payload = sample
+        SecurityURLProtocol.response.chunks = [Data(sample.prefix(7)), Data(sample.dropFirst(7))]
         SecurityURLProtocol.response.mimeType = "video/mp4"
         let directory = try Self.makeVideoTemporaryDirectory()
         defer { try? FileManager.default.removeItem(at: directory) }
