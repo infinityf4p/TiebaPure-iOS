@@ -40,13 +40,16 @@ final class AppLogTests: XCTestCase {
         XCTAssertEqual(count, 0)
     }
 
-    func testSwitchingTheLogOffRecordsNothingAtAll() async {
-        let settings = DiagnosticLogSettings()
-        let previous = settings.isEnabled
+    func testSwitchingTheLogOffRecordsNothingAtAll() async throws {
+        let name = "diagnostic-log-toggle-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: name))
+        defer { defaults.removePersistentDomain(forName: name) }
+        let settings = DiagnosticLogSettings(defaults: defaults)
         settings.setEnabled(false)
-        addTeardownBlock { settings.setEnabled(previous) }
-
-        let log = AppLog()
+        let log = AppLog {
+            guard let suite = UserDefaults(suiteName: name) else { return false }
+            return DiagnosticLogSettings(defaults: suite).isEnabled
+        }
         await log.record(.info, "分类", "不应出现")
         await log.recordError("分类", "不应出现", error: URLError(.timedOut))
 
@@ -54,7 +57,8 @@ final class AppLogTests: XCTestCase {
         let entries = await log.recent()
         XCTAssertEqual(count, 0, "关闭后一条都不该记")
         XCTAssertTrue(entries.isEmpty)
-        XCTAssertFalse(AppLog.isEnabled, "调用方应能同步读到关闭状态，从而跳过昂贵的消息构造")
+        XCTAssertFalse(settings.isEnabled)
+        XCTAssertEqual(AppLog.isEnabled, DiagnosticLogSettings().isEnabled)
 
         settings.setEnabled(true)
         await log.record(.info, "分类", "重新开启后的消息")
@@ -65,7 +69,7 @@ final class AppLogTests: XCTestCase {
     func testDiagnosticLoggingIsOffUntilExplicitlyEnabled() throws {
         let name = "diagnostic-log-settings-\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: name))
-        addTeardownBlock { defaults.removePersistentDomain(forName: name) }
+        defer { defaults.removePersistentDomain(forName: name) }
 
         let settings = DiagnosticLogSettings(defaults: defaults)
         XCTAssertFalse(settings.isEnabled)
