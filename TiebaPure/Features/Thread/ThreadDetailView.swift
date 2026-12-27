@@ -648,7 +648,7 @@ struct ThreadDetailView: View {
             .frame(maxWidth: .infinity)
             .background(Color(uiColor: .systemBackground))
         } else {
-            ForEach(Array(visibleReplyPosts.enumerated()), id: \.element.id) { index, post in
+            ForEach(visibleReplyPosts.indexedRows, id: \.element.id) { index, post in
                 PostRowView(
                     post: post,
                     threadAuthorID: threadAuthorID,
@@ -2849,7 +2849,7 @@ private struct SubpostListSheet: View {
 
                             SubpostSectionSeparator()
 
-                            ForEach(Array(subposts.enumerated()), id: \.element.id) { index, subpost in
+                            ForEach(subposts.indexedRows, id: \.element.id) { index, subpost in
                                 SubpostRowView(
                                     subpost: subpost,
                                     threadAuthorID: threadAuthorID,

@@ -1757,7 +1757,7 @@ private struct MediaBlocksView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: TiebaPureTheme.Spacing.sm) {
-            ForEach(Array(blocks.enumerated()), id: \.offset) { offset, block in
+            ForEach(blocks.indexedRows, id: \.offset) { offset, block in
                 switch block {
                 case let .image(image):
                     ImageViewer(

@@ -239,7 +239,7 @@ struct ThreadFavoritesView: View {
 
     private var list: some View {
         List(selection: $selectedThreadIDs) {
-            ForEach(Array(visibleFavorites.enumerated()), id: \.element.id) { index, favorite in
+            ForEach(visibleFavorites.indexedRows, id: \.element.id) { index, favorite in
                 Group {
                     if isEditing {
                         ThreadFavoriteRow(

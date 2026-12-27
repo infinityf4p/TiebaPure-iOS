@@ -241,7 +241,7 @@ struct SearchResultsView: View {
                         .frame(maxWidth: .infinity, minHeight: 88, alignment: .center)
                         .accessibilityIdentifier("search-history-empty")
                 } else {
-                    ForEach(Array(historyStore.items.enumerated()), id: \.element) { index, keyword in
+                    ForEach(historyStore.items.indexedRows, id: \.element) { index, keyword in
                         HStack(spacing: TiebaPureTheme.Spacing.xs) {
                             Button {
                                 searchFromHistory(keyword)
@@ -311,7 +311,7 @@ struct SearchResultsView: View {
                             )
                         } else {
                             LazyVStack(spacing: TiebaPureTheme.Spacing.sm) {
-                                ForEach(Array(results.enumerated()), id: \.element.id) { index, result in
+                                ForEach(results.indexedRows, id: \.element.id) { index, result in
                                     let thread = result.threadSummary
                                     ForumThreadRow(
                                         thread: thread,

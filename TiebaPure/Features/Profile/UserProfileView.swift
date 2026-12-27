@@ -336,7 +336,7 @@ struct UserProfileView: View {
                 .background(Color(uiColor: .systemBackground))
         } else {
             LazyVStack(spacing: TiebaPureTheme.Spacing.xs) {
-                ForEach(Array(threads.enumerated()), id: \.element.id) { index, thread in
+                ForEach(threads.indexedRows, id: \.element.id) { index, thread in
                     ForumThreadRow(
                         thread: thread,
                         presentation: .userProfile,
@@ -462,7 +462,7 @@ struct UserProfileView: View {
                 .accessibilityIdentifier("user-profile-empty-forums")
         } else {
             LazyVStack(spacing: 0) {
-                ForEach(Array(profile.followedForums.enumerated()), id: \.element.id) { index, forum in
+                ForEach(profile.followedForums.indexedRows, id: \.element.id) { index, forum in
                     Button {
                         RecentForumStore.shared.save(forum)
                         openForum(forum)

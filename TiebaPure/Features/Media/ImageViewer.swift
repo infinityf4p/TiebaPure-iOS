@@ -3934,7 +3934,7 @@ struct FullScreenImageView: View {
                         .ignoresSafeArea()
                 } else {
                     TabView(selection: $currentIndex) {
-                        ForEach(Array(items.enumerated()), id: \.element.id) { index, item in
+                        ForEach(items.indexedRows, id: \.element.id) { index, item in
                             zoomableImage(item, index: index)
                                 .ignoresSafeArea()
                                 .tag(index)

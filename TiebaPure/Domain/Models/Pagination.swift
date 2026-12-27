@@ -1,5 +1,13 @@
 import Foundation
 
+extension Array {
+    /// Retain the displayed snapshot and its stable offsets without copying
+    /// every row into an intermediate array on each SwiftUI update.
+    var indexedRows: LazyMapCollection<Indices, (offset: Int, element: Element)> {
+        indices.lazy.map { (offset: $0, element: self[$0]) }
+    }
+}
+
 extension Array where Element: Identifiable {
     /// Keep the first occurrence, including duplicates within one server page.
     /// A refresh takes precedence over old rows. Appending preserves local

@@ -375,7 +375,7 @@ struct HomeView: View {
             .padding(.top, TiebaPureTheme.Spacing.lg)
         } else {
             LazyVStack(spacing: TiebaPureTheme.Spacing.sm, pinnedViews: []) {
-                ForEach(Array(threads.enumerated()), id: \.element.id) { index, thread in
+                ForEach(threads.indexedRows, id: \.element.id) { index, thread in
                     ForumThreadRow(
                         thread: thread,
                         presentation: .homeFeed,
