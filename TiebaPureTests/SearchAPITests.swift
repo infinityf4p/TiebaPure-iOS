@@ -125,6 +125,26 @@ final class SearchAPITests: XCTestCase {
         XCTAssertEqual(threads.first?.blocks, [.text("正文"), .emoticon(code: "滑稽")])
     }
 
+    func testReplyPageStopsAtRequestedEndEvenWhenServerOmitsOrRewindsCurrentPage() async throws {
+        for current: Int32 in [0, 1, 3] {
+            let api = makeAPI { request in
+                XCTAssertEqual(request.url?.path, "/c/f/pb/page")
+                XCTAssertEqual(request.value(forHTTPHeaderField: "User-Agent"), "tieba/22.12.1.0")
+                var response = Tieba_PbPage_PbPageResponse()
+                response.data.thread.id = 42
+                response.data.page.currentPage = current
+                response.data.page.totalPage = 3
+                return try response.serializedData()
+            }
+            let last = try await api.threadPage(account: nil, threadID: 42, page: 3)
+            XCTAssertFalse(last.hasMore)
+            // Offline verification must still see the actual server page.
+            XCTAssertEqual(last.currentPage, Int(current))
+            let first = try await api.threadPage(account: nil, threadID: 42, page: 1, postID: 12)
+            XCTAssertEqual(first.hasMore, current < 3)
+        }
+    }
+
     func testForumCategoryProtobufRequestEncodesFirstPageAndPaginationFields() async throws {
         let cases: [(category: ForumThreadCategory, expectedSortType: Int32, isFeatured: Bool)] = [
             (.replyTime, 0, false),
