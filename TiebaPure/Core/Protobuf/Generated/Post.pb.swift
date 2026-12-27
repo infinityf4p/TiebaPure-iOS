@@ -163,7 +163,7 @@ nonisolated struct Tieba_Zan: Sendable {
   init() {}
 }
 
-/// Presence is enough to reject advertisement floors before domain mapping.
+/// Metadata also sent on ordinary replies. Presence alone does not identify an ad.
 nonisolated struct Tieba_Advertisement: Sendable {
   // SwiftProtobuf.Message conformance is added in an extension below. See the
   // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
