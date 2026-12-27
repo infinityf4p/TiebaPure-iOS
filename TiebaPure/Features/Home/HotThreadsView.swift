@@ -123,9 +123,9 @@ struct HotThreadsView: View {
     /// hierarchy while 推荐 is shown, so this decides when the first load may
     /// start; a later switch back must not fetch the listing again.
     let isActive: Bool
-    /// Changed by a double tap on the 首页 tab: scroll the listing back to top.
+    /// Scroll to the top on Home reselection or a toolbar refresh.
     let scrollToTopToken: Int
-    /// Changed by a long press on the 首页 tab: refresh the listing.
+    /// Refresh the visible listing.
     let refreshToken: Int
     let onOpenThread: (ThreadSummary) -> Void
     let onOpenComments: (ThreadSummary) -> Void
@@ -145,6 +145,7 @@ struct HotThreadsView: View {
     @State private var didLoad = false
     @State private var errorMessage: String?
     @State private var requestGeneration = 0
+    @State private var previewOrigin: HomeImageOrigin?
     @State private var loadTask: Task<HotFeed, Error>?
 
     var body: some View {
@@ -323,7 +324,7 @@ struct HotThreadsView: View {
             ScrollViewReader { scrollProxy in
                 ScrollView {
                     VStack(spacing: 0) {
-                        // Scroll anchor for the double tap on the 首页 tab. It
+                        // Scroll anchor for the 首页 tab. It
                         // sits outside the LazyVStack so it adds no spacing.
                         Color.clear
                             .frame(height: 0)
@@ -350,16 +351,17 @@ struct HotThreadsView: View {
                                     onOpenMedia: { item, mediaItems, sourceFrame, sourceImage, sourceAnchor in
                                         switch HomeMediaActionPolicy.action(for: item, in: mediaItems) {
                                         case let .previewImages(images, index):
-                                            ImagePreviewCoordinator.shared.present(
-                                                ImagePreviewSession(
-                                                    images: images,
-                                                    initialIndex: index,
-                                                    sourceFrame: sourceFrame,
-                                                    sourceImage: sourceImage,
-                                                    sourceAnchor: sourceAnchor,
-                                                    prefetchesAdjacentPages: readingPreferences.mediaLoading != .manual
-                                                )
+                                            let session = ImagePreviewSession(
+                                                images: images,
+                                                initialIndex: index,
+                                                sourceFrame: sourceFrame,
+                                                sourceImage: sourceImage,
+                                                sourceAnchor: sourceAnchor,
+                                                mediaLoading: readingPreferences.mediaLoading
                                             )
+                                            if ImagePreviewCoordinator.shared.present(session) {
+                                                previewOrigin = HomeImageOrigin(session: session.id, thread: thread.id)
+                                            }
                                         case let .playVideo(video):
                                             VideoPreviewCoordinator.shared.present(
                                                 VideoPreviewSession(
@@ -408,6 +410,7 @@ struct HotThreadsView: View {
                     }
                     await reload()
                 }
+                .restoreImageOrigin(previewOrigin, threads: threads, scrollProxy: scrollProxy)
                 .onChange(of: scrollToTopToken) { _ in
                     // Same transaction rules as the recommended feed: a lazy
                     // layout update during an animated jump can loop on iOS 26.

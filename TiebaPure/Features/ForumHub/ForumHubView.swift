@@ -2,7 +2,7 @@ import SwiftUI
 
 struct ForumHubView: View {
     @EnvironmentObject private var environment: AppEnvironment
-    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+    @Environment(\.readerLayoutClass) private var readerLayoutClass
     let account: Account?
 
     @EnvironmentObject private var signCoordinator: ForumSignCoordinator
@@ -38,7 +38,7 @@ struct ForumHubView: View {
             listColumn: { hubColumn }
         )
         .toolbar(.visible, for: .tabBar)
-        .onChange(of: horizontalSizeClass) { sizeClass in
+        .onChange(of: readerLayoutClass) { sizeClass in
             bridgeDetailForSizeClassChange(to: sizeClass)
         }
     }
@@ -394,7 +394,7 @@ struct ForumHubView: View {
     }
 
     private func openThreadFromForum(_ route: ReaderSplitThreadRoute) {
-        if horizontalSizeClass == .regular {
+        if readerLayoutClass == .regular {
             splitDetailPath = [route]
         } else {
             navigationPath.append(.thread(route))

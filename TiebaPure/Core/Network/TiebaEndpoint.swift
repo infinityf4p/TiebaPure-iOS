@@ -77,7 +77,7 @@ enum TiebaEndpoint {
             // cursor (`last_id`), which is why the API layer carries one.
             return Self.base.appending(path: "/mo/q/newtopic/topicDetail")
         case .frsPage:
-            return Self.base
+            return Self.protobufBase
                 .appending(path: "/c/f/frs/page")
                 .appending(queryItems: [.init(name: "cmd", value: "301001")])
         case .pbPage:

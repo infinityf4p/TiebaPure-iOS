@@ -357,7 +357,7 @@ struct UserProfileView: View {
                                     sourceFrame: sourceFrame,
                                     sourceImage: sourceImage,
                                     sourceAnchor: sourceAnchor,
-                                    prefetchesAdjacentPages: readingPreferences.mediaLoading != .manual
+                                    mediaLoading: readingPreferences.mediaLoading
                                 )
                                 )
                             case let .playVideo(video):
@@ -710,17 +710,19 @@ struct UserProfileView: View {
             let visibleDeletionTargets = page.deletionTargetsByThreadID.filter {
                 visibleThreadIDs.contains($0.key)
             }
+            let inserted = threads.mergePage(visibleThreads, replacing: replacing)
             if replacing {
-                threads = visibleThreads
                 deletionTargetsByThreadID = visibleDeletionTargets
             } else {
-                threads = HomeFeedMerge.append(existing: threads, incoming: visibleThreads)
                 deletionTargetsByThreadID.merge(visibleDeletionTargets) { _, incoming in incoming }
             }
-            hasMoreThreads = page.visibility == .visible && page.hasMore
-            nextPage = page.currentPage + 1
+            let followingPage = TiebaPaginationPolicy.nextPage(
+                requestedPage: requestedPage, responseCurrentPage: page.currentPage
+            )
+            hasMoreThreads = page.visibility == .visible && page.hasMore && followingPage != nil
+            if let followingPage { nextPage = followingPage }
             continuation = LocallyFilteredPaginationPolicy.decision(
-                visibleItemCount: visibleThreads.count,
+                visibleItemCount: inserted.count,
                 serverHasMore: hasMoreThreads,
                 consecutiveHiddenPageCount: consecutiveHiddenPageCount
             )

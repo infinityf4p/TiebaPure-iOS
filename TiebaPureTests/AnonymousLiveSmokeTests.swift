@@ -41,6 +41,57 @@ final class AnonymousLiveSmokeTests: XCTestCase {
         XCTAssertEqual(Set(feed.threads.map(\.id)).count, feed.threads.count)
     }
 
+    func testAnonymousForumWithMixedMediaLoadsAuthors() async throws {
+        guard ProcessInfo.processInfo.environment["RUN_ANONYMOUS_LIVE_SMOKE"] == "1" else {
+            throw XCTSkip("仅在手动启用时读取公开吧页。")
+        }
+        let session = SecureRemoteURLSession.make(
+            configuration: Self.sessionConfiguration(),
+            redirectScope: .baiduHTTPS
+        )
+        defer { session.invalidateAndCancel() }
+        let threads = try await TiebaAPI(client: TiebaHTTPClient(session: session))
+            .forumThreads(account: nil, forumName: "三国志幻想大陆", page: 1)
+        XCTAssertFalse(threads.isEmpty)
+        XCTAssertTrue(threads.contains { $0.author.id > 0 && !$0.author.displayName.isEmpty })
+    }
+
+    func testAnonymousTargetedFloorAndAllNestedPages() async throws {
+        guard ProcessInfo.processInfo.environment["RUN_ANONYMOUS_LIVE_SMOKE"] == "1" else {
+            throw XCTSkip("仅在手动启用时读取公开楼层。")
+        }
+        let session = SecureRemoteURLSession.make(
+            configuration: Self.sessionConfiguration(),
+            redirectScope: .baiduHTTPS
+        )
+        defer { session.invalidateAndCancel() }
+        let api = TiebaAPI(client: TiebaHTTPClient(session: session))
+        let threadID: Int64 = 9_734_562_888
+        let postID: UInt64 = 152_136_707_565
+        let page = try await api.threadPage(
+            account: nil, threadID: threadID, page: 1, forumID: nil,
+            postID: postID, seeLz: false, sortType: .ascending
+        )
+        let post = try XCTUnwrap(page.posts.first { $0.id == postID })
+        XCTAssertEqual(post.floor, 9)
+        XCTAssertEqual(post.author.id, page.thread.author.id)
+        var ids = Set<UInt64>()
+        var sizes: [Int] = []
+        var next: Int? = 1
+        while let number = next, sizes.count < 10 {
+            let loaded = try await api.subposts(
+                account: nil, threadID: threadID, postID: postID, forumID: page.forum.id, page: number
+            )
+            sizes.append(loaded.items.count)
+            ids.formUnion(loaded.items.map(\.id))
+            next = loaded.nextPage
+        }
+        print("Public nested reply page sizes \(sizes), unique \(ids.count), expected \(post.subpostCount)")
+        XCTAssertNil(next)
+        XCTAssertGreaterThan(sizes.count, 1)
+        XCTAssertGreaterThanOrEqual(ids.count, post.subpostCount)
+    }
+
     func testAnonymousDescendingRepliesStartFromLatestPage() async throws {
         guard ProcessInfo.processInfo.environment["RUN_ANONYMOUS_LIVE_SMOKE"] == "1" else {
             throw XCTSkip("发布前按需运行；日常与 CI 测试不访问贴吧线上服务。")
@@ -52,34 +103,29 @@ final class AnonymousLiveSmokeTests: XCTestCase {
         )
         defer { session.invalidateAndCancel() }
         let api = TiebaAPI(client: TiebaHTTPClient(session: session))
-        let threads = try await api.forumThreads(
-            account: nil,
-            forumName: "iphone",
-            page: 1,
-            category: .replyTime
-        )
-        let thread = try XCTUnwrap(
-            threads.first(where: { $0.replyCount >= 30 }),
-            "公开吧页应提供一个至少 30 条回复的帖子用于倒序契约验证"
-        )
+        // Reply counts include nested replies. A busy thread on the first
+        // forum page may still have only a single page of top-level posts.
+        // Use the known, multi-page public regression sample instead.
+        let threadID: Int64 = 9_734_562_888
         let ascending = try await api.threadPage(
             account: nil,
-            threadID: thread.id,
+            threadID: threadID,
             page: 1,
-            forumID: thread.forumID,
+            forumID: nil,
             postID: nil,
             seeLz: false,
             sortType: .ascending
         )
+        XCTAssertGreaterThan(ascending.totalPage, 1)
         let latestServerPage = ThreadDescendingPaginationPolicy.serverPage(
             logicalPage: 1,
             totalPage: ascending.totalPage
         )
         let latest = try await api.threadPage(
             account: nil,
-            threadID: thread.id,
+            threadID: threadID,
             page: latestServerPage,
-            forumID: thread.forumID,
+            forumID: ascending.forum.id,
             postID: nil,
             seeLz: false,
             sortType: .ascending

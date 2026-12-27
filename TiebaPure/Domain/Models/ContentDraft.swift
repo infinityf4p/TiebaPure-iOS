@@ -1182,18 +1182,34 @@ final class SwiftDataContentDraftPersistenceBackend: ContentDraftMigrationDestin
 
 @MainActor
 final class ContentDraftStore {
-    private let persistence: any ContentDraftPersistenceBackend
+    private var persistence: any ContentDraftPersistenceBackend
+    private let retryBackend: (() -> any ContentDraftPersistenceBackend)?
 
     var persistenceAvailability: PersistenceAvailability {
         persistence.persistenceAvailability
     }
 
-    init(persistence: any ContentDraftPersistenceBackend) {
+    init(
+        persistence: any ContentDraftPersistenceBackend,
+        retryBackend: (() -> any ContentDraftPersistenceBackend)? = nil
+    ) {
         self.persistence = persistence
+        self.retryBackend = retryBackend
     }
 
     convenience init() {
-        self.init(persistence: ContentDraftPersistenceFactory.makeApplicationBackend())
+        self.init(
+            persistence: ContentDraftPersistenceFactory.makeApplicationBackend(),
+            retryBackend: { ContentDraftPersistenceFactory.makeApplicationBackend() }
+        )
+    }
+
+    /// A transient error during launch may have left us with a stub that can
+    /// never load a draft. Re-run the normal authority and migration checks.
+    /// Never swap a real or migrating backend out from under an active writer.
+    func retryOpeningIfUnavailable() {
+        guard persistence is UnavailableContentDraftPersistenceBackend, let retryBackend else { return }
+        persistence = retryBackend()
     }
 
     @available(iOS 17.0, *)

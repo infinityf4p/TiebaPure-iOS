@@ -364,7 +364,7 @@ final class FixtureContentSubmissionTests: XCTestCase {
             subpostID: floorReplyReceipt.postID ?? 0
         )
         let submittedFloorReply = try XCTUnwrap(
-            floorSubposts.first(where: { $0.id == floorReplyReceipt.postID })
+            floorSubposts.items.first(where: { $0.id == floorReplyReceipt.postID })
         )
         XCTAssertEqual(submittedFloorReply.blocks.compactMap(\.plainText).joined(), floorReply.body)
 
@@ -388,7 +388,7 @@ final class FixtureContentSubmissionTests: XCTestCase {
             page: 1,
             subpostID: 0
         )
-        let submittedSubpost = try XCTUnwrap(subposts.first(where: { $0.id == subpostReceipt.postID }))
+        let submittedSubpost = try XCTUnwrap(subposts.items.first(where: { $0.id == subpostReceipt.postID }))
         XCTAssertEqual(
             submittedSubpost.blocks,
             [

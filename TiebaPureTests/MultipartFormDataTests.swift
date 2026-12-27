@@ -99,5 +99,11 @@ final class MultipartFormDataTests: XCTestCase {
         XCTAssertEqual(common.scrW, 1179)
         XCTAssertEqual(common.scrH, 2556)
         XCTAssertEqual(common.scrDip, 3)
+
+        let reader = builder.common(account: account, version: .threadRead)
+        XCTAssertEqual(reader.clientVersion, "22.12.1.0")
+        XCTAssertEqual(reader.userAgent, "tieba/22.12.1.0")
+        XCTAssertEqual(reader.clientID, common.clientID)
+        XCTAssertEqual(reader.bduss, common.bduss)
     }
 }

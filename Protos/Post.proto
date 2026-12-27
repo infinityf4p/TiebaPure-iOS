@@ -36,7 +36,7 @@ message Zan {
   int32 is_liked = 3;
 }
 
-// Presence is enough to reject advertisement floors before domain mapping.
+// Metadata also sent on ordinary replies. Presence alone does not identify an ad.
 message Advertisement {
   int64 time = 1;
   string advertisement_id = 5;

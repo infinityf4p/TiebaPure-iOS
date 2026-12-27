@@ -281,11 +281,7 @@ struct MessagesView: View {
             guard generation == requestGeneration,
                   requestedSession == self.account?.sessionIdentity else { return }
             let visibleItems = page.items.filter(TiebaContentFilter.shouldKeep(message:))
-            if replacing {
-                items = deduplicated(visibleItems)
-            } else {
-                items = deduplicated(items + visibleItems)
-            }
+            let inserted = items.mergePage(visibleItems, replacing: replacing)
             // Pagination is deliberately derived from the unfiltered service
             // page, so a locally muted page never becomes a false end-of-feed.
             let pagination = MessagePaginationPolicy.state(
@@ -295,7 +291,7 @@ struct MessagesView: View {
             hasMore = pagination.hasMore
             nextPage = pagination.nextPage
             continuation = LocallyFilteredPaginationPolicy.decision(
-                visibleItemCount: visibleItems.count,
+                visibleItemCount: inserted.count,
                 serverHasMore: hasMore,
                 consecutiveHiddenPageCount: consecutiveHiddenPageCount
             )
@@ -323,11 +319,6 @@ struct MessagesView: View {
                 consecutiveHiddenPageCount: continuation.consecutiveHiddenPageCount
             )
         }
-    }
-
-    private func deduplicated(_ candidates: [MessageItem]) -> [MessageItem] {
-        var seen = Set<String>()
-        return candidates.filter { seen.insert($0.id).inserted }
     }
 }
 

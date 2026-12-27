@@ -87,6 +87,30 @@ fi
 rm -rf "$PAYLOAD_DIR/$APP_NAME/_CodeSignature"
 rm -f "$PAYLOAD_DIR/$APP_NAME/embedded.mobileprovision"
 
+# Some third-party installers read loose PNGs instead of Assets.car. The
+# archive can omit the 3x iPhone rendition even when the catalog contains it.
+# Complete only the unsigned copy, preserving the archive and catalog icons.
+BUNDLE="$PAYLOAD_DIR/$APP_NAME"
+ICON_SOURCE="$ROOT/TiebaPure/Resources/Assets.xcassets/AppIcon.appiconset/AppIcon-1024.png"
+for scale in 2 3; do
+  pixels=$((60 * scale))
+  icon="$BUNDLE/AppIcon60x60@${scale}x.png"
+  if [[ ! -s "$icon" ]]; then
+    /usr/bin/sips -z "$pixels" "$pixels" "$ICON_SOURCE" --out "$icon" >/dev/null
+  fi
+  dimensions="$(/usr/bin/sips -g pixelWidth -g pixelHeight "$icon")"
+  if ! grep -Eq "pixelWidth: $pixels$" <<<"$dimensions" ||
+     ! grep -Eq "pixelHeight: $pixels$" <<<"$dimensions"; then
+    echo "Unexpected iPhone icon dimensions: $icon" >&2
+    exit 1
+  fi
+done
+if ! /usr/libexec/PlistBuddy -c "Print :CFBundleIconFiles" "$BUNDLE/Info.plist" >/dev/null 2>&1; then
+  /usr/libexec/PlistBuddy -c "Add :CFBundleIconFiles array" \
+    -c "Add :CFBundleIconFiles:0 string AppIcon60x60" "$BUNDLE/Info.plist"
+fi
+/usr/bin/plutil -lint "$BUNDLE/Info.plist" >/dev/null
+
 (cd "$PACKAGE_ROOT" && /usr/bin/zip -qry "$OUTPUT" Payload)
 
 echo "$OUTPUT"

@@ -47,6 +47,7 @@ struct ThreadDetailView: View {
     @State private var isSearchActive = false
     @State private var isStandaloneSearchPresented = false
     @State private var didCopyLink = false
+    @State private var confirmsEnablingReplies = false
     @State private var pendingInitialPostID: UInt64?
     @State private var pendingInitialDestination: ThreadDetailInitialDestination?
     @State private var initialDestinationScrollRequest = 0
@@ -127,6 +128,7 @@ struct ThreadDetailView: View {
 
     var body: some View {
         lifecycleContent
+            .modifier(ReaderLinkPresenter(account: account))
             .fullScreenInteractiveNavigationPop(
                 isEnabled: selectedSubpostPost == nil && isDeletingOwnThread == false
             )
@@ -218,6 +220,12 @@ struct ThreadDetailView: View {
 
     private var alertContent: some View {
         navigationContent
+            .alert("开启回帖？", isPresented: $confirmsEnablingReplies) {
+                Button("取消", role: .cancel) {}
+                Button("开启回帖") { contentSubmissionSettingsStore.setRepliesEnabled(true) }
+            } message: {
+                Text("登录后即可回复帖子和楼中楼。回帖使用非官方实验接口，可能触发贴吧风控，导致内容被隐藏或账号受限。可在「我的 → 设置」中关闭。")
+            }
             .alert("已复制链接", isPresented: $didCopyLink) {
                 Button("好", role: .cancel) {}
             }
@@ -323,6 +331,7 @@ struct ThreadDetailView: View {
                 pendingSubpostInitialID = nil
             }) { post in
                 subpostSheetContent(post: post)
+                    .modifier(ReaderLinkPresenter(account: account))
             }
     }
 
@@ -575,7 +584,9 @@ struct ThreadDetailView: View {
                         : nil,
                     onReply: contentSubmissionSettingsStore.repliesEnabled && mainPost.id > 0
                         ? { openReplyComposer(for: mainPost) }
-                        : nil
+                        : nil,
+                    onEnableReplies: contentSubmissionSettingsStore.repliesEnabled
+                        ? nil : { confirmsEnablingReplies = true }
                 )
                 .equatable()
                 .padding(.bottom, TiebaPureTheme.Spacing.xs)
@@ -797,6 +808,13 @@ struct ThreadDetailView: View {
             }
             .disabled(threadPage == nil || isSavingLocally)
             .accessibilityIdentifier("thread-save-locally")
+            if !contentSubmissionSettingsStore.repliesEnabled {
+                Button {
+                    confirmsEnablingReplies = true
+                } label: {
+                    Label("开启回帖", systemImage: "bubble.left")
+                }
+            }
             Button(action: copyThreadLink) {
                 Label("复制链接", systemImage: "doc.on.doc")
             }
@@ -1989,8 +2007,12 @@ struct ThreadDetailView: View {
                 postApplyingCurrentBlocklist($0, isMainPost: true)
             }
             threadPage = visiblePage
+            let inserted = posts.mergePage(visiblePage.posts, replacing: requestedPage == 1)
+            let visibleMainPostID = visiblePage.mainPost?.id
+            let hasNewReply = posts[inserted].contains {
+                $0.floor != 1 && $0.id != visibleMainPostID
+            }
             if requestedPage == 1 {
-                posts = visiblePage.posts
                 pendingInitialPostID = nil
                 // The thread page reports whether this account collected the
                 // thread; a tap in flight is newer than what it says.
@@ -2039,9 +2061,6 @@ struct ThreadDetailView: View {
                         pendingInitialPostID = requestedPostID
                     }
                 }
-            } else {
-                let knownIDs = Set(posts.map(\.id))
-                posts.append(contentsOf: visiblePage.posts.filter { knownIDs.contains($0.id) == false })
             }
             hasMore = loaded.hasMore
             if let followingPage = TiebaPaginationPolicy.nextPage(
@@ -2052,12 +2071,8 @@ struct ThreadDetailView: View {
             } else {
                 hasMore = false
             }
-            let visibleMainPostID = visiblePage.mainPost?.id
-            let visibleReplyCount = visiblePage.posts.filter {
-                $0.floor != 1 && $0.id != visibleMainPostID
-            }.count
             continuation = LocallyFilteredPaginationPolicy.decision(
-                visibleItemCount: visibleReplyCount,
+                visibleItemCount: hasNewReply ? 1 : 0,
                 serverHasMore: hasMore,
                 consecutiveHiddenPageCount: consecutiveHiddenPageCount
             )
@@ -2093,7 +2108,7 @@ struct ThreadDetailView: View {
     }
 
     private func openSubpostsIfPossible(_ post: Post) {
-        guard post.subpostCount > 0 else { return }
+        guard post.availableSubpostCount > 0 else { return }
         selectedSubpostPost = post
     }
 
@@ -2564,6 +2579,7 @@ private struct ForumToolbarTitle: View {
 }
 
 private struct ReplyControlBar: View {
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @Environment(\.readingPreferences) private var readingPreferences
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
@@ -2586,9 +2602,20 @@ private struct ReplyControlBar: View {
         }
         .padding(.horizontal, TiebaPureTheme.Spacing.md)
         .frame(minHeight: controlHeight, alignment: .center)
-        .background(.regularMaterial)
+        .background { controlBackground }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("thread-reply-control-bar")
+    }
+
+    @ViewBuilder
+    private var controlBackground: some View {
+        if reduceTransparency {
+            TiebaPureTheme.ColorToken.readerSecondarySurface
+        } else if #available(iOS 26.0, *) {
+            Color.clear.glassEffect(.regular, in: Rectangle())
+        } else {
+            Rectangle().fill(.thinMaterial)
+        }
     }
 
     private var controlHeight: CGFloat {
@@ -2631,7 +2658,7 @@ private struct ReplyControlBar: View {
             .frame(height: controlHeight, alignment: .center)
             .background(
                 Capsule(style: .continuous)
-                    .fill(TiebaPureTheme.ColorToken.readerGroupedBackground)
+                    .fill(Color(uiColor: .tertiarySystemFill))
             )
             VStack(alignment: .leading, spacing: TiebaPureTheme.Spacing.xxs) {
                 ForEach(ThreadReplySort.allCases) { item in
@@ -2640,7 +2667,7 @@ private struct ReplyControlBar: View {
             }
             .background(
                 RoundedRectangle(cornerRadius: TiebaPureTheme.Radius.chip, style: .continuous)
-                    .fill(TiebaPureTheme.ColorToken.readerGroupedBackground)
+                    .fill(Color(uiColor: .tertiarySystemFill))
             )
         }
     }
@@ -2663,7 +2690,7 @@ private struct ReplyControlBar: View {
                 .offset(y: ReplyControlBarLayout.opticalTextOffset)
                 .background(
                     Capsule(style: .continuous)
-                        .fill(sortType == item ? Color(uiColor: .systemBackground) : Color.clear)
+                        .fill(sortType == item ? TiebaPureTheme.ColorToken.readerSecondarySurface : Color.clear)
                         .padding(3)
                 )
         }
@@ -2759,12 +2786,6 @@ private struct SubpostListSheet: View {
     @Environment(\.readingPreferences) private var readingPreferences
     @ObservedObject private var blocklistStore = BlocklistStore.shared
 
-    // pb/floor carries no client page-size field; the server pages replies
-    // ten at a time. A short or empty page therefore ends pagination, while
-    // the snapshot subpostCount would freeze out replies posted after the
-    // thread page loaded.
-    private static let subpostsPageSize = 10
-
     let account: Account?
     let thread: ThreadSummary
     let forum: Forum
@@ -2780,7 +2801,7 @@ private struct SubpostListSheet: View {
     @State private var didLoad = false
     @State private var errorMessage: String?
     @State private var requestGeneration = 0
-    @State private var loadTask: Task<[Subpost], Error>?
+    @State private var loadTask: Task<SubpostPage, Error>?
     @State private var selectedUser: UserSummary?
     @State private var userResolutionTask: Task<Void, Never>?
     @State private var userResolutionGeneration = 0
@@ -2959,7 +2980,7 @@ private struct SubpostListSheet: View {
                 }
                 .navigationTitle(SubpostSheetTitle.text(
                     floor: post.floor,
-                    count: max(post.subpostCount, subposts.count)
+                    count: max(post.availableSubpostCount, subposts.count)
                 ))
                 .navigationBarTitleDisplayMode(.inline)
                 // User profiles pushed inside this sheet need a stable image
@@ -3235,20 +3256,13 @@ private struct SubpostListSheet: View {
             loadTask = task
             let loaded = try await task.value
             guard generation == requestGeneration else { return }
-            let visibleSubposts = loaded.filter(TiebaContentFilter.shouldKeep(subpost:))
-            if requestedPage == 1 {
-                subposts = visibleSubposts
-                pendingSubmittedSubpostID = nil
-            } else {
-                let knownIDs = Set(subposts.map(\.id))
-                subposts.append(contentsOf: visibleSubposts.filter { knownIDs.contains($0.id) == false })
-            }
-            // The API deliberately returns an unfiltered page so local
-            // blocking cannot shorten the apparent server page.
-            hasMore = loaded.count == Self.subpostsPageSize
-            nextPage = requestedPage + 1
+            let visibleSubposts = loaded.items.filter(TiebaContentFilter.shouldKeep(subpost:))
+            let inserted = subposts.mergePage(visibleSubposts, replacing: requestedPage == 1)
+            if requestedPage == 1 { pendingSubmittedSubpostID = nil }
+            hasMore = loaded.nextPage != nil
+            if let next = loaded.nextPage { nextPage = next }
             continuation = LocallyFilteredPaginationPolicy.decision(
-                visibleItemCount: visibleSubposts.count,
+                visibleItemCount: inserted.count,
                 serverHasMore: hasMore,
                 consecutiveHiddenPageCount: consecutiveHiddenPageCount
             )

@@ -642,17 +642,13 @@ struct ForumThreadsView: View {
                   requestedSession == account?.sessionIdentity,
                   requestKey.category == selectedCategory else { return }
             let visibleNext = next.filter(TiebaContentFilter.shouldKeep(thread:))
-            if requestedPage == 1 {
-                threads = visibleNext
-            } else {
-                threads = HomeFeedMerge.append(existing: threads, incoming: visibleNext)
-            }
+            let inserted = threads.mergePage(visibleNext, replacing: requestedPage == 1)
             // Local block rules must not make a non-empty service page look
             // like the end of the forum.
             hasMore = next.isEmpty == false
             page = requestedPage + 1
             continuation = LocallyFilteredPaginationPolicy.decision(
-                visibleItemCount: visibleNext.count,
+                visibleItemCount: inserted.count,
                 serverHasMore: hasMore,
                 consecutiveHiddenPageCount: consecutiveHiddenPageCount
             )
@@ -796,7 +792,7 @@ struct ForumThreadsView: View {
                     sourceFrame: sourceFrame,
                     sourceImage: sourceImage,
                     sourceAnchor: sourceAnchor,
-                    prefetchesAdjacentPages: readingPreferences.mediaLoading != .manual
+                    mediaLoading: readingPreferences.mediaLoading
                 )
             )
         case let .playVideo(video):

@@ -51,7 +51,21 @@ private struct ReaderSplitListColumnKey: EnvironmentKey {
     static let defaultValue = false
 }
 
+private struct ReaderSingleColumnKey: EnvironmentKey {
+    static let defaultValue = false
+}
+
 extension EnvironmentValues {
+    var readerSingleColumn: Bool {
+        get { self[ReaderSingleColumnKey.self] }
+        set { self[ReaderSingleColumnKey.self] = newValue }
+    }
+
+    // Navigation, search and selection transfer must agree on the same layout.
+    var readerLayoutClass: UserInterfaceSizeClass? {
+        readerSingleColumn ? .compact : horizontalSizeClass
+    }
+
     var readerSplitOpenThread: ReaderSplitOpenThreadAction? {
         get { self[ReaderSplitOpenThreadKey.self] }
         set { self[ReaderSplitOpenThreadKey.self] = newValue }
@@ -68,6 +82,11 @@ enum ReaderSplitColumnWidthPolicy {
     private static let maximumListWidth: CGFloat = 560
     private static let minimumDetailWidth: CGFloat = 440
     private static let listFraction: CGFloat = 0.4
+
+    static func supportsPhoneSplit(in size: CGSize) -> Bool {
+        size.width > size.height && size.height >= 500
+            && size.width >= minimumListWidth + minimumDetailWidth
+    }
 
     static func preferredWidth(containerWidth: CGFloat) -> CGFloat {
         guard containerWidth.isFinite, containerWidth > 0 else { return 400 }
@@ -98,7 +117,7 @@ struct ReaderSplitDetailPlaceholder: View {
 /// it land in a shared detail column. Compact width keeps the plain stack so
 /// iPhone and narrow iPad Split View behavior is unchanged.
 struct ReaderSplitLayout<Route: Hashable, ListColumn: View, DetailRoot: View>: View {
-    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+    @Environment(\.readerLayoutClass) private var readerLayoutClass
 
     let account: Account?
     @Binding var navigationPath: [Route]
@@ -127,7 +146,7 @@ struct ReaderSplitLayout<Route: Hashable, ListColumn: View, DetailRoot: View>: V
     }
 
     var body: some View {
-        if horizontalSizeClass == .regular {
+        if readerLayoutClass == .regular {
             GeometryReader { geometry in
                 let leadingColumnWidth = ReaderSplitColumnWidthPolicy.preferredWidth(
                     containerWidth: geometry.size.width

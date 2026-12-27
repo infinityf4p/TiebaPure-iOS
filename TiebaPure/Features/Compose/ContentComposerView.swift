@@ -8,7 +8,7 @@ struct ContentComposerView: View {
     let target: ContentSubmissionTarget
 
     private let onCancel: () -> Void
-    private let onSaveDraft: (ContentSubmissionRequest) async throws -> Void
+    private let onSaveDraft: ((ContentSubmissionRequest) async throws -> Void)?
     private let onSend: (ContentSubmissionRequest) async throws -> ContentSubmissionReceipt
     private let onSent: (ContentSubmissionReceipt) -> Void
 
@@ -36,7 +36,7 @@ struct ContentComposerView: View {
         initialBody: String = "",
         initialImages: [ContentSubmissionImage] = [],
         onCancel: @escaping () -> Void,
-        onSaveDraft: @escaping (ContentSubmissionRequest) async throws -> Void,
+        onSaveDraft: ((ContentSubmissionRequest) async throws -> Void)?,
         onSend: @escaping (ContentSubmissionRequest) async throws -> ContentSubmissionReceipt,
         onSent: @escaping (ContentSubmissionReceipt) -> Void = { _ in }
     ) {
@@ -62,6 +62,12 @@ struct ContentComposerView: View {
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: 20) {
+                    if onSaveDraft == nil {
+                        Label("临时编辑不会保存更改。发送或退出后，原草稿仍会保留。", systemImage: "exclamationmark.triangle")
+                            .font(.subheadline)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .accessibilityIdentifier("content-composer-temporary-notice")
+                    }
                     Text(target.prompt)
                         .font(.subheadline)
                         .foregroundStyle(.secondary)
@@ -110,19 +116,23 @@ struct ContentComposerView: View {
             }
         }
         .confirmationDialog(
-            "保存未发送的更改？",
+            onSaveDraft == nil ? "放弃本次临时编辑？" : "保存未发送的更改？",
             isPresented: $showsUnsavedChangesConfirmation,
             titleVisibility: .visible
         ) {
-            Button("保存草稿并关闭") {
-                persistDraft(thenClose: true)
+            if onSaveDraft != nil {
+                Button("保存草稿并关闭") {
+                    persistDraft(thenClose: true)
+                }
             }
             Button("放弃更改", role: .destructive) {
                 closeProgrammatically()
             }
             Button("继续编辑") {}
         } message: {
-            Text("保存后可在同一位置继续编辑；放弃后，本次未保存的更改无法恢复。")
+            Text(onSaveDraft == nil
+                 ? "退出后本次内容无法恢复。原草稿不会改变。"
+                 : "保存后可在同一位置继续编辑。放弃后，本次未保存的更改无法恢复。")
         }
         .background {
             ContentComposerDismissObserver(
@@ -436,7 +446,18 @@ struct ContentComposerView: View {
         .accessibilityValue(showsEmoticons ? "已展开" : "已收起")
     }
 
+    @ViewBuilder
     private var draftButton: some View {
+        if onSaveDraft == nil {
+            Text("临时编辑")
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+        } else {
+            saveDraftButton
+        }
+    }
+
+    private var saveDraftButton: some View {
         Button(action: saveDraft) {
             if isSavingDraft {
                 ProgressView()
@@ -546,7 +567,7 @@ struct ContentComposerView: View {
     }
 
     private func persistDraft(thenClose: Bool) {
-        guard isBusy == false, photoLoadProgress == nil else { return }
+        guard let onSaveDraft, isBusy == false, photoLoadProgress == nil else { return }
         let request = currentRequest
         isSavingDraft = true
         draftStatusMessage = nil

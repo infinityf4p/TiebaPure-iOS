@@ -76,6 +76,36 @@ final class ContentDraftFilePersistenceTests: XCTestCase {
     }
 
     @MainActor
+    func testRetryRestoresOriginalDraftAndNeverReplacesAWritableBackend() async throws {
+        let backend = try FileContentDraftPersistenceBackend(directoryURL: makeDirectory())
+        let original = makeDraft(threadID: 119, marker: 7)
+        try await backend.saveAsync(original)
+        var attempts = 0
+        let store = ContentDraftStore(persistence: UnavailableContentDraftPersistenceBackend()) {
+            attempts += 1
+            return backend
+        }
+        let first = await store.loadAsync(accountID: original.accountID, target: original.target)
+        XCTAssertEqual(first, .unavailable)
+        store.retryOpeningIfUnavailable()
+        store.retryOpeningIfUnavailable()
+        XCTAssertEqual(attempts, 1)
+        let recovered = await store.loadAsync(accountID: original.accountID, target: original.target)
+        XCTAssertEqual(recovered, .loaded(original))
+    }
+
+    func testOnlyAReadDraftCanBeModifiedOrDeletedAfterSending() {
+        var deletes = 0
+        for state: ContentComposerDraftLoadState in [.temporary, .loading, .unavailable, .damaged(.targetMetadata)] {
+            XCTAssertFalse(state.allowsDraftChanges)
+            XCTAssertTrue(state.cleanUpAfterSending { deletes += 1; return false })
+        }
+        XCTAssertEqual(deletes, 0)
+        XCTAssertFalse(ContentComposerDraftLoadState.loaded.cleanUpAfterSending { deletes += 1; return false })
+        XCTAssertEqual(deletes, 1)
+    }
+
+    @MainActor
     func testCatalogAndRawTPDIBlobAreStoredSeparatelyWithSecureAttributes() throws {
         let directory = try makeDirectory()
         let backend = try FileContentDraftPersistenceBackend(directoryURL: directory)

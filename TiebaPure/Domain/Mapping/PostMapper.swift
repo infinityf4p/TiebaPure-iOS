@@ -10,7 +10,7 @@ enum PostMapper {
         usersByID: [Int64: Tieba_User]
     ) -> [ContentBlock] {
         let mapped = blocks(from: contents)
-        return ReplyTargetResolver.resolve(in: mapped, usersByID: usersByID)
+        return ReplyTargetResolver(usersByID: usersByID).resolve(in: mapped)
     }
 
     static func blocks(from content: Tieba_PbContent) -> [ContentBlock] {
@@ -114,11 +114,31 @@ enum PostMapper {
         ))
     }
 
+    /// Both thread summaries and profile lists may repeat a content image
+    /// in the media field, even swapping its thumbnail and original URLs.
+    static func appendUniqueImages(from media: [Tieba_Media], to blocks: inout [ContentBlock]) {
+        guard !media.isEmpty else { return }
+        var seen = Set<URL>()
+        func remember(_ image: ImageContent) {
+            if let thumbnail = image.thumbnailURL { seen.insert(thumbnail) }
+            if let original = image.originalURL { seen.insert(original) }
+        }
+        for case let .image(image) in blocks { remember(image) }
+        for item in media {
+            guard case let .image(image)? = imageBlock(from: item),
+                  image.thumbnailURL.map(seen.contains) != true,
+                  image.originalURL.map(seen.contains) != true else { continue }
+            remember(image)
+            blocks.append(.image(image))
+        }
+    }
+
     static func appendingUniqueVoices(
         from voices: [Tieba_Voice],
         to blocks: [ContentBlock]
     ) -> [ContentBlock] {
-        deduplicatingVoices(
+        guard !voices.isEmpty else { return blocks }
+        return deduplicatingVoices(
             in: blocks + voices.compactMap { voice in
                 guard let content = VoiceContent(
                     md5: voice.voiceMd5,
@@ -132,10 +152,14 @@ enum PostMapper {
     }
 
     static func post(from proto: Tieba_Post, usersByID: [Int64: Tieba_User], threadID: Int64) -> Post {
+        post(from: proto, resolver: ReplyTargetResolver(usersByID: usersByID), threadID: threadID)
+    }
+
+    private static func post(from proto: Tieba_Post, resolver: ReplyTargetResolver, threadID: Int64) -> Post {
         let author = UserMapper.fromUser(
             proto.hasAuthor ? proto.author : Tieba_User(),
             fallbackID: proto.authorID,
-            fallback: usersByID[proto.authorID]
+            fallback: resolver.usersByID[proto.authorID]
         )
 
         return Post(
@@ -151,15 +175,19 @@ enum PostMapper {
             isLiked: proto.agree.hasAgree_p != 0,
             previewSubposts: proto.subPostList.subPostList
                 .filter(TiebaContentFilter.shouldKeep(subpost:))
-                .map { subpost($0, usersByID: usersByID) }
+                .map { subpost($0, resolver: resolver) }
         )
     }
 
     static func subpost(_ proto: Tieba_SubPostList, usersByID: [Int64: Tieba_User] = [:]) -> Subpost {
+        subpost(proto, resolver: ReplyTargetResolver(usersByID: usersByID))
+    }
+
+    private static func subpost(_ proto: Tieba_SubPostList, resolver: ReplyTargetResolver) -> Subpost {
         let author = UserMapper.fromUser(
             proto.hasAuthor ? proto.author : Tieba_User(),
             fallbackID: proto.authorID,
-            fallback: usersByID[proto.authorID]
+            fallback: resolver.usersByID[proto.authorID]
         )
 
         return Subpost(
@@ -167,15 +195,52 @@ enum PostMapper {
             floor: Int(proto.floor),
             author: author,
             ipAddress: firstNonEmpty(author.ipAddress, proto.location.name),
-            blocks: subpostBlocks(from: proto.content, usersByID: usersByID),
+            blocks: resolver.resolve(in: blocks(from: proto.content)),
             createdAt: proto.time == 0 ? nil : Date(timeIntervalSince1970: TimeInterval(proto.time)),
             likeCount: Int(proto.agree.agreeNum),
             isLiked: proto.agree.hasAgree_p != 0
         )
     }
 
-    static func subpost(from proto: Tieba_SubPostList) -> Subpost {
-        subpost(proto)
+    static func subpostPage(
+        from response: Tieba_PbFloor_PbFloorResponse,
+        requestedPage: Int
+    ) -> SubpostPage {
+        let items = subposts(from: response)
+        let page = response.data.page
+        let current = max(requestedPage, Int(page.currentPage))
+        // The service can send 29 visible replies on a 30-row page and
+        // has_more = 0 even when total_page explicitly announces page two.
+        let more: Bool
+        if page.totalPage > 0 {
+            more = current < Int(page.totalPage)
+        } else if page.hasMore_p != 0 {
+            more = true
+        } else {
+            // Older payloads omitted page information and used batches of ten.
+            let size = page.pageSize > 0 ? Int(page.pageSize) : 10
+            more = items.count >= size
+        }
+        let next = more ? TiebaPaginationPolicy.nextPage(
+            requestedPage: requestedPage, responseCurrentPage: current
+        ) : nil
+        return SubpostPage(items: items, nextPage: next)
+    }
+
+    static func subposts(from response: Tieba_PbFloor_PbFloorResponse) -> [Subpost] {
+        let protos = response.data.subpostList
+        var usersByID: [Int64: Tieba_User] = [:]
+        for proto in protos where proto.hasAuthor && proto.author.id > 0 {
+            usersByID[proto.author.id] = proto.author
+        }
+        if response.data.hasPost,
+           response.data.post.hasAuthor,
+           response.data.post.author.id > 0 {
+            usersByID[response.data.post.author.id] = response.data.post.author
+        }
+        // Apply local blocklists only after determining the server page boundary.
+        let resolver = ReplyTargetResolver(usersByID: usersByID)
+        return protos.map { subpost($0, resolver: resolver) }
     }
 
     static func threadPage(from response: Tieba_PbPage_PbPageResponse) -> ThreadPage {
@@ -185,6 +250,7 @@ enum PostMapper {
             usersByID[user.id] = user
         }
 
+        let resolver = ReplyTargetResolver(usersByID: usersByID)
         let forum = ForumMapper.fromProto(data.forum)
         let thread = ThreadMapper.fromThreadInfo(data.thread, usersByID: usersByID)
         let rawMainPost = data.hasFirstFloorPost && data.firstFloorPost.id != 0
@@ -195,11 +261,11 @@ enum PostMapper {
             }
         let posts = data.postList
             .filter(TiebaContentFilter.shouldKeep(post:))
-            .map { post(from: $0, usersByID: usersByID, threadID: data.thread.id) }
+            .map { post(from: $0, resolver: resolver, threadID: data.thread.id) }
             .map { enrichIPIfNeeded($0, thread: thread) }
         let mainPost = rawMainPost.map {
             enrichIPIfNeeded(
-                post(from: $0, usersByID: usersByID, threadID: data.thread.id),
+                post(from: $0, resolver: resolver, threadID: data.thread.id),
                 thread: thread
             )
         }
@@ -277,27 +343,44 @@ enum PostMapper {
     }
 }
 
-private enum ReplyTargetResolver {
-    static func resolve(
-        in blocks: [ContentBlock],
-        usersByID: [Int64: Tieba_User]
-    ) -> [ContentBlock] {
+/// Scoped to a single PBPage or PBFloor mapping. Most responses already
+/// carry UIDs, so normalize names only when an unresolved mention occurs.
+private final class ReplyTargetResolver {
+    let usersByID: [Int64: Tieba_User]
+
+    init(usersByID: [Int64: Tieba_User]) {
+        self.usersByID = usersByID
+    }
+
+    private lazy var idsByName: [String: Int64] = {
+        var result: [String: Int64] = [:]
+        for user in usersByID.values where user.id > 0 {
+            for name in [user.nameShow, user.name] where !name.isEmpty {
+                let key = TiebaUserName.normalized(name)
+                guard !key.isEmpty else { continue }
+                // Zero is never a valid ID here. Keep collisions ambiguous
+                // even when a third user has the same normalized name.
+                if let previous = result[key], previous != user.id {
+                    result[key] = 0
+                } else {
+                    result[key] = user.id
+                }
+            }
+        }
+        return result
+    }()
+
+    func resolve(in blocks: [ContentBlock]) -> [ContentBlock] {
         mergeAdjacentText(in: blocks).enumerated().flatMap { index, block in
             switch block {
             case let .mention(userID, text):
                 guard userID == nil,
-                      let resolvedID = uniqueUserID(
-                        matching: text,
-                        usersByID: usersByID
-                      ) else {
+                      let resolvedID = uniqueUserID(matching: text) else {
                     return [block]
                 }
                 return [.mention(userID: resolvedID, text: text)]
             case let .text(text) where index == 0:
-                return flattenedReplyTarget(
-                    in: text,
-                    usersByID: usersByID
-                ) ?? [block]
+                return flattenedReplyTarget(in: text) ?? [block]
             default:
                 return [block]
             }
@@ -310,10 +393,7 @@ private enum ReplyTargetResolver {
     /// too — so only the leading text block of a subpost is considered.
     /// A missing or ambiguous UID stays `nil`; the name remains a native link
     /// that can be resolved on demand instead of being rendered as plain text.
-    private static func flattenedReplyTarget(
-        in text: String,
-        usersByID: [Int64: Tieba_User]
-    ) -> [ContentBlock]? {
+    private func flattenedReplyTarget(in text: String) -> [ContentBlock]? {
         guard text.hasPrefix("回复") else { return nil }
         let replyEnd = text.index(text.startIndex, offsetBy: 2)
         guard replyEnd < text.endIndex else { return nil }
@@ -338,7 +418,7 @@ private enum ReplyTargetResolver {
 
         let displayedName = String(text[targetStart..<targetEnd])
         guard TiebaUserName.normalized(displayedName).isEmpty == false else { return nil }
-        let userID = uniqueUserID(matching: displayedName, usersByID: usersByID)
+        let userID = uniqueUserID(matching: displayedName)
 
         var result: [ContentBlock] = []
         let prefix = String(text[..<targetStart])
@@ -353,35 +433,25 @@ private enum ReplyTargetResolver {
         return result
     }
 
-    private static func mergeAdjacentText(in blocks: [ContentBlock]) -> [ContentBlock] {
-        blocks.reduce(into: []) { result, block in
-            guard case let .text(text) = block else {
+    private func mergeAdjacentText(in blocks: [ContentBlock]) -> [ContentBlock] {
+        var result: [ContentBlock] = []
+        var pendingText: String?
+        for block in blocks {
+            if case let .text(text) = block {
+                if pendingText == nil { pendingText = "" }
+                pendingText?.append(text)
+            } else {
+                if let pendingText { result.append(.text(pendingText)) }
+                pendingText = nil
                 result.append(block)
-                return
             }
-            guard case let .text(previous)? = result.last else {
-                result.append(block)
-                return
-            }
-            result[result.count - 1] = .text(previous + text)
         }
+        if let pendingText { result.append(.text(pendingText)) }
+        return result
     }
 
-    private static func uniqueUserID(
-        matching displayText: String,
-        usersByID: [Int64: Tieba_User]
-    ) -> Int64? {
-        let target = TiebaUserName.normalized(displayText)
-        guard target.isEmpty == false else { return nil }
-
-        let matches = Set(usersByID.values.compactMap { user -> Int64? in
-            guard user.id > 0 else { return nil }
-            let names = [user.nameShow, user.name]
-                .map(TiebaUserName.normalized)
-                .filter { $0.isEmpty == false }
-            return names.contains(target) ? user.id : nil
-        })
-        guard matches.count == 1 else { return nil }
-        return matches.first
+    private func uniqueUserID(matching displayText: String) -> Int64? {
+        guard let id = idsByName[TiebaUserName.normalized(displayText)], id > 0 else { return nil }
+        return id
     }
 }

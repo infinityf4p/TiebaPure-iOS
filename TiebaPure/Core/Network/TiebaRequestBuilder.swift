@@ -5,6 +5,8 @@ import UIKit
 enum TiebaClientVersion: String {
     case v12 = "12.52.1.0"
     case v22 = "22.5.1.0"
+    // Older reader versions receive [图片] in place of structured nested images.
+    case threadRead = "22.12.1.0"
     case mini = "7.2.0.0"
 }
 
@@ -47,12 +49,12 @@ struct TiebaRequestBuilder {
         )
     }
 
-    func common(account: Account?) -> Tieba_CommonRequest {
+    func common(account: Account?, version: TiebaClientVersion = .v12) -> Tieba_CommonRequest {
         var request = Tieba_CommonRequest()
         request.bduss = account?.bduss ?? ""
         request.clientID = clientID
         request.clientType = 2
-        request.clientVersion = TiebaClientVersion.v12.rawValue
+        request.clientVersion = version.rawValue
         request.osVersion = UIDevice.current.systemVersion
         request.timestamp = Int64(Date().timeIntervalSince1970 * 1000)
         request.brand = "Apple"
@@ -70,7 +72,7 @@ struct TiebaRequestBuilder {
         request.scrW = Int32(screenWidth)
         request.scrH = Int32(screenHeight)
         request.stoken = account?.stoken ?? ""
-        request.userAgent = "tieba/\(TiebaClientVersion.v12.rawValue)"
+        request.userAgent = "tieba/\(version.rawValue)"
         return request
     }
 

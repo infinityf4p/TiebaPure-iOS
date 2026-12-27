@@ -14,6 +14,7 @@ enum FixtureScenario: String {
     case paginationFailure
     case longContent
     case textClipping
+    case readerLinks
     case largeLikeCount
     case subpostReference
     case imageGesture
@@ -92,7 +93,9 @@ struct FixtureTiebaAPI: TiebaAPIService {
             return [duplicate]
         }
         if scenario == .slowPaginationRefresh, page > 1 {
-            try await Task.sleep(nanoseconds: 10_000_000_000)
+            // A four-row feed prefetches as soon as the first row appears.
+            // Leave enough time for accessibility to attach on a cold simulator.
+            try await Task.sleep(nanoseconds: 60_000_000_000)
         }
         if (scenario == .refreshUpdate || scenario == .slowPaginationRefresh), page == 1 {
             let requestNumber = await state.nextPersonalizedPageOneRequestNumber()
@@ -307,6 +310,13 @@ struct FixtureTiebaAPI: TiebaAPIService {
                 .text(text),
                 .link(title: "百度贴吧 HTTPS 链接", url: URL(string: "https://tieba.baidu.com"))
             ]
+        if scenario == .readerLinks {
+            mainBlocks = [
+                .link(title: "打开关联回复", url: URL(string: "https://tieba.baidu.com/p/1002?pid=2002")),
+                .text("\n"),
+                .link(title: "普通网页", url: URL(string: "https://fixture.invalid/reader"))
+            ]
+        }
         if scenario == .scrollPerformance {
             switch scrollVariant {
             case "text":
@@ -423,9 +433,9 @@ struct FixtureTiebaAPI: TiebaAPIService {
         forumID: Int64,
         page: Int,
         subpostID: UInt64
-    ) async throws -> [Subpost] {
+    ) async throws -> SubpostPage {
         try await prepare(page: page)
-        guard page == 1 else { return [] }
+        guard page == 1 else { return SubpostPage(items: [], nextPage: nil) }
         let fixtureSubposts: [Subpost]
         switch scenario {
         case .longContent:
@@ -438,7 +448,7 @@ struct FixtureTiebaAPI: TiebaAPIService {
             fixtureSubposts = Self.subpostFixtures
         }
         let submittedSubposts = await state.submittedSubposts(parentPostID: postID)
-        return fixtureSubposts + submittedSubposts
+        return SubpostPage(items: fixtureSubposts + submittedSubposts, nextPage: nil)
     }
 
     func userProfile(account: Account?, user: UserSummary) async throws -> UserProfile {

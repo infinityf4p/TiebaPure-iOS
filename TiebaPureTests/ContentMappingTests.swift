@@ -561,6 +561,64 @@ final class ContentMappingTests: XCTestCase {
         XCTAssertEqual(page.mainPost?.ipAddress, "河南")
     }
 
+    func testNestedImageAndPreviewRemainAccessibleWithoutReportedCount() throws {
+        var image = Tieba_PbContent()
+        image.type = 3
+        image.cdnSrc = "https://tiebapic.baidu.com/thumb.jpg"
+        image.originSrc = "https://tiebapic.baidu.com/original.jpg"
+        var child = Tieba_SubPostList()
+        child.id = 233
+        child.content = [image]
+        var proto = Tieba_Post()
+        proto.id = 22
+        proto.subPostList.subPostList = [child]
+        let post = PostMapper.post(from: proto, usersByID: [:], threadID: 1)
+        XCTAssertEqual(post.availableSubpostCount, 1)
+        let nested = try XCTUnwrap(post.previewSubposts.first)
+        guard case let .image(block) = nested.blocks.first else { return XCTFail("Missing nested image") }
+        XCTAssertEqual(block.thumbnailURL?.absoluteString, image.cdnSrc)
+        XCTAssertEqual(block.originalURL?.absoluteString, image.originSrc)
+        var response = Tieba_PbFloor_PbFloorResponse()
+        response.data.subpostList = [child]
+        XCTAssertEqual(PostMapper.subposts(from: response).first?.blocks, nested.blocks)
+    }
+
+    func testSubpostPaginationFollowsServerPagesEvenWithShortOrLocallyHiddenRows() {
+        var response = Tieba_PbFloor_PbFloorResponse()
+        response.data.page.currentPage = 1
+        response.data.page.pageSize = 30
+        response.data.page.totalPage = 2
+        response.data.subpostList = (1...29).map { id in
+            var reply = Tieba_SubPostList()
+            reply.id = UInt64(id)
+            return reply
+        }
+        let first = PostMapper.subpostPage(from: response, requestedPage: 1)
+        XCTAssertEqual(first.items.count, 29)
+        XCTAssertEqual(first.nextPage, 2)
+
+        response.data.subpostList = []
+        XCTAssertEqual(PostMapper.subpostPage(from: response, requestedPage: 1).nextPage, 2)
+        response.data.page.currentPage = 2
+        response.data.subpostList = Array(repeating: Tieba_SubPostList(), count: 10)
+        XCTAssertNil(PostMapper.subpostPage(from: response, requestedPage: 2).nextPage)
+        // A targeted reply can start on a later server page.
+        response.data.page.totalPage = 5
+        XCTAssertEqual(PostMapper.subpostPage(from: response, requestedPage: 1).nextPage, 3)
+    }
+
+    func testSubpostPaginationRespectsLegacyAndPartialPageMetadata() {
+        var response = Tieba_PbFloor_PbFloorResponse()
+        response.data.subpostList = Array(repeating: Tieba_SubPostList(), count: 10)
+        XCTAssertEqual(PostMapper.subpostPage(from: response, requestedPage: 4).nextPage, 5)
+        response.data.page.pageSize = 30
+        XCTAssertNil(PostMapper.subpostPage(from: response, requestedPage: 4).nextPage)
+        response.data.page.hasMore_p = 1
+        XCTAssertEqual(PostMapper.subpostPage(from: response, requestedPage: 4).nextPage, 5)
+        response.data.page.currentPage = .max
+        XCTAssertNil(PostMapper.subpostPage(from: response, requestedPage: 4).nextPage)
+    }
+
     func testMapsPreviewSubpostAuthorFromUserList() {
         var author = Tieba_User()
         author.id = 8
@@ -819,5 +877,65 @@ final class ContentMappingTests: XCTestCase {
         let mapped = PostMapper.subpost(subpost)
 
         XCTAssertEqual(mapped.author.displayNameResolved, "用户8")
+    }
+}
+
+extension ContentMappingTests {
+    func testFloorResolvesParentAndLaterAuthorsWithoutMergingAmbiguousAliases() {
+        var response = Tieba_PbFloor_PbFloorResponse()
+        response.data.post.author.id = 90
+        response.data.post.author.nameShow = "楼主"
+        var first = Tieba_SubPostList()
+        first.id = 1
+        first.author.id = 1
+        first.author.name = "ALICE"
+        first.content = ["@楼主", "@BoB", "alice"].map {
+            var mention = Tieba_PbContent()
+            mention.type = 4
+            mention.text = $0
+            return mention
+        }
+        var second = Tieba_SubPostList()
+        second.id = 2
+        second.author.id = 2
+        second.author.nameShow = "bob"
+        second.author.name = "BOB"
+        var third = Tieba_SubPostList()
+        third.id = 3
+        third.author.id = 3
+        third.author.nameShow = "Ａｌｉｃｅ"
+        third.author.name = "alice"
+        response.data.subpostList = [first, second, third, third]
+
+        let rows = PostMapper.subposts(from: response)
+        XCTAssertEqual(rows.map(\.id), [1, 2, 3, 3], "Server page size is needed for pagination")
+        XCTAssertEqual(rows.first?.blocks, [
+            .mention(userID: 90, text: "@楼主"),
+            .mention(userID: 2, text: "@BoB"),
+            .mention(userID: nil, text: "alice")
+        ])
+        response.data.subpostList = [first]
+        XCTAssertEqual(PostMapper.subposts(from: response).first?.blocks.last, .mention(userID: 1, text: "alice"))
+    }
+
+    func testThreadAndProfileImagesShareStableCrossURLDeduplication() throws {
+        var content = Tieba_PbContent()
+        content.type = 3
+        content.cdnSrc = "https://tiebapic.baidu.com/small.jpg"
+        content.originSrc = "https://tiebapic.baidu.com/full.jpg"
+        var duplicate = Tieba_Media()
+        duplicate.bigPic = content.originSrc
+        var another = Tieba_Media()
+        another.bigPic = "https://tiebapic.baidu.com/new.jpg"
+        var thread = Tieba_ThreadInfo()
+        thread.firstPostContent = [content]
+        thread.media = [duplicate, another, another]
+        var profile = Tiebapure_Profile_UserThreadItem()
+        profile.threadID = 42
+        profile.firstPostContent = thread.firstPostContent
+        profile.media = thread.media
+        let expected = PostMapper.blocks(from: content) + [try XCTUnwrap(PostMapper.imageBlock(from: another))]
+        XCTAssertEqual(ThreadMapper.fromThreadInfo(thread, usersByID: [:]).blocks, expected)
+        XCTAssertEqual(UserProfileMapper.thread(from: profile)?.blocks, expected)
     }
 }

@@ -30,6 +30,25 @@ final class FixtureDecodingTests: XCTestCase {
         + "1a12e7babfe6a0bce5bc8fe6b58be8af95e5b8962002c0034d6a1e104d1a0977"
         + "6972655f75736572220fe7babfe6a0bce5bc8fe794a8e688b7"
 
+    func testReplyMetadataDoesNotRemoveTheFloorOrItsNestedReplies() throws {
+        // Independent wire fixture shared with Android. Field 55 is populated
+        // on ordinary replies, sometimes even as an empty message.
+        let wire = "12a501323f080918092a0712057265706c7968237a10120e0864120812066e65737465643001"
+            + "ba031b088489c5d8062a136164766572746973656d656e745f74657374313210081218122a07"
+            + "12057265706c79ba03003210082618262a0712057265706c79d80201320d083218322a071205"
+            + "7265706c79322b083418342a0712057265706c79ba031b088489c5d8062a1361647665727469"
+            + "73656d656e745f74657374314202082a"
+        let response = try Tieba_PbPage_PbPageResponse(serializedBytes: XCTUnwrap(Self.data(hex: wire)))
+        XCTAssertEqual(response.data.postList.first?.advertisement.advertisementID, "advertisement_test1")
+        XCTAssertTrue(response.data.postList[1].hasAdvertisement)
+        let page = PostMapper.threadPage(from: response)
+        XCTAssertEqual(page.posts.map(\.floor), [9, 18, 50, 52], "Only folded floor 38 should be hidden")
+        let ninth = try XCTUnwrap(page.posts.first { $0.floor == 9 })
+        XCTAssertEqual(ninth.contentPreview, "reply")
+        XCTAssertEqual(ninth.subpostCount, 35)
+        XCTAssertEqual(ninth.previewSubposts.first?.blocks, [.text("nested")])
+    }
+
     func testHandCraftedThreadPageWireBytesDecodeAndMapToDomain() throws {
         let wireData = try XCTUnwrap(Self.data(hex: Self.threadPageWireHex))
         let decoded = try Tieba_PbPage_PbPageResponse(serializedBytes: wireData)
