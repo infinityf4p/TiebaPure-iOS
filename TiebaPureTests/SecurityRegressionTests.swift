@@ -569,7 +569,7 @@ final class SecurityRegressionTests: XCTestCase {
     }
 
     func testRequestBuilderRejectsOverflowingRemoteIdentifiersAndPages() async throws {
-        let api = TiebaAPI(client: TiebaHTTPClient(session: Self.session()))
+        let api = TiebaAPI(client: TiebaHTTPClient(session: Self.session()), requestBuilder: .fixture)
 
         do {
             _ = try await api.threadPage(

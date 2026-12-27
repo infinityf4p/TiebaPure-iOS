@@ -675,7 +675,7 @@ final class SearchAPITests: XCTestCase {
         let configuration = URLSessionConfiguration.ephemeral
         configuration.protocolClasses = [SearchMockURLProtocol.self]
         let session = URLSession(configuration: configuration)
-        return TiebaAPI(client: TiebaHTTPClient(session: session))
+        return TiebaAPI(client: TiebaHTTPClient(session: session), requestBuilder: .fixture)
     }
 
     private static func forumProtobufRequest(

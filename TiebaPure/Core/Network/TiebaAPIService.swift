@@ -1,6 +1,6 @@
 import Foundation
 
-protocol TiebaAPIService {
+protocol TiebaAPIService: Sendable {
     func validateLogin(cookies: BaiduCookies) async throws -> Account
     func personalizedThreads(account: Account?, page: Int, loadType: Int) async throws -> [ThreadSummary]
     func followedForums(account: Account) async throws -> [Forum]
@@ -177,5 +177,3 @@ extension TiebaAPIService {
         )
     }
 }
-
-extension TiebaAPI: TiebaAPIService {}

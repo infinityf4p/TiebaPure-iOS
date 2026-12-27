@@ -17,14 +17,21 @@ struct TiebaRequestBuilder {
     var screenWidth: Int
     var screenHeight: Int
     var clientID: String
+    let systemVersion: String
+    let deviceModel: String
 
+    // Network requests can be assembled off the main thread. Capture all
+    // UIKit values once while constructing the live client.
+    @MainActor
     static func live() -> TiebaRequestBuilder {
         let screen = UIScreen.main
         return TiebaRequestBuilder(
             screenScale: Double(screen.scale),
             screenWidth: Int(screen.bounds.width * screen.scale),
             screenHeight: Int(screen.bounds.height * screen.scale),
-            clientID: UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased()
+            clientID: UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased(),
+            systemVersion: UIDevice.current.systemVersion,
+            deviceModel: UIDevice.current.model
         )
     }
 
@@ -34,7 +41,7 @@ struct TiebaRequestBuilder {
         request.clientID = clientID
         request.clientType = 2
         request.clientVersion = version.rawValue
-        request.osVersion = UIDevice.current.systemVersion
+        request.osVersion = systemVersion
         request.timestamp = Int64(Date().timeIntervalSince1970 * 1000)
         request.brand = "Apple"
         request.cuid = clientID
@@ -42,7 +49,7 @@ struct TiebaRequestBuilder {
         request.cuidGid = ""
         request.from = "1020031h"
         request.isTeenager = 0
-        request.model = UIDevice.current.model
+        request.model = deviceModel
         request.netType = 1
         request.pversion = "1.0.3"
         request.personalizedRecSwitch = 1
@@ -61,12 +68,12 @@ struct TiebaRequestBuilder {
             "_client_id": clientID,
             "_client_type": "2",
             "_client_version": TiebaClientVersion.mini.rawValue,
-            "_os_version": UIDevice.current.systemVersion,
+            "_os_version": systemVersion,
             "_phone_imei": "000000000000000",
             "cuid": cuid,
             "cuid_galaxy2": cuid,
             "from": "1021636m",
-            "model": UIDevice.current.model,
+            "model": deviceModel,
             "net_type": "1",
             "subapp_type": "mini",
             "timestamp": "\(timestamp)"
@@ -84,7 +91,7 @@ struct TiebaRequestBuilder {
             "_client_id": clientID,
             "_client_type": "2",
             "_client_version": clientVersion,
-            "_os_version": UIDevice.current.systemVersion,
+            "_os_version": systemVersion,
             "_phone_imei": "000000000000000",
             "active_timestamp": "\(timestamp)",
             "brand": "Apple",
@@ -95,7 +102,7 @@ struct TiebaRequestBuilder {
             "from": "tieba",
             "is_teenager": "0",
             "mac": "02:00:00:00:00:00",
-            "model": UIDevice.current.model,
+            "model": deviceModel,
             "net_type": "1",
             "start_scheme": "",
             "start_type": "1",

@@ -20,7 +20,7 @@ final class UserProfileMutationTests: XCTestCase {
         let accountStore = AccountStore(service: KeychainAccountStoreService())
         let loadedAccount = try await accountStore.load()
         let account = try XCTUnwrap(loadedAccount)
-        let api = Self.makeLiveAPI()
+        let api = await Self.makeLiveAPI()
 
         do {
             let page = try await api.threadPage(
@@ -51,7 +51,7 @@ final class UserProfileMutationTests: XCTestCase {
         let loadedAccount = try await accountStore.load()
         let account = try XCTUnwrap(loadedAccount)
         let userID = try XCTUnwrap(Int64(account.uid))
-        let api = Self.makeLiveAPI()
+        let api = await Self.makeLiveAPI()
 
         var visibleTarget: OwnThreadDeletionTarget?
         for page in 1...3 where visibleTarget == nil {
@@ -93,7 +93,7 @@ final class UserProfileMutationTests: XCTestCase {
         let accountStore = AccountStore(service: KeychainAccountStoreService())
         let loadedAccount = try await accountStore.load()
         let account = try XCTUnwrap(loadedAccount)
-        let api = Self.makeLiveAPI()
+        let api = await Self.makeLiveAPI()
 
         try await api.deleteOwnThread(
             account: account,
@@ -125,7 +125,7 @@ final class UserProfileMutationTests: XCTestCase {
             displayName: account.displayName,
             portrait: account.portrait
         )
-        let api = Self.makeLiveAPI()
+        let api = await Self.makeLiveAPI()
         let profileBeforeUpdate = try await api.userProfile(
             account: account,
             user: currentUser
@@ -169,6 +169,7 @@ final class UserProfileMutationTests: XCTestCase {
         XCTAssertEqual(profileAfterUpdate.sex, profileBeforeUpdate.sex)
     }
 
+    @MainActor
     private static func makeLiveAPI() -> TiebaAPI {
         let configuration = URLSessionConfiguration.ephemeral
         configuration.httpShouldSetCookies = false

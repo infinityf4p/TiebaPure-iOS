@@ -184,10 +184,6 @@ struct LoginWebView: UIViewRepresentable {
             self.onError = onError
         }
 
-        deinit {
-            stopCookiePolling()
-        }
-
         func configureExternalNavigationGuard(in configuration: WKWebViewConfiguration) {
             let controller = configuration.userContentController
             controller.add(self, name: Self.externalNavigationMessageName)
@@ -202,8 +198,13 @@ struct LoginWebView: UIViewRepresentable {
             observedWebView = webView
             stopCookiePolling()
 
-            let timer = Timer(timeInterval: 0.8, repeats: true) { [weak self] _ in
-                self?.completeIfCookieValidationAllowed()
+            let timer = Timer(timeInterval: 0.8, repeats: true) { [weak self] timer in
+                guard let self else {
+                    timer.invalidate()
+                    return
+                }
+                // This timer is installed exclusively on the main run loop.
+                MainActor.assumeIsolated { self.completeIfCookieValidationAllowed() }
             }
             cookiePollTimer = timer
             RunLoop.main.add(timer, forMode: .common)
@@ -245,7 +246,7 @@ struct LoginWebView: UIViewRepresentable {
         func webView(
             _ webView: WKWebView,
             decidePolicyFor navigationAction: WKNavigationAction,
-            decisionHandler: @escaping (WKNavigationActionPolicy) -> Void
+            decisionHandler: @escaping @MainActor @Sendable (WKNavigationActionPolicy) -> Void
         ) {
             guard let url = navigationAction.request.url else {
                 LoginDiagnostics.record("navigationCancelled reason=missingURL")
