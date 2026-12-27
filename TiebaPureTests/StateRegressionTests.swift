@@ -47,6 +47,24 @@ final class StateRegressionTests: XCTestCase {
     }
 
     @MainActor
+    func testBothContainerInitializersFailWithoutLosingControlOfStartup() {
+        var fallbackAttempts = 0
+        let result = Result {
+            try AppModelContainer.resolve(
+                persistent: { throw ExpectedPersistenceError.persistentContainerUnavailable },
+                fallback: {
+                    fallbackAttempts += 1
+                    throw ExpectedPersistenceError.writeFailed
+                }
+            )
+        }
+        XCTAssertThrowsError(try result.get()) { error in
+            XCTAssertEqual(error as? ExpectedPersistenceError, .writeFailed)
+        }
+        XCTAssertEqual(fallbackAttempts, 1)
+    }
+
+    @MainActor
     func testRecentForumStorePublishesDeduplicatesAndLimitsItems() throws {
         let container = try makeInMemoryModelContainer()
         let defaults = try makeScratchDefaults()

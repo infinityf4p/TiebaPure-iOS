@@ -587,7 +587,7 @@ final class SwiftDataContentDraftPersistenceBackend: ContentDraftMigrationDestin
     private var maintenanceTask: Task<Void, Never>?
 
     init(
-        modelContainer: ModelContainer = AppModelContainer.shared,
+        modelContainer: ModelContainer,
         persistenceAvailability: PersistenceAvailability? = nil
     ) {
         self.modelContainer = modelContainer

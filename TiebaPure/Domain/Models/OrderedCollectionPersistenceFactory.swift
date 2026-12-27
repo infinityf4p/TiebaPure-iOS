@@ -205,18 +205,19 @@ struct OrderedCollectionPersistenceFactory {
                     fileManager: fileManager,
                     supportsSwiftData: true
                 ) {
-                    OrderedCollectionPersistenceBundle(
+                    let container = try AppModelContainer.shared
+                    return OrderedCollectionPersistenceBundle(
                         browsingHistory: SwiftDataBrowsingHistoryPersistence(
-                            modelContainer: AppModelContainer.shared
+                            modelContainer: container
                         ),
                         recentForums: SwiftDataRecentForumPersistence(
-                            modelContainer: AppModelContainer.shared
+                            modelContainer: container
                         ),
                         searchHistory: SwiftDataSearchHistoryPersistence(
-                            modelContainer: AppModelContainer.shared
+                            modelContainer: container
                         ),
                         backendMarker: SwiftDataOrderedCollectionBackendMarkerPersistence(
-                            modelContainer: AppModelContainer.shared
+                            modelContainer: container
                         )
                     )
                 }.make()
