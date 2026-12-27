@@ -1,3 +1,4 @@
+import JavaScriptCore
 import XCTest
 @testable import TiebaPure
 
@@ -293,6 +294,60 @@ final class TiebaURLTests: XCTestCase {
         XCTAssertTrue(earlier.takeContext() === first)
         XCTAssertNil(duplicate.takeContext())
         XCTAssertNil(later.takeContext())
+    }
+
+    func testSafariImportRetainsOnlyTheDestinationAndPreservesLiteralForumNames() throws {
+        let items: [(String, ExternalRoute)] = [
+            ("https://c.tieba.baidu.com/p/9734562888?share=private-value&post_id=152136707565#private-value",
+             .thread(id: 9734562888, postID: 152136707565)),
+            ("https://tieba.baidu.com/f?kw=C%2B%2B%26A%252F%E5%90%A7&source=private-value#private-value",
+             .forum(name: "C++&A%2F吧"))
+        ]
+        for (address, expected) in items {
+            let original = try XCTUnwrap(URL(string: address))
+            let wrapped = try XCTUnwrap(ExternalRoute.importURL(forWebURL: original))
+            XCTAssertEqual(ExternalRoute.parse(wrapped), expected)
+            XCTAssertFalse(wrapped.absoluteString.contains("private-value"))
+        }
+    }
+
+    @MainActor
+    func testBundledSafariScriptAndSwiftPayloadRoundTrip() throws {
+        let plugIns = try XCTUnwrap(Bundle.main.builtInPlugInsURL)
+        let bundle = try XCTUnwrap(Bundle(url: plugIns.appendingPathComponent("TiebaPureOpenIn.appex")))
+        let configuration = try XCTUnwrap(bundle.infoDictionary?["NSExtension"] as? [String: Any])
+        let attributes = try XCTUnwrap(configuration["NSExtensionAttributes"] as? [String: Any])
+        let name = try XCTUnwrap(attributes["NSExtensionJavaScriptPreprocessingFile"] as? String)
+        let scriptURL = try XCTUnwrap(bundle.url(forResource: name, withExtension: "js"))
+        let context = try XCTUnwrap(JSContext())
+        context.evaluateScript("""
+            var document = { URL: 'https://tieba.baidu.com/p/9734562888?pid=152136707565' };
+            var received, opened = [], errors = [];
+            var window = {
+                location: { assign: function(url) { opened.push(url); } },
+                alert: function(message) { errors.push(message); }
+            };
+            """)
+        context.evaluateScript(try String(contentsOf: scriptURL, encoding: .utf8))
+        context.evaluateScript("""
+            ExtensionPreprocessingJS.run({completionFunction: function(payload) { received = payload; }});
+            """)
+        XCTAssertNil(context.exception)
+        let url = try XCTUnwrap(context.evaluateScript("received.url")?.toString())
+        let processed = SafariActionPayload.result(from: [
+            NSExtensionJavaScriptPreprocessingResultsKey: ["url": url] as NSDictionary
+        ] as NSDictionary)
+        context.setObject(processed, forKeyedSubscript: "finalized" as NSString)
+        context.evaluateScript("""
+            ExtensionPreprocessingJS.finalize(finalized);
+            ExtensionPreprocessingJS.finalize({deepLink: 'https://example.invalid', errorMessage: 'unsupported'});
+            """)
+        XCTAssertNil(context.exception)
+        XCTAssertEqual(context.evaluateScript("opened.length")?.toInt32(), 1)
+        XCTAssertEqual(context.evaluateScript("errors.join()")?.toString(), "unsupported")
+        let opened = try XCTUnwrap(context.evaluateScript("opened[0]")?.toString())
+        XCTAssertEqual(ExternalRoute.parse(try XCTUnwrap(URL(string: opened))),
+                       .thread(id: 9734562888, postID: 152136707565))
     }
 
     func testSafariActionPayloadMapsPreprocessedPageIntoValidatedDeepLink() throws {

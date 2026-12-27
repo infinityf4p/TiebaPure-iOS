@@ -1,6 +1,16 @@
 import Foundation
 
-struct Account: Codable, Equatable, Identifiable, Sendable {
+/// Keep automatic descriptions, debugger output and dumps from including credentials.
+/// Encoding and equality still use the original fields.
+protocol RedactedAccountValue: CustomStringConvertible, CustomDebugStringConvertible, CustomReflectable {}
+
+extension RedactedAccountValue {
+    var description: String { "\(Self.self)(redacted)" }
+    var debugDescription: String { description }
+    var customMirror: Mirror { Mirror(self, children: ["value": "<redacted>"]) }
+}
+
+struct Account: Codable, Equatable, Identifiable, Sendable, RedactedAccountValue {
     var uid: String
     var name: String
     var displayName: String
@@ -44,7 +54,7 @@ struct Account: Codable, Equatable, Identifiable, Sendable {
 
 /// Identifies the authenticated Baidu session without treating display
 /// metadata or a refreshed TBS value as a different login.
-struct AccountSessionIdentity: Hashable, Sendable {
+struct AccountSessionIdentity: Hashable, Sendable, RedactedAccountValue {
     let accountID: String
     private let bduss: String
     private let stoken: String

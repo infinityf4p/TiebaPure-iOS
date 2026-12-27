@@ -185,7 +185,7 @@ struct TiebaAPI: TiebaAPIService {
     }
 }
 
-struct LoginResponseDTO: Decodable {
+struct LoginResponseDTO: Decodable, RedactedAccountValue {
     struct User: Decodable {
         var id: String
         var name: String
@@ -205,7 +205,7 @@ struct LoginResponseDTO: Decodable {
         }
     }
 
-    struct Anti: Decodable {
+    struct Anti: Decodable, RedactedAccountValue {
         var tbs: String
 
         enum CodingKeys: String, CodingKey {
@@ -271,8 +271,8 @@ struct InitNicknameResponseDTO: Decodable {
     }
 }
 
-struct WebMyInfoResponseDTO: Decodable {
-    struct DataDTO: Decodable {
+struct WebMyInfoResponseDTO: Decodable, RedactedAccountValue {
+    struct DataDTO: Decodable, RedactedAccountValue {
         var id: String?
         var uid: String?
         var name: String?

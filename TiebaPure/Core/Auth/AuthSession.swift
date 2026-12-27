@@ -1,6 +1,6 @@
 import Foundation
 
-struct BaiduCookies: Equatable, Sendable {
+struct BaiduCookies: Equatable, Sendable, RedactedAccountValue {
     var bduss: String
     var stoken: String
     var baiduID: String?

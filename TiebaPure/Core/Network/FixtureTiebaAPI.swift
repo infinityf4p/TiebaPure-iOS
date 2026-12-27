@@ -31,6 +31,7 @@ enum FixtureScenario: String {
     case signAllDone
     case signGuideExpired
     case signTokenExpired
+    case loginFailureOnce
     case readingPosition
     case scrollPerformance
     case layoutPreview
@@ -54,6 +55,9 @@ struct FixtureTiebaAPI: TiebaAPIService {
 
     func validateLogin(cookies: BaiduCookies) async throws -> Account {
         try await prepare()
+        if scenario == .loginFailureOnce, await state.isFirstLoginAttempt() {
+            throw URLError(.timedOut)
+        }
         return Self.account
     }
 
@@ -1339,6 +1343,13 @@ private actor FixtureRequestState {
     private var deletedThreadIDs = Set<Int64>()
     private var nextThreadID: Int64 = 9_001
     private var nextPostID: UInt64 = 19_001
+
+    private var hasAttemptedLogin = false
+
+    func isFirstLoginAttempt() -> Bool {
+        defer { hasAttemptedLogin = true }
+        return !hasAttemptedLogin
+    }
 
     func shouldFail(page: Int) -> Bool {
         failedPages.insert(page).inserted

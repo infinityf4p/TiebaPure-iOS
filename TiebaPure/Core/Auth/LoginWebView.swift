@@ -18,11 +18,10 @@ enum LoginDiagnostics {
 
     static func urlSummary(_ url: URL?) -> String {
         guard let url else { return "url=missing" }
-        let scheme = url.scheme?.lowercased() ?? "missing"
-        let host = url.host?.lowercased() ?? "none"
-        let rawPath = url.path.isEmpty ? "/" : url.path
-        let path = String(rawPath.prefix(160))
-        return "scheme=\(scheme) host=\(host) path=\(path)"
+        if AuthSession.isSuccessURL(url) { return "url=completion" }
+        if AuthSession.isInertLoginDocumentURL(url) { return "url=blank" }
+        if AuthSession.isExternalAppRedirectURL(url) { return "url=externalApp" }
+        return AuthSession.isAllowedLoginURL(url) ? "url=allowedWeb" : "url=blocked"
     }
 
     static func cookieSummary(_ cookies: [HTTPCookie]) -> String {
@@ -30,9 +29,8 @@ enum LoginDiagnostics {
         let topology = cookies.compactMap { cookie -> String? in
             let name = cookie.name.uppercased()
             guard allowedNames.contains(name) else { return nil }
-            let domain = cookie.domain.lowercased()
             let isExpired = cookie.expiresDate.map { $0 <= Date() } ?? false
-            return "\(name)@\(domain):secure=\(cookie.isSecure):expired=\(isExpired)"
+            return "\(name):secure=\(cookie.isSecure):expired=\(isExpired)"
         }
         return "trustedPrimary=\(AuthSession.hasPrimaryLoginCookie(cookies)) "
             + "trustedRequired=\(AuthSession.hasRequiredCookies(cookies)) "
@@ -444,6 +442,7 @@ struct LoginWebView: UIViewRepresentable {
             isUserInitiated: Bool,
             remainingCookieChecks: Int
         ) {
+            guard !didComplete else { return }
             webView.configuration.websiteDataStore.httpCookieStore.getAllCookies { [weak self, weak webView] cookies in
                 DispatchQueue.main.async {
                     guard let self else { return }
@@ -585,7 +584,7 @@ struct LoginWebView: UIViewRepresentable {
                     LoginDiagnostics.record(
                         "cookieExtractionNotReady errorType=\(String(reflecting: type(of: error)))"
                     )
-                    guard reportMissingCookies else { return }
+                    guard !self.didComplete, reportMissingCookies else { return }
                     self.onError(error)
                 }
             }
@@ -602,6 +601,7 @@ struct LoginWebView: UIViewRepresentable {
             let nsError = error as NSError
             LoginDiagnostics.record("navigationErrorReported domain=\(nsError.domain) code=\(nsError.code)")
             DispatchQueue.main.async {
+                guard !self.didComplete else { return }
                 self.onError(error)
             }
         }

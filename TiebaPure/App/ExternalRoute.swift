@@ -41,13 +41,31 @@ enum ExternalRoute: Equatable, Identifiable {
     /// shared with the Safari Action Extension so unsupported or deceptive
     /// hosts never reach the containing app.
     static func importURL(forWebURL url: URL) -> URL? {
-        guard url.scheme?.lowercased() == "https", parse(url) != nil else {
+        guard url.scheme?.lowercased() == "https", let route = parse(url) else {
             return nil
         }
+
+        // Only the destination belongs in the custom scheme. A shared web page
+        // may also contain unrelated query parameters and a private fragment.
+        var page = URLComponents()
+        page.scheme = "https"
+        page.host = "tieba.baidu.com"
+        switch route {
+        case let .thread(id, postID):
+            page.path = "/p/\(id)"
+            if let postID {
+                page.queryItems = [URLQueryItem(name: "pid", value: String(postID))]
+            }
+        case let .forum(name):
+            page.path = "/f"
+            page.queryItems = [URLQueryItem(name: "kw", value: name)]
+        }
+        guard let destination = page.string else { return nil }
+
         var components = URLComponents()
         components.scheme = "tiebapure"
         components.host = "open"
-        components.queryItems = [URLQueryItem(name: "url", value: url.absoluteString)]
+        components.queryItems = [URLQueryItem(name: "url", value: destination)]
         return components.url
     }
 
