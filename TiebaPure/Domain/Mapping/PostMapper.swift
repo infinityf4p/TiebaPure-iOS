@@ -243,7 +243,10 @@ enum PostMapper {
         return protos.map { subpost($0, resolver: resolver) }
     }
 
-    static func threadPage(from response: Tieba_PbPage_PbPageResponse) -> ThreadPage {
+    static func threadPage(
+        from response: Tieba_PbPage_PbPageResponse,
+        requestedPage: Int = 1
+    ) -> ThreadPage {
         let data = response.data
         var usersByID: [Int64: Tieba_User] = [:]
         for user in data.userList {
@@ -270,6 +273,10 @@ enum PostMapper {
             )
         }
 
+        // A pid can jump forward. A missing or stale page number must not
+        // make the reader request pages past the end. Preserve the raw number
+        // for the offline consistency checks.
+        let current = max(requestedPage, Int(data.page.currentPage))
         return ThreadPage(
             thread: thread,
             forum: forum,
@@ -277,7 +284,7 @@ enum PostMapper {
             posts: posts,
             currentPage: Int(data.page.currentPage),
             totalPage: Int(data.page.totalPage),
-            hasMore: data.page.currentPage < data.page.totalPage || data.page.hasMore_p != 0,
+            hasMore: current < Int(Int32.max) && (current < Int(data.page.totalPage) || data.page.hasMore_p != 0),
             isCollected: data.thread.collectStatus != 0
         )
     }
