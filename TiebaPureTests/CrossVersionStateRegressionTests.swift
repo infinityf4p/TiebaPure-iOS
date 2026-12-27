@@ -4,22 +4,7 @@ import UniformTypeIdentifiers
 import XCTest
 @testable import TiebaPure
 
-protocol StateRegressionScratchDefaultsProviding: AnyObject {}
-
-extension StateRegressionScratchDefaultsProviding where Self: XCTestCase {
-    func makeScratchDefaults(function: String = #function) throws -> UserDefaults {
-        let suiteName = "\(function).\(UUID().uuidString)"
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
-        defaults.removePersistentDomain(forName: suiteName)
-        addTeardownBlock {
-            defaults.removePersistentDomain(forName: suiteName)
-        }
-        return defaults
-    }
-}
-
-final class CrossVersionStateRegressionTests: XCTestCase,
-    StateRegressionScratchDefaultsProviding {
+final class CrossVersionStateRegressionTests: XCTestCase {
     private enum ExpectedPersistenceError: Error {
         case writeFailed
     }

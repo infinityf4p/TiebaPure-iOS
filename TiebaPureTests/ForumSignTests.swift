@@ -2,13 +2,6 @@ import XCTest
 @testable import TiebaPure
 
 final class ForumSignTests: XCTestCase {
-    private func makeScratchDefaults() throws -> UserDefaults {
-        let name = "forum-sign-tests-\(UUID().uuidString)"
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: name))
-        addTeardownBlock { defaults.removePersistentDomain(forName: name) }
-        return defaults
-    }
-
     private var account: Account {
         FixtureTiebaAPI.account
     }

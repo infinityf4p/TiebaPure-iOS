@@ -2,9 +2,15 @@ import XCTest
 @testable import TiebaPure
 
 final class AuthSessionTests: XCTestCase {
-    override func tearDown() {
-        AuthMockURLProtocol.handler = nil
-        super.tearDown()
+    func testSimultaneousSessionsWithSameURLHaveIndependentResponses() async throws {
+        let first = makeStubSession { _ in Data("first".utf8) }
+        let second = makeStubSession { _ in Data("second".utf8) }
+        let url = try XCTUnwrap(URL(string: "https://example.invalid/session"))
+        async let a = first.data(from: url)
+        async let b = second.data(from: url)
+        let result = try await (a.0, b.0)
+        XCTAssertEqual(result.0, Data("first".utf8))
+        XCTAssertEqual(result.1, Data("second".utf8))
     }
 
     func testMemoryAccountStoreSavesLoadsAndClearsOneAccount() async throws {
@@ -902,11 +908,8 @@ final class AuthSessionTests: XCTestCase {
         XCTAssertEqual(account.tbs, "client-tbs")
     }
 
-    private func makeAPI(handler: @escaping (URLRequest) throws -> Data) -> TiebaAPI {
-        AuthMockURLProtocol.handler = handler
-        let configuration = URLSessionConfiguration.ephemeral
-        configuration.protocolClasses = [AuthMockURLProtocol.self]
-        let session = URLSession(configuration: configuration)
+    private func makeAPI(handler: @escaping @Sendable (URLRequest) throws -> Data) -> TiebaAPI {
+        let session = makeStubSession(handler: handler)
         return TiebaAPI(client: TiebaHTTPClient(session: session), requestBuilder: .fixture)
     }
 
@@ -975,37 +978,6 @@ final class AuthSessionTests: XCTestCase {
       }
     }
     """.data(using: .utf8)!
-}
-
-private final class AuthMockURLProtocol: URLProtocol {
-    static var handler: ((URLRequest) throws -> Data)?
-
-    override class func canInit(with request: URLRequest) -> Bool {
-        true
-    }
-
-    override class func canonicalRequest(for request: URLRequest) -> URLRequest {
-        request
-    }
-
-    override func startLoading() {
-        do {
-            let data = try XCTUnwrap(Self.handler)(request)
-            let response = HTTPURLResponse(
-                url: try XCTUnwrap(request.url),
-                statusCode: 200,
-                httpVersion: nil,
-                headerFields: ["Content-Type": "application/json"]
-            )!
-            client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
-            client?.urlProtocol(self, didLoad: data)
-            client?.urlProtocolDidFinishLoading(self)
-        } catch {
-            client?.urlProtocol(self, didFailWithError: error)
-        }
-    }
-
-    override func stopLoading() {}
 }
 
 private actor UnavailableAccountStoreService: AccountStoreService {

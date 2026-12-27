@@ -33,6 +33,7 @@ final class ThreadAuthorBadgeTests: XCTestCase {
         XCTAssertEqual(parts, [.user(author), .text(": ")])
     }
 
+    @MainActor
     func testSubpostInlineAuthorUsesTheSameSecondaryNativeLinkAsReplyTarget() throws {
         let author = UserSummary(
             id: 9,

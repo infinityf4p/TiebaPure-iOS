@@ -4,7 +4,7 @@ import XCTest
 @testable import TiebaPure
 
 @available(iOS 17.0, *)
-final class StateRegressionTests: XCTestCase, StateRegressionScratchDefaultsProviding {
+final class StateRegressionTests: XCTestCase {
     private enum ExpectedPersistenceError: Error {
         case writeFailed
         case persistentContainerUnavailable
@@ -1544,16 +1544,6 @@ final class LocalThreadLibraryPersistenceTests: XCTestCase {
             try? FileManager.default.removeItem(at: directory)
         }
         return directory.appendingPathComponent("positions.json", isDirectory: false)
-    }
-
-    private func makeScratchDefaults(function: String = #function) throws -> UserDefaults {
-        let suiteName = "\(function).\(UUID().uuidString)"
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
-        defaults.removePersistentDomain(forName: suiteName)
-        addTeardownBlock {
-            defaults.removePersistentDomain(forName: suiteName)
-        }
-        return defaults
     }
 
     private func makePosition(

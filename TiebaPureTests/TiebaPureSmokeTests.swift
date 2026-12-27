@@ -3566,6 +3566,7 @@ final class TiebaPureSmokeTests: XCTestCase {
         )
     }
 
+    @MainActor
     func testInlineContentTextUsesOneLiveLayoutStackWithoutClippingAfterReuse() {
         let textView = InlineContentTextView()
         if #available(iOS 17.0, *) {
@@ -3950,6 +3951,7 @@ final class TiebaPureSmokeTests: XCTestCase {
         XCTAssertNil(InlineUserProfileLink.user(from: URL(string: "https://tieba.baidu.com")!))
     }
 
+    @MainActor
     func testInlineContentTextAppliesReaderTypographyWithoutChangingDefaultSummaryStyle() throws {
         let standard = InlineContentText(
             blocks: [.text("正文")],
@@ -3989,6 +3991,7 @@ final class TiebaPureSmokeTests: XCTestCase {
         )
     }
 
+    @MainActor
     func testInlineReplyUserNamesStaySecondaryWhenUIDIsMissing() throws {
         let text = InlineContentText(
             blocks: [.mention(userID: nil, text: "被回复用户")],

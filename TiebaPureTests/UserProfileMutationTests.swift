@@ -1,5 +1,6 @@
 import Foundation
 import XCTest
+import os
 @testable import TiebaPure
 
 final class UserProfileMutationTests: XCTestCase {
@@ -665,11 +666,11 @@ final class UserProfileMutationTests: XCTestCase {
     func testCancellationBeforeDeleteDispatchMakesNoNetworkRequest() async {
         let harness = makeAPI(mode: .success)
         defer { ProfileMutationURLProtocol.remove(id: harness.id) }
-        let operation = Task {
+        let operation = Task { @Sendable [api = harness.api] in
             withUnsafeCurrentTask { task in
                 task?.cancel()
             }
-            try await harness.api.deleteOwnThread(
+            try await api.deleteOwnThread(
                 account: Self.account,
                 target: Self.deletionTarget
             )
@@ -689,8 +690,8 @@ final class UserProfileMutationTests: XCTestCase {
     func testCancellationAfterDeleteDispatchHasUnknownOutcomeWithoutRetry() async throws {
         let harness = makeAPI(mode: .holdFinalRequest)
         defer { ProfileMutationURLProtocol.remove(id: harness.id) }
-        let operation = Task {
-            try await harness.api.deleteOwnThread(
+        let operation = Task { @Sendable [api = harness.api] in
+            try await api.deleteOwnThread(
                 account: Self.account,
                 target: Self.deletionTarget
             )
@@ -1255,30 +1256,23 @@ private struct ProfileMutationRecordedRequest: Sendable {
 private final class ProfileMutationURLProtocol: URLProtocol {
     static let testIDHeader = "X-TiebaPure-Profile-Mutation-Test-ID"
 
-    private struct Context {
+    private struct Context: Sendable {
         var mode: ProfileMutationStubMode
         var records: [ProfileMutationRecordedRequest]
     }
 
-    private static let lock = NSLock()
-    private static var contexts: [String: Context] = [:]
+    private static let contexts = OSAllocatedUnfairLock(initialState: [String: Context]())
 
     static func register(mode: ProfileMutationStubMode, id: String) {
-        lock.lock()
-        contexts[id] = Context(mode: mode, records: [])
-        lock.unlock()
+        contexts.withLock { $0[id] = Context(mode: mode, records: []) }
     }
 
     static func remove(id: String) {
-        lock.lock()
-        contexts.removeValue(forKey: id)
-        lock.unlock()
+        contexts.withLock { $0[id] = nil }
     }
 
     static func records(id: String) -> [ProfileMutationRecordedRequest] {
-        lock.lock()
-        defer { lock.unlock() }
-        return contexts[id]?.records ?? []
+        contexts.withLock { $0[id]?.records ?? [] }
     }
 
     static func count(path: String, id: String) -> Int {
@@ -1336,12 +1330,10 @@ private final class ProfileMutationURLProtocol: URLProtocol {
             cookie: request.value(forHTTPHeaderField: "Cookie"),
             body: requestBody(request)
         )
-        lock.lock()
-        defer { lock.unlock() }
-        guard var context = contexts[id] else { return nil }
-        context.records.append(record)
-        contexts[id] = context
-        return context.mode
+        return contexts.withLock { values in
+            values[id]?.records.append(record)
+            return values[id]?.mode
+        }
     }
 
     private static func requestBody(_ request: URLRequest) -> Data? {

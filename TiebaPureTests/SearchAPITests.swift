@@ -1,13 +1,9 @@
 import SwiftProtobuf
 import XCTest
+import os
 @testable import TiebaPure
 
 final class SearchAPITests: XCTestCase {
-    override func tearDown() {
-        SearchMockURLProtocol.handler = nil
-        super.tearDown()
-    }
-
     func testGlobalSearchMapsReplyResultAndMedia() async throws {
         let api = makeAPI { request in
             let components = try XCTUnwrap(URLComponents(url: try XCTUnwrap(request.url), resolvingAgainstBaseURL: false))
@@ -96,15 +92,12 @@ final class SearchAPITests: XCTestCase {
     }
 
     func testLoggedInForumThreadsFallsBackToFormWhenProtobufIsInvalid() async throws {
-        final class RequestCounter {
-            var count = 0
-        }
-        let counter = RequestCounter()
+        let counter = OSAllocatedUnfairLock(initialState: 0)
         let api = makeAPI { request in
-            counter.count += 1
+            let count = counter.withLock { $0 += 1; return $0 }
             let url = try XCTUnwrap(request.url)
 
-            if counter.count == 1 {
+            if count == 1 {
                 XCTAssertEqual(URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?.first { $0.name == "cmd" }?.value, "301001")
                 // CFNetwork drops non-ASCII header values, so the forum name
                 // must travel only in the protobuf body.
@@ -119,7 +112,7 @@ final class SearchAPITests: XCTestCase {
 
         let threads = try await api.forumThreads(account: .preview, forumName: "显卡", page: 1)
 
-        XCTAssertEqual(counter.count, 2)
+        XCTAssertEqual(counter.withLock { $0 }, 2)
         XCTAssertEqual(threads.count, 1)
         XCTAssertEqual(threads.first?.title, "显卡主题")
         XCTAssertEqual(threads.first?.blocks, [.text("正文"), .emoticon(code: "滑稽")])
@@ -411,13 +404,10 @@ final class SearchAPITests: XCTestCase {
         ]
 
         for testCase in cases {
-            final class RequestCounter {
-                var count = 0
-            }
-            let counter = RequestCounter()
+            let counter = OSAllocatedUnfairLock(initialState: 0)
             let api = makeAPI { request in
-                counter.count += 1
-                if counter.count == 1 {
+                let count = counter.withLock { $0 += 1; return $0 }
+                if count == 1 {
                     _ = try Self.forumProtobufRequest(from: request)
                     return Data([0x0A])
                 }
@@ -435,7 +425,7 @@ final class SearchAPITests: XCTestCase {
                 page: 1,
                 category: testCase.category
             )
-            XCTAssertEqual(counter.count, 2)
+            XCTAssertEqual(counter.withLock { $0 }, 2)
             XCTAssertTrue(threads.isEmpty)
         }
     }
@@ -670,11 +660,8 @@ final class SearchAPITests: XCTestCase {
         }
     }
 
-    private func makeAPI(handler: @escaping (URLRequest) throws -> Data) -> TiebaAPI {
-        SearchMockURLProtocol.handler = handler
-        let configuration = URLSessionConfiguration.ephemeral
-        configuration.protocolClasses = [SearchMockURLProtocol.self]
-        let session = URLSession(configuration: configuration)
+    private func makeAPI(handler: @escaping @Sendable (URLRequest) throws -> Data) -> TiebaAPI {
+        let session = makeStubSession(handler: handler)
         return TiebaAPI(client: TiebaHTTPClient(session: session), requestBuilder: .fixture)
     }
 
@@ -830,35 +817,4 @@ final class SearchAPITests: XCTestCase {
       "user_list": []
     }
     """.data(using: .utf8)!
-}
-
-private final class SearchMockURLProtocol: URLProtocol {
-    static var handler: ((URLRequest) throws -> Data)?
-
-    override class func canInit(with request: URLRequest) -> Bool {
-        true
-    }
-
-    override class func canonicalRequest(for request: URLRequest) -> URLRequest {
-        request
-    }
-
-    override func startLoading() {
-        do {
-            let data = try XCTUnwrap(Self.handler)(request)
-            let response = HTTPURLResponse(
-                url: try XCTUnwrap(request.url),
-                statusCode: 200,
-                httpVersion: nil,
-                headerFields: ["Content-Type": "application/json"]
-            )!
-            client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
-            client?.urlProtocol(self, didLoad: data)
-            client?.urlProtocolDidFinishLoading(self)
-        } catch {
-            client?.urlProtocol(self, didFailWithError: error)
-        }
-    }
-
-    override func stopLoading() {}
 }
