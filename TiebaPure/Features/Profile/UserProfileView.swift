@@ -976,6 +976,7 @@ private struct UserProfileEditSheet: View {
                     .accessibilityLabel("昵称")
                     .accessibilityIdentifier("user-profile-edit-nickname")
             }
+            .disabled(fieldsLocked)
 
             Section("个人简介") {
                 TextEditor(text: $introduction)
@@ -983,6 +984,7 @@ private struct UserProfileEditSheet: View {
                     .accessibilityLabel("个人简介")
                     .accessibilityIdentifier("user-profile-edit-introduction")
             }
+            .disabled(fieldsLocked)
 
             Section("性别") {
                 Picker("性别", selection: $sex) {
@@ -995,6 +997,7 @@ private struct UserProfileEditSheet: View {
                 .pickerStyle(.segmented)
                 .accessibilityIdentifier("user-profile-edit-sex")
             }
+            .disabled(fieldsLocked)
 
             if resultPending {
                 Section {
@@ -1091,18 +1094,13 @@ private struct UserProfileEditSheet: View {
         )
     }
 
+    private var fieldsLocked: Bool {
+        isSaving || resultPending || pendingAccountSave != nil
+    }
+
     private var canSubmit: Bool {
-        guard isSaving == false,
-              resultPending == false,
-              pendingAccountSave == nil,
-              request.normalizedNickname.isEmpty == false else {
-            return false
-        }
-        return request != UserProfileEditRequest(
-            nickname: profile.user.displayNameResolved,
-            introduction: profile.intro,
-            sex: profile.sex
-        )
+        !fieldsLocked && !request.normalizedNickname.isEmpty
+            && !UserProfileManagementPolicy.profile(profile, confirms: request)
     }
 
     @MainActor

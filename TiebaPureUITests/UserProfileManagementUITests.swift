@@ -23,9 +23,14 @@ final class UserProfileManagementUITests: XCTestCase {
         XCTAssertTrue(nickname.waitForExistence(timeout: 5))
         XCTAssertTrue(introduction.exists)
         XCTAssertTrue(sex.exists)
-        XCTAssertTrue(app.buttons["user-profile-edit-save"].exists)
+        let save = app.buttons["user-profile-edit-save"]
+        XCTAssertTrue(save.exists)
+        XCTAssertFalse(save.isEnabled)
 
         nickname.tap()
+        nickname.typeText(" ")
+        XCTAssertFalse(save.isEnabled, "昵称末尾的空格不会提交到服务器")
+        nickname.typeText(XCUIKeyboardKey.delete.rawValue)
         nickname.typeText("新")
         app.buttons["男"].tap()
         app.buttons["user-profile-edit-save"].tap()
