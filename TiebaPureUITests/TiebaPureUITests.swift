@@ -2605,6 +2605,31 @@ final class TiebaPureUITests: XCTestCase {
         XCTAssertFalse(app.descendants(matching: .any)["thread-favorite-row-1004"].exists)
     }
 
+    func testFailedValidationCanRestartLoginInTheSameSheet() {
+        let app = launchApp(
+            scenario: "loginFailureOnce",
+            additionalArguments: ["UITEST_LOGIN_REDIRECT_FIXTURE"]
+        )
+        rootTab("我的", in: app).tap()
+        let login = app.buttons["手机号验证码登录"]
+        guard login.waitForExistence(timeout: 8) else { return XCTFail("缺少登录入口") }
+        login.tap()
+
+        let skipPassword = app.links["跳过设置密码"]
+        guard skipPassword.waitForExistence(timeout: 8) else { return XCTFail("未加载登录样本") }
+        skipPassword.tap()
+        let alert = app.alerts["登录失败"]
+        XCTAssertTrue(alert.waitForExistence(timeout: 8))
+        let retry = alert.buttons["重新登录"]
+        guard retry.waitForExistence(timeout: 3) else { return XCTFail("登录校验失败后无法重新开始") }
+        retry.tap()
+
+        guard skipPassword.waitForExistence(timeout: 8) else { return XCTFail("未重新创建登录页面") }
+        skipPassword.tap()
+        XCTAssertTrue(app.buttons["me-user-profile-button"].waitForExistence(timeout: 8))
+        XCTAssertFalse(alert.exists)
+    }
+
     func testVerifiedLoginSkipPasswordStaysInAppAndPublishesAccount() {
         let app = launchApp(additionalArguments: ["UITEST_LOGIN_REDIRECT_FIXTURE"])
 

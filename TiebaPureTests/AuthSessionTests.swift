@@ -13,6 +13,32 @@ final class AuthSessionTests: XCTestCase {
         XCTAssertEqual(result.1, Data("second".utf8))
     }
 
+    func testLoginDiagnosticsOmitCredentialsAndUntrustedURLComponents() throws {
+        var account = Self.makeAccount()
+        account.bduss = "fixture-private-bduss"
+        account.stoken = "fixture-private-stoken"
+        account.tbs = "fixture-private-tbs"
+        let cookies = BaiduCookies(bduss: account.bduss, stoken: account.stoken, baiduID: nil)
+        let client = try JSONDecoder().decode(
+            LoginResponseDTO.self, from: Data(#"{"anti":{"tbs":"fixture-private-tbs"}}"#.utf8)
+        )
+        let web = try JSONDecoder().decode(
+            WebMyInfoResponseDTO.self, from: Data(#"{"data":{"tbs":"fixture-private-tbs"}}"#.utf8)
+        )
+        let values: [Any] = [account, account.sessionIdentity, cookies, client, web]
+        for value in values {
+            var log = ""
+            dump(value, to: &log)
+            for text in [log, String(describing: value), String(reflecting: value)] {
+                XCTAssertFalse(text.contains("fixture-private"), "Unredacted login value of type \(type(of: value))")
+            }
+        }
+        let url = try XCTUnwrap(URL(string: "https://fixture-private.example/fixture-private?session=fixture-private"))
+        XCTAssertFalse(LoginDiagnostics.urlSummary(url).contains("fixture-private"))
+        XCTAssertEqual(try JSONDecoder().decode(Account.self, from: JSONEncoder().encode(account)), account)
+        XCTAssertEqual(cookies.minimalCookieHeader, "BDUSS=fixture-private-bduss; STOKEN=fixture-private-stoken")
+    }
+
     func testMemoryAccountStoreSavesLoadsAndClearsOneAccount() async throws {
         let service = MemoryAccountStoreService()
         let store = AccountStore(service: service)

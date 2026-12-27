@@ -2,7 +2,10 @@ import SwiftUI
 
 struct LoginView: View {
     @EnvironmentObject private var environment: AppEnvironment
+    @Environment(\.dismiss) private var dismiss
+    @State private var webSessionID = UUID()
     @State private var errorMessage: String?
+    @State private var needsNewSession = false
     @State private var isValidating = false
     @State private var validationTask: Task<Void, Never>?
 
@@ -18,8 +21,11 @@ struct LoginView: View {
                 LoginDiagnostics.record(
                     "loginViewError errorType=\(String(reflecting: type(of: error)))"
                 )
+                guard !isValidating else { return }
                 errorMessage = ReaderErrorMessage.message(for: error)
             }
+            .id(webSessionID)
+            .allowsHitTesting(!isValidating)
 
             if isValidating {
                 ProgressView()
@@ -31,7 +37,18 @@ struct LoginView: View {
         }
         .ignoresSafeArea(.keyboard)
         .alert("登录失败", isPresented: isShowingError) {
-            Button("好") { errorMessage = nil }
+            Button("重新登录") {
+                validationTask?.cancel()
+                errorMessage = nil
+                needsNewSession = false
+                // The previous coordinator has consumed this attempt's cookies and stopped polling.
+                webSessionID = UUID()
+            }
+            if needsNewSession {
+                Button("关闭", role: .cancel) { dismiss() }
+            } else {
+                Button("取消", role: .cancel) { errorMessage = nil }
+            }
         } message: {
             Text(errorMessage ?? "")
         }
@@ -68,6 +85,8 @@ struct LoginView: View {
             LoginDiagnostics.record("apiValidationCancelled")
             return
         } catch {
+            guard !Task.isCancelled else { return }
+            needsNewSession = true
             LoginDiagnostics.record(
                 "apiValidationFailed errorType=\(String(reflecting: type(of: error)))"
             )
