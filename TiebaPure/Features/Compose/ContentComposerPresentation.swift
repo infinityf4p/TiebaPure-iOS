@@ -92,6 +92,11 @@ struct ContentComposerPresentation: View {
     @State private var fixtureDraftLoadAttempts = 0
 #endif
 
+    private var saveDraftAction: ContentComposerView.SaveDraftAction? {
+        guard draftLoadState.allowsDraftChanges else { return nil }
+        return saveDraft
+    }
+
     var body: some View {
         Group {
             switch draftLoadState {
@@ -102,7 +107,7 @@ struct ContentComposerPresentation: View {
                     initialBody: draft?.body ?? "",
                     initialImages: draft?.images ?? [],
                     onCancel: close,
-                    onSaveDraft: draftLoadState.allowsDraftChanges ? saveDraft : nil,
+                    onSaveDraft: saveDraftAction,
                     onSend: submit,
                     onSent: finish
                 )
@@ -335,10 +340,10 @@ struct ContentComposerPresentation: View {
     }
 
     private func finish(_ receipt: ContentSubmissionReceipt) {
-        draft = nil
         let didDeleteDraft = draftLoadState.cleanUpAfterSending {
-            environment.contentDraftStore.delete(accountID: account.id, target: target)
+            environment.contentDraftStore.deleteAfterSending(draft)
         }
+        draft = nil
         onSent(receipt)
         DispatchQueue.main.async {
             close()

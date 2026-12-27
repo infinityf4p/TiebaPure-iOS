@@ -1,4 +1,5 @@
 import SwiftUI
+import os
 
 enum ReaderDateText {
     static func string(from date: Date, now: Date = Date(), calendar: Calendar = .current) -> String {
@@ -41,28 +42,23 @@ enum ReaderDateText {
         return formatted(date, pattern: "yyyy-MM-dd", calendar: calendar)
     }
 
-    private static let formatterCacheLock = NSLock()
-    private static var formatterCache: [String: DateFormatter] = [:]
+    private static let formatterCache = OSAllocatedUnfairLock(initialState: [String: DateFormatter]())
 
     private static func formatted(_ date: Date, pattern: String, calendar: Calendar) -> String {
         // DateFormatter creation is expensive and runs per visible list row.
         // Cached instances are never mutated after insertion, and formatting
         // itself is thread-safe on iOS 7+, so only the cache needs the lock.
         let key = "\(pattern)|\(calendar.identifier)|\(calendar.timeZone.identifier)"
-        formatterCacheLock.lock()
-        let formatter: DateFormatter
-        if let cached = formatterCache[key] {
-            formatter = cached
-        } else {
+        let formatter = formatterCache.withLock { cache -> DateFormatter in
+            if let cached = cache[key] { return cached }
             let created = DateFormatter()
             created.locale = Locale(identifier: "zh_CN")
             created.calendar = calendar
             created.timeZone = calendar.timeZone
             created.dateFormat = pattern
-            formatterCache[key] = created
-            formatter = created
+            cache[key] = created
+            return created
         }
-        formatterCacheLock.unlock()
         return formatter.string(from: date)
     }
 }

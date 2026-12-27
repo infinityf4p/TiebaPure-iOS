@@ -1,4 +1,5 @@
 import XCTest
+import os
 @testable import TiebaPure
 
 final class UserProfileTests: XCTestCase {
@@ -8,11 +9,6 @@ final class UserProfileTests: XCTestCase {
         screenHeight: 2556,
         clientID: "profile-test-client"
     )
-
-    override func tearDown() {
-        SocialMockURLProtocol.handler = nil
-        super.tearDown()
-    }
 
     func testProfileRequestUsesCurrentUserShapeForOwnProfile() {
         let account = makeAccount()
@@ -534,16 +530,16 @@ final class UserProfileTests: XCTestCase {
     }
 
     func testForumFollowMutationSubmitsAtMostOnceAfterFreshTBS() async {
-        var requestedPaths: [String] = []
-        var mutationCount = 0
+        let requestedPaths = OSAllocatedUnfairLock(initialState: [String]())
+        let mutationCount = OSAllocatedUnfairLock(initialState: 0)
         let api = makeSocialAPI { request in
             let url = try XCTUnwrap(request.url)
-            requestedPaths.append(url.path)
+            requestedPaths.withLock { $0.append(url.path) }
             switch url.path {
             case "/c/s/login":
                 return Data(#"{"error_code":"0","anti":{"tbs":"fresh-forum-tbs"}}"#.utf8)
             case "/c/c/forum/like":
-                mutationCount += 1
+                mutationCount.withLock { $0 += 1 }
                 XCTAssertEqual(url.host, "tiebac.baidu.com")
                 let fields = try Self.formFields(request)
                 XCTAssertEqual(Set(fields.keys), Set(["BDUSS", "fid", "sign", "tbs"]))
@@ -572,12 +568,12 @@ final class UserProfileTests: XCTestCase {
             )
         }
 
-        XCTAssertEqual(mutationCount, 1)
-        XCTAssertEqual(requestedPaths, ["/c/s/login", "/c/c/forum/like"])
+        XCTAssertEqual(mutationCount.withLock { $0 }, 1)
+        XCTAssertEqual(requestedPaths.withLock { $0 }, ["/c/s/login", "/c/c/forum/like"])
     }
 
     func testFollowMutationFetchesFreshTBSBeforeSubmitting() async throws {
-        var mutationCount = 0
+        let mutationCount = OSAllocatedUnfairLock(initialState: 0)
         let api = makeSocialAPI { request in
             let path = try XCTUnwrap(request.url?.path)
             switch path {
@@ -590,7 +586,7 @@ final class UserProfileTests: XCTestCase {
                 XCTAssertNotNil(fields["sign"])
                 return Data(#"{"error_code":"0","anti":{"tbs":"fresh-tbs"}}"#.utf8)
             case "/c/c/user/follow":
-                mutationCount += 1
+                mutationCount.withLock { $0 += 1 }
                 XCTAssertEqual(request.url?.host, "tiebac.baidu.com")
                 let fields = try Self.formFields(request)
                 XCTAssertEqual(fields["tbs"], "fresh-tbs")
@@ -615,20 +611,20 @@ final class UserProfileTests: XCTestCase {
             user: UserSummary(id: 99, name: "other", displayName: "其他用户", portrait: "portrait-token"),
             followed: true
         )
-        XCTAssertEqual(mutationCount, 1)
+        XCTAssertEqual(mutationCount.withLock { $0 }, 1)
     }
 
     func testFollowMutationDoesNotRetryOrUseWebMutationAfterTBSRejection() async {
-        var requestedPaths: [String] = []
-        var mutationCount = 0
+        let requestedPaths = OSAllocatedUnfairLock(initialState: [String]())
+        let mutationCount = OSAllocatedUnfairLock(initialState: 0)
         let api = makeSocialAPI { request in
             let url = try XCTUnwrap(request.url)
-            requestedPaths.append(url.path)
+            requestedPaths.withLock { $0.append(url.path) }
             switch url.path {
             case "/c/s/login":
                 return Data(#"{"error_code":"0","anti":{"tbs":"fresh-tbs"}}"#.utf8)
             case "/c/c/user/unfollow":
-                mutationCount += 1
+                mutationCount.withLock { $0 += 1 }
                 XCTAssertEqual(url.host, "tiebac.baidu.com")
                 return Data(#"{"error_code":220034,"error_msg":"tbs校验失败"}"#.utf8)
             default:
@@ -656,8 +652,8 @@ final class UserProfileTests: XCTestCase {
             )
         }
 
-        XCTAssertEqual(mutationCount, 1)
-        XCTAssertEqual(requestedPaths, ["/c/s/login", "/c/c/user/unfollow"])
+        XCTAssertEqual(mutationCount.withLock { $0 }, 1)
+        XCTAssertEqual(requestedPaths.withLock { $0 }, ["/c/s/login", "/c/c/user/unfollow"])
     }
 
     func testFollowMutationUsesWebTBSWhenClientLoginFalselyReportsExpired() async throws {
@@ -721,7 +717,7 @@ final class UserProfileTests: XCTestCase {
     }
 
     func testLikeMutationFetchesFreshTBSAndUsesReplyObjectType() async throws {
-        let api = makeSocialAPI { request in
+        let api = makeSocialAPI { [builder] request in
             let path = try XCTUnwrap(request.url?.path)
             switch path {
             case "/c/s/login":
@@ -734,7 +730,7 @@ final class UserProfileTests: XCTestCase {
                 XCTAssertEqual(fields["obj_type"], "1")
                 XCTAssertEqual(fields["op_type"], "0")
                 XCTAssertEqual(fields["_client_version"], TiebaClientVersion.v22.rawValue)
-                XCTAssertEqual(fields["cuid"], self.builder.miniCUID)
+                XCTAssertEqual(fields["cuid"], builder.miniCUID)
                 XCTAssertEqual(
                     Set(fields.keys),
                     Set(["BDUSS", "_client_version", "agree_type", "cuid", "obj_type", "op_type", "post_id", "sign", "tbs", "thread_id"])
@@ -761,18 +757,18 @@ final class UserProfileTests: XCTestCase {
     }
 
     func testLikeMutationDoesNotRetryAfterExplicitValidationFailure() async {
-        var attemptedTBSValues: [String] = []
-        var requestedPaths: [String] = []
+        let attemptedTBSValues = OSAllocatedUnfairLock(initialState: [String]())
+        let requestedPaths = OSAllocatedUnfairLock(initialState: [String]())
         let api = makeSocialAPI { request in
             let path = try XCTUnwrap(request.url?.path)
-            requestedPaths.append(path)
+            requestedPaths.withLock { $0.append(path) }
             switch path {
             case "/c/s/login":
                 return Data(#"{"error_code":"0","anti":{"tbs":"client-like-tbs"}}"#.utf8)
             case "/c/c/agree/opAgree":
                 let fields = try Self.formFields(request)
                 let tbs = try XCTUnwrap(fields["tbs"])
-                attemptedTBSValues.append(tbs)
+                attemptedTBSValues.withLock { $0.append(tbs) }
                 return Data(#"{"error_code":220034,"error_msg":"tbs校验失败"}"#.utf8)
             default:
                 XCTFail("A failed like mutation must not be replayed: \(path)")
@@ -793,8 +789,8 @@ final class UserProfileTests: XCTestCase {
             XCTAssertEqual(error as? TiebaAPIError, .response(code: 220034, message: "tbs校验失败"))
         }
 
-        XCTAssertEqual(attemptedTBSValues, ["client-like-tbs"])
-        XCTAssertEqual(requestedPaths, ["/c/s/login", "/c/c/agree/opAgree"])
+        XCTAssertEqual(attemptedTBSValues.withLock { $0 }, ["client-like-tbs"])
+        XCTAssertEqual(requestedPaths.withLock { $0 }, ["/c/s/login", "/c/c/agree/opAgree"])
     }
 
     func testFollowResponseAcceptsNumericAndStringErrorCodes() throws {
@@ -836,12 +832,10 @@ final class UserProfileTests: XCTestCase {
         )
     }
 
-    private func makeSocialAPI(handler: @escaping (URLRequest) throws -> Data) -> TiebaAPI {
-        SocialMockURLProtocol.handler = handler
-        let configuration = URLSessionConfiguration.ephemeral
-        configuration.protocolClasses = [SocialMockURLProtocol.self]
+    private func makeSocialAPI(handler: @escaping @Sendable (URLRequest) throws -> Data) -> TiebaAPI {
+        let session = makeStubSession(handler: handler)
         return TiebaAPI(
-            client: TiebaHTTPClient(session: URLSession(configuration: configuration)),
+            client: TiebaHTTPClient(session: session),
             requestBuilder: builder
         )
     }
@@ -869,35 +863,4 @@ final class UserProfileTests: XCTestCase {
         components.percentEncodedQuery = text
         return Dictionary(uniqueKeysWithValues: (components.queryItems ?? []).map { ($0.name, $0.value ?? "") })
     }
-}
-
-private final class SocialMockURLProtocol: URLProtocol {
-    static var handler: ((URLRequest) throws -> Data)?
-
-    override class func canInit(with request: URLRequest) -> Bool {
-        true
-    }
-
-    override class func canonicalRequest(for request: URLRequest) -> URLRequest {
-        request
-    }
-
-    override func startLoading() {
-        do {
-            let data = try XCTUnwrap(Self.handler)(request)
-            let response = HTTPURLResponse(
-                url: try XCTUnwrap(request.url),
-                statusCode: 200,
-                httpVersion: nil,
-                headerFields: ["Content-Type": "application/json"]
-            )!
-            client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
-            client?.urlProtocol(self, didLoad: data)
-            client?.urlProtocolDidFinishLoading(self)
-        } catch {
-            client?.urlProtocol(self, didFailWithError: error)
-        }
-    }
-
-    override func stopLoading() {}
 }

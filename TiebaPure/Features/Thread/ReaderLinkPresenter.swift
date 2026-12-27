@@ -24,7 +24,7 @@ enum ReaderLink: Identifiable, Equatable {
 }
 
 private enum ReaderLinkHandlerKey: EnvironmentKey {
-    static let defaultValue: ((ReaderLink) -> Void)? = nil
+    static var defaultValue: ((ReaderLink) -> Void)? { nil }
 }
 
 extension EnvironmentValues {

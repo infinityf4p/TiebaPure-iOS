@@ -47,7 +47,7 @@ final class TiebaPostingBootstrapTests: XCTestCase {
         configuration.httpCookieStorage = nil
         configuration.urlCredentialStorage = nil
         configuration.urlCache = nil
-        let api = TiebaAPI(client: TiebaHTTPClient(session: SecureRemoteURLSession.make(
+        let api = await TiebaAPI(client: TiebaHTTPClient(session: SecureRemoteURLSession.make(
             configuration: configuration,
             redirectScope: .baiduHTTPS
         )))

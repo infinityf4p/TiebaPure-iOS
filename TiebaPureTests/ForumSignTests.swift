@@ -2,13 +2,6 @@ import XCTest
 @testable import TiebaPure
 
 final class ForumSignTests: XCTestCase {
-    private func makeScratchDefaults() throws -> UserDefaults {
-        let name = "forum-sign-tests-\(UUID().uuidString)"
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: name))
-        addTeardownBlock { defaults.removePersistentDomain(forName: name) }
-        return defaults
-    }
-
     private var account: Account {
         FixtureTiebaAPI.account
     }
@@ -268,6 +261,23 @@ final class ForumSignTests: XCTestCase {
     }
 
     @MainActor
+    func testExpiredGuideOrTokenStopsTheRunBeforeAnyWrite() async throws {
+        for scenario in [FixtureScenario.signGuideExpired, .signTokenExpired] {
+            let settings = ForumSignSettingsStore(defaults: try makeScratchDefaults())
+            let api = FixtureTiebaAPI(scenario: scenario)
+            let coordinator = ForumSignCoordinator(api: api, settings: settings, requestSpacing: .zero)
+
+            let summary = await coordinator.signAllFollowedForums(account: account)
+            let tokenRequests = await api.signingTBSRequestCount()
+
+            XCTAssertEqual(summary, .empty)
+            XCTAssertEqual(tokenRequests, scenario == .signGuideExpired ? 0 : 1)
+            XCTAssertNotNil(coordinator.lastError)
+            XCTAssertFalse(settings.hasRunToday(accountID: account.id))
+        }
+    }
+
+    @MainActor
     func testRunWithNothingToSignDoesNotResolveAWriteToken() async throws {
         let defaults = try makeScratchDefaults()
         let settings = ForumSignSettingsStore(defaults: defaults)
@@ -363,6 +373,44 @@ final class ForumSignTests: XCTestCase {
 
         await coordinator.signAutomaticallyIfNeeded(account: nil)
         XCTAssertNil(coordinator.lastSummary, "未登录时不应发起签到")
+    }
+
+    func testSignQueueUsesIdsAndKeepsDifferentForumsWithUnknownIds() {
+        var first = FixtureTiebaAPI.forum
+        var second = FixtureTiebaAPI.forum
+        second.name = "another"
+        XCTAssertEqual(ForumSignCoordinator.uniqueForums([first, second]).count, 1)
+        first.id = 0
+        second.id = 0
+        let forums = ForumSignCoordinator.uniqueForums([first, second, first])
+        XCTAssertEqual(forums.map(\.name), [first.name, second.name])
+    }
+
+    @MainActor
+    func testDisablingAutomaticSignInvalidatesTheOldQueueEvenIfReenabled() async throws {
+        let settings = ForumSignSettingsStore(defaults: try makeScratchDefaults())
+        settings.setAutomaticSignEnabled(true)
+        let coordinator = ForumSignCoordinator(
+            api: FixtureTiebaAPI(scenario: .success, delayMilliseconds: 20),
+            settings: settings,
+            requestSpacing: .milliseconds(100)
+        )
+        let run = Task { @MainActor in
+            await coordinator.signAutomaticallyIfNeeded(account: account)
+        }
+        for _ in 0..<100 where !coordinator.isRunning { await Task.yield() }
+        XCTAssertTrue(coordinator.isRunning)
+        settings.setAutomaticSignEnabled(false)
+        settings.setAutomaticSignEnabled(true)
+        await run.value
+        XCTAssertNil(coordinator.lastSummary)
+        XCTAssertFalse(settings.hasRunToday(accountID: account.id))
+        XCTAssertFalse(coordinator.isRunning)
+
+        settings.setAutomaticSignEnabled(false)
+        let manual = await coordinator.signAllFollowedForums(account: account)
+        XCTAssertEqual(manual.signedCount, 2)
+        XCTAssertTrue(settings.hasRunToday(accountID: account.id))
     }
 
     @MainActor

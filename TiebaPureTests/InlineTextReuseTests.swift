@@ -5,18 +5,20 @@ import XCTest
 /// paragraph heights are shared between views, and the text views themselves
 /// are recycled.
 final class InlineTextReuseTests: XCTestCase {
-    @MainActor
-    override func setUp() {
-        super.setUp()
-        InlineContentTextMeasurementCache.drain()
-        InlineContentTextViewPool.drain()
+    override func setUp() async throws {
+        try await super.setUp()
+        await MainActor.run {
+            InlineContentTextMeasurementCache.drain()
+            InlineContentTextViewPool.drain()
+        }
     }
 
-    @MainActor
-    override func tearDown() {
-        InlineContentTextMeasurementCache.drain()
-        InlineContentTextViewPool.drain()
-        super.tearDown()
+    override func tearDown() async throws {
+        await MainActor.run {
+            InlineContentTextMeasurementCache.drain()
+            InlineContentTextViewPool.drain()
+        }
+        try await super.tearDown()
     }
 
     private func paragraph(_ text: String) -> NSAttributedString {

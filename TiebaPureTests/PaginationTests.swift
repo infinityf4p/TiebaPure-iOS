@@ -7,6 +7,18 @@ final class PaginationTests: XCTestCase {
         var liked = false
     }
 
+    func testIndexedRowsRetainIdentityAndOffsetsAcrossListRefresh() {
+        var rows = [Row(id: 42), Row(id: 7), Row(id: 19)]
+        let displayed = rows.indexedRows
+        rows = [Row(id: 8)]
+        XCTAssertEqual(displayed.map(\.element.id), [42, 7, 19])
+        XCTAssertEqual(displayed.map(\.offset), [0, 1, 2])
+        XCTAssertEqual(displayed[1].element.id, 7)
+        XCTAssertEqual(displayed.last?.offset, 2)
+        XCTAssertEqual(rows.indexedRows.first?.element.id, 8)
+        XCTAssertTrue([Row]().indexedRows.isEmpty)
+    }
+
     func testRefreshDropsStaleRowsAndDeduplicatesFirstPageInDisplayOrder() {
         var rows = [Row(id: 1), Row(id: 2)]
         let range = rows.mergePage([Row(id: 2, liked: true), Row(id: 3), Row(id: 2)], replacing: true)

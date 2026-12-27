@@ -1,5 +1,6 @@
 import XCTest
 
+@MainActor
 final class UserProfileManagementUITests: XCTestCase {
     override func setUp() {
         super.setUp()

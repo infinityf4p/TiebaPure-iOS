@@ -91,7 +91,8 @@ struct ThreadDetailView: View {
     @State private var ownThreadDeletionNotice: OwnThreadDeletionNotice?
     @State private var isPageVisible = false
     @State private var dismissAfterOwnThreadDeletionWhenVisible = false
-    @State private var isSavingLocally = false
+    @State private var localSaveID: UUID?
+    private var isSavingLocally: Bool { localSaveID != nil }
     @State private var localSaveTask: Task<Void, Never>?
     @State private var localSaveMessage: String?
     @State private var showsLocalSaveOptions = false
@@ -394,7 +395,7 @@ struct ThreadDetailView: View {
         cancelContentNavigation()
         localSaveTask?.cancel()
         localSaveTask = nil
-        isSavingLocally = false
+        localSaveID = nil
         loadTask?.cancel()
         requestGeneration += 1
         threadPage = nil
@@ -493,7 +494,7 @@ struct ThreadDetailView: View {
         cancelContentNavigation()
         localSaveTask?.cancel()
         localSaveTask = nil
-        isSavingLocally = false
+        localSaveID = nil
         loadTask?.cancel()
         requestGeneration += 1
         isLoading = false
@@ -535,7 +536,7 @@ struct ThreadDetailView: View {
                     title: "暂无内容",
                     message: "下拉即可刷新帖子。",
                     actionTitle: hasMore && didLoad ? "继续加载" : nil,
-                    action: hasMore && didLoad ? requestLoadMore : nil
+                    action: hasMore && didLoad ? { requestLoadMore() } : nil
                 )
             }
         } else {
@@ -642,12 +643,12 @@ struct ThreadDetailView: View {
                 title: "暂无回复",
                 message: seeLz ? "这个帖子暂时没有楼主回复。" : "这个帖子暂时没有更多回复。",
                 actionTitle: hasMore ? "继续加载" : nil,
-                action: hasMore ? requestLoadMore : nil
+                action: hasMore ? { requestLoadMore() } : nil
             )
             .frame(maxWidth: .infinity)
             .background(Color(uiColor: .systemBackground))
         } else {
-            ForEach(Array(visibleReplyPosts.enumerated()), id: \.element.id) { index, post in
+            ForEach(visibleReplyPosts.indexedRows, id: \.element.id) { index, post in
                 PostRowView(
                     post: post,
                     threadAuthorID: threadAuthorID,
@@ -887,45 +888,33 @@ struct ThreadDetailView: View {
     private func startLocalSave(mode: SavedThreadMediaMode) {
         guard isSavingLocally == false, threadPage != nil else { return }
         localSaveTask?.cancel()
-        isSavingLocally = true
+        let saveID = UUID()
+        localSaveID = saveID
         let capture = SavedThreadCaptureService(api: environment.api)
         localSaveTask = Task { @MainActor in
             defer {
-                isSavingLocally = false
-                localSaveTask = nil
+                if localSaveID == saveID {
+                    localSaveID = nil
+                    localSaveTask = nil
+                }
             }
             do {
-                var snapshot = try await capture.capture(
-                    account: account,
-                    threadID: threadID,
-                    forumID: forumID
-                )
-                try Task.checkCancellation()
-                let preparedMedia = try await savedThreadStore.mediaStore.prepareCapture(
-                    snapshot: snapshot,
-                    mode: mode
-                )
-                defer { preparedMedia.rollback() }
-                try Task.checkCancellation()
-                snapshot.mediaMode = mode
-                snapshot.mediaAssets = preparedMedia.assets
-                snapshot.latestCheckedAt = nil
-                snapshot.latestReplyCount = nil
-                try await savedThreadStore.saveWithoutBlocking(
-                    snapshot,
-                    preparedMedia: preparedMedia
-                )
-                let mediaBytes = Dictionary(grouping: preparedMedia.assets, by: \.fileName)
+                let snapshot = try await savedThreadStore.captureAndSave(threadID: threadID, mode: mode) {
+                    try await capture.capture(account: account, threadID: threadID, forumID: forumID)
+                }
+                guard !Task.isCancelled, localSaveID == saveID else { return }
+                let mediaBytes = Dictionary(grouping: snapshot.effectiveMediaAssets, by: \.fileName)
                     .values
                     .compactMap(\.first)
                     .reduce(0) { $0 + $1.byteCount }
                 let mediaDescription = mode == .textOnly
                     ? "媒体仍需联网加载"
-                    : "已离线保存\(preparedMedia.assets.count)项媒体（\(ByteCountFormatter.string(fromByteCount: Int64(mediaBytes), countStyle: .file))）"
+                    : "已离线保存\(snapshot.effectiveMediaAssets.count)项媒体（\(ByteCountFormatter.string(fromByteCount: Int64(mediaBytes), countStyle: .file))）"
                 localSaveMessage = "已保存主楼、\(snapshot.replyCount)层回复和\(snapshot.subpostCount)条楼中楼；\(mediaDescription)。"
             } catch is CancellationError {
                 return
             } catch {
+                guard !Task.isCancelled, localSaveID == saveID else { return }
                 localSaveMessage = error.localizedDescription
             }
         }
@@ -2408,7 +2397,7 @@ private enum ThreadDetailScrollTarget: Hashable {
 }
 
 private struct ThreadPostViewportPreferenceKey: PreferenceKey {
-    static var defaultValue: [UInt64: ThreadPostViewportEntry] = [:]
+    static let defaultValue: [UInt64: ThreadPostViewportEntry] = [:]
 
     static func reduce(
         value: inout [UInt64: ThreadPostViewportEntry],
@@ -2856,59 +2845,11 @@ private struct SubpostListSheet: View {
                 } else {
                     ScrollView {
                         LazyVStack(spacing: 0) {
-                            ReaderCard(
-                                showsDivider: false,
-                                contentBottomPadding: ThreadPostMetadataPlacement.standaloneReply.cardBottomPadding
-                            ) {
-                                VStack(alignment: .leading, spacing: ThreadReplyLayout.headerContentSpacing) {
-                                    UserHeaderView(
-                                        author: post.author,
-                                        floor: post.floor,
-                                        isThreadAuthor: post.author.id == threadAuthorID,
-                                        trailingLikeCount: post.likeCount,
-                                        isLiked: post.isLiked,
-                                        isLikeUpdating: updatingLikeIDs.contains(post.id),
-                                        onToggleLike: contentSubmissionSettingsStore.likesEnabled
-                                            ? { togglePostLike() }
-                                            : nil,
-                                        likeAccessibilityIdentifier: "thread-subpost-parent-like-button",
-                                        onOpenUser: { openUser(post.author) }
-                                    )
-
-                                    VStack(alignment: .leading, spacing: ThreadReplyLayout.bodyStackSpacing) {
-                                        ContentBlocksView(
-                                            blocks: post.blocks,
-                                            textStyle: .reply,
-                                            lineLimit: ThreadContentDisplayPolicy.detailLineLimit,
-                                            readerFontSize: readingPreferences.fontSize,
-                                            readerFontFamily: readingPreferences.fontFamily,
-                                            readerLineSpacing: readingPreferences.lineSpacing,
-                                            inlineAccessibilityIdentifier: "thread-subpost-parent-text",
-                                            onPlainTextTap: contentSubmissionSettingsStore.repliesEnabled
-                                                ? openParentReplyComposer
-                                                : nil
-                                        )
-                                        ThreadPostMetadataView(
-                                            createdAt: post.createdAt,
-                                            ipAddress: ThreadPostMetadataText.firstLocation(
-                                                post.ipAddress,
-                                                post.author.ipAddress
-                                            ),
-                                            accessibilityIdentifier: "thread-subpost-parent-metadata",
-                                            replyAccessibilityLabel: "回复第\(post.floor)楼",
-                                            replyAccessibilityIdentifier: "subposts-compose-reply-button",
-                                            onReply: contentSubmissionSettingsStore.repliesEnabled
-                                                ? openParentReplyComposer
-                                                : nil
-                                        )
-                                    }
-                                    .padding(.leading, ThreadReplyLayout.bodyLeadingInset)
-                                }
-                            }
+                            parentPostCard
 
                             SubpostSectionSeparator()
 
-                            ForEach(Array(subposts.enumerated()), id: \.element.id) { index, subpost in
+                            ForEach(subposts.indexedRows, id: \.element.id) { index, subpost in
                                 SubpostRowView(
                                     subpost: subpost,
                                     threadAuthorID: threadAuthorID,
@@ -3059,6 +3000,57 @@ private struct SubpostListSheet: View {
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .background(Color(uiColor: .systemBackground))
+        }
+    }
+
+    private var parentPostCard: some View {
+        let onReply: (() -> Void)? = contentSubmissionSettingsStore.repliesEnabled
+            ? { openParentReplyComposer() }
+            : nil
+        return ReaderCard(
+            showsDivider: false,
+            contentBottomPadding: ThreadPostMetadataPlacement.standaloneReply.cardBottomPadding
+        ) {
+            VStack(alignment: .leading, spacing: ThreadReplyLayout.headerContentSpacing) {
+                UserHeaderView(
+                    author: post.author,
+                    floor: post.floor,
+                    isThreadAuthor: post.author.id == threadAuthorID,
+                    trailingLikeCount: post.likeCount,
+                    isLiked: post.isLiked,
+                    isLikeUpdating: updatingLikeIDs.contains(post.id),
+                    onToggleLike: contentSubmissionSettingsStore.likesEnabled
+                        ? { togglePostLike() }
+                        : nil,
+                    likeAccessibilityIdentifier: "thread-subpost-parent-like-button",
+                    onOpenUser: { openUser(post.author) }
+                )
+
+                VStack(alignment: .leading, spacing: ThreadReplyLayout.bodyStackSpacing) {
+                    ContentBlocksView(
+                        blocks: post.blocks,
+                        textStyle: .reply,
+                        lineLimit: ThreadContentDisplayPolicy.detailLineLimit,
+                        readerFontSize: readingPreferences.fontSize,
+                        readerFontFamily: readingPreferences.fontFamily,
+                        readerLineSpacing: readingPreferences.lineSpacing,
+                        inlineAccessibilityIdentifier: "thread-subpost-parent-text",
+                        onPlainTextTap: onReply
+                    )
+                    ThreadPostMetadataView(
+                        createdAt: post.createdAt,
+                        ipAddress: ThreadPostMetadataText.firstLocation(
+                            post.ipAddress,
+                            post.author.ipAddress
+                        ),
+                        accessibilityIdentifier: "thread-subpost-parent-metadata",
+                        replyAccessibilityLabel: "回复第\(post.floor)楼",
+                        replyAccessibilityIdentifier: "subposts-compose-reply-button",
+                        onReply: onReply
+                    )
+                }
+                .padding(.leading, ThreadReplyLayout.bodyLeadingInset)
+            }
         }
     }
 

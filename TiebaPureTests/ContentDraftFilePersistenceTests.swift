@@ -76,6 +76,25 @@ final class ContentDraftFilePersistenceTests: XCTestCase {
     }
 
     @MainActor
+    func testDelayedSendCannotDeleteAnotherEditorsFileDraft() throws {
+        let directory = try makeDirectory()
+        let first = ContentDraftStore(persistence: try FileContentDraftPersistenceBackend(directoryURL: directory))
+        let second = ContentDraftStore(persistence: try FileContentDraftPersistenceBackend(directoryURL: directory))
+        let original = makeDraft(threadID: 119, marker: 1, updatedAt: 123)
+        let newer = makeDraft(threadID: 119, marker: 2, updatedAt: 456)
+        XCTAssertTrue(first.save(original))
+        XCTAssertTrue(second.save(newer))
+        XCTAssertTrue(first.deleteAfterSending(original))
+        XCTAssertTrue(first.deleteAfterSending(nil))
+        let stored = first.draft(accountID: newer.accountID, target: newer.target)
+        XCTAssertEqual(stored, newer)
+        XCTAssertEqual(try blobURLs(in: directory).count, 1)
+        XCTAssertTrue(first.deleteAfterSending(newer))
+        XCTAssertNil(second.draft(accountID: newer.accountID, target: newer.target))
+        XCTAssertEqual(try blobURLs(in: directory).count, 0)
+    }
+
+    @MainActor
     func testRetryRestoresOriginalDraftAndNeverReplacesAWritableBackend() async throws {
         let backend = try FileContentDraftPersistenceBackend(directoryURL: makeDirectory())
         let original = makeDraft(threadID: 119, marker: 7)

@@ -29,6 +29,8 @@ enum FixtureScenario: String {
     case signFailure
     case signAlreadyDone
     case signAllDone
+    case signGuideExpired
+    case signTokenExpired
     case readingPosition
     case scrollPerformance
     case layoutPreview
@@ -659,6 +661,9 @@ struct FixtureTiebaAPI: TiebaAPIService {
         _ = account
         try await prepare()
         _ = await state.nextSigningTBSRequest()
+        if scenario == .signTokenExpired {
+            throw TiebaAPIError.sessionExpired(code: 110001, message: "登录已失效")
+        }
         return "fixture-tbs"
     }
 
@@ -672,6 +677,9 @@ struct FixtureTiebaAPI: TiebaAPIService {
     /// second forum to sign, `signAllDone` leaves nothing to do at all.
     func followedForumStatuses(account: Account) async throws -> [FollowedForumStatus] {
         try await prepare()
+        if scenario == .signGuideExpired {
+            throw TiebaAPIError.sessionExpired(code: 110001, message: "登录已失效")
+        }
         guard scenario == .signAlreadyDone || scenario == .signAllDone else {
             throw UserProfileMutationError.unsupportedByService
         }

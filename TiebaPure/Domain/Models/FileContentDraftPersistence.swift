@@ -239,12 +239,15 @@ private final class ContentDraftFileStorage: @unchecked Sendable {
         }
     }
 
-    func delete(accountID: String, target: ContentSubmissionTarget) throws {
+    func delete(accountID: String, target: ContentSubmissionTarget, matching revision: ContentDraftRevision?) throws {
         try withLock {
             let normalizedAccountID = try Self.normalizedAccountID(accountID)
             let oldCatalog = try loadCatalog()
-            let retained = oldCatalog.entries.filter {
-                $0.accountID != normalizedAccountID || $0.targetKey != target.draftKey
+            // Compare and delete under the same catalog lock, including across open windows.
+            let retained = oldCatalog.entries.filter { entry in
+                guard entry.accountID == normalizedAccountID, entry.targetKey == target.draftKey else { return true }
+                guard let revision else { return false }
+                return revision != ContentDraftRevision(updatedAt: entry.updatedAt, title: entry.title, body: entry.body)
             }
             guard retained.count != oldCatalog.entries.count else { return }
             let updated = ContentDraftFileCatalog(
@@ -704,9 +707,9 @@ final class FileContentDraftPersistenceBackend: ContentDraftPersistenceBackend {
         }
     }
 
-    func delete(accountID: String, target: ContentSubmissionTarget) -> Bool {
+    func delete(accountID: String, target: ContentSubmissionTarget, matching revision: ContentDraftRevision?) -> Bool {
         do {
-            try storage.delete(accountID: accountID, target: target)
+            try storage.delete(accountID: accountID, target: target, matching: revision)
             markSucceeded()
             return true
         } catch is CancellationError {

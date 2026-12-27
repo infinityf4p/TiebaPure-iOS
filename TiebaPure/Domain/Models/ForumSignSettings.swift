@@ -9,6 +9,7 @@ final class ForumSignSettingsStore: ObservableObject {
     nonisolated static let lastRunDayKeyPrefix = "dev.infinityf4p.tiebapure.forum-sign.last-run-day."
 
     @Published private(set) var automaticSignEnabled: Bool
+    private(set) var automaticSignGeneration: UInt64 = 0
 
     private let defaults: UserDefaults
     private let automaticKey: String
@@ -38,6 +39,7 @@ final class ForumSignSettingsStore: ObservableObject {
         } else {
             defaults.removeObject(forKey: automaticKey)
         }
+        automaticSignGeneration &+= 1
         automaticSignEnabled = isEnabled
     }
 

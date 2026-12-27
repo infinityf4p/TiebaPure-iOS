@@ -921,6 +921,7 @@ private struct ShortPullScrollViewPanObserver: UIViewRepresentable {
         }
     }
 
+    @MainActor
     final class Coordinator: NSObject {
         var surfaceColor: UIColor {
             didSet {

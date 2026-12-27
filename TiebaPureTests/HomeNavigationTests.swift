@@ -46,6 +46,38 @@ final class HomeNavigationTests: XCTestCase {
         XCTAssertTrue(tabBar.delegate === nativeDelegate)
     }
 
+    func testSearchMovesBetweenColumnsWithoutLosingTheUnderlyingThread() {
+        let thread = ReaderSplitThreadRoute(threadID: 101, forumID: 7)
+        let compact = HomeSplitDetailBridgePolicy.state(
+            changingTo: .compact,
+            navigationPath: [],
+            splitDetail: thread,
+            showsSplitSearch: true
+        )
+        XCTAssertEqual(compact.navigationPath, [.thread(thread), .globalSearch])
+        XCTAssertFalse(compact.showsSplitSearch)
+        XCTAssertNil(compact.splitDetail)
+
+        let regular = HomeSplitDetailBridgePolicy.state(
+            changingTo: .regular,
+            navigationPath: compact.navigationPath,
+            splitDetail: compact.splitDetail,
+            showsSplitSearch: compact.showsSplitSearch
+        )
+        XCTAssertEqual(regular.navigationPath, [])
+        XCTAssertTrue(regular.showsSplitSearch)
+        XCTAssertEqual(regular.splitDetail, thread)
+    }
+
+    func testRepeatedLayoutUpdatesDoNotStackAnotherSearch() {
+        let compact = HomeSplitDetailBridgePolicy.state(
+            changingTo: .compact, navigationPath: [.globalSearch], splitDetail: nil
+        )
+        XCTAssertEqual(compact.navigationPath, [.globalSearch])
+        XCTAssertFalse(compact.showsSplitSearch)
+        XCTAssertEqual(HomeNavigationPathPolicy.removingCurrent(.globalSearch, from: compact.navigationPath), [])
+    }
+
     func testBackFromForumThreadKeepsForumAsCurrentRoute() {
         let threadA = ReaderSplitThreadRoute(threadID: 101, forumID: 7)
         let threadB = ReaderSplitThreadRoute(threadID: 202, forumID: 7)

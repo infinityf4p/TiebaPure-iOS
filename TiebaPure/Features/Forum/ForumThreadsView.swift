@@ -465,7 +465,7 @@ struct ForumThreadsView: View {
                     Divider()
                 }
 
-                ForEach(Array(presentation.visibleThreads.enumerated()), id: \.element.id) { index, thread in
+                ForEach(presentation.visibleThreads.indexedRows, id: \.element.id) { index, thread in
                     ForumThreadRow(
                         thread: thread,
                         showsForumInfo: false,
@@ -1295,7 +1295,7 @@ struct ForumThreadRow: View {
     }
 
     private var mediaItems: [ReaderMediaItem] {
-        Array(thread.blocks.enumerated()).compactMap { index, block in
+        thread.blocks.enumerated().compactMap { index, block in
             switch block {
             case let .image(image):
                 return ReaderMediaItem(

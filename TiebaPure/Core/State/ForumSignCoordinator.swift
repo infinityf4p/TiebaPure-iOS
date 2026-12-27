@@ -52,6 +52,10 @@ final class ForumSignCoordinator: ObservableObject {
     /// user ID.
     @discardableResult
     func signAllFollowedForums(account: Account) async -> ForumSignRunSummary {
+        await run(account: account, automaticGeneration: nil)
+    }
+
+    private func run(account: Account, automaticGeneration: UInt64?) async -> ForumSignRunSummary {
         let session = account.sessionIdentity
         guard canRun(session: session) else { return .empty }
         if let existing = runs[session] {
@@ -64,12 +68,19 @@ final class ForumSignCoordinator: ObservableObject {
         lastError = nil
         let runID = UUID()
         let task = Task { @MainActor [api, settings, requestSpacing] in
+            @MainActor func checkActive() throws {
+                try Task.checkCancellation()
+                if let automaticGeneration, automaticGeneration != settings.automaticSignGeneration {
+                    throw CancellationError()
+                }
+            }
             var summary = ForumSignRunSummary.empty
             let runStarted = Date()
             do {
+                try checkActive()
                 var stepStarted = Date()
-                let forums = try await api.followedForums(account: account)
-                try Task.checkCancellation()
+                let forums = try await Self.uniqueForums(api.followedForums(account: account))
+                try checkActive()
                 let listSeconds = Date().timeIntervalSince(stepStarted)
 
                 // Today's check-in only has work for the forums the guide does
@@ -77,8 +88,8 @@ final class ForumSignCoordinator: ObservableObject {
                 // one throttled round trip per forum to learn what the service
                 // has just said.
                 stepStarted = Date()
-                let alreadySignedToday = await signedForumIDs(account: account)
-                try Task.checkCancellation()
+                let alreadySignedToday = try await signedForumIDs(account: account)
+                try checkActive()
                 let statusSeconds = Date().timeIntervalSince(stepStarted)
 
                 let pending = forums.filter { alreadySignedToday.contains($0.id) == false }
@@ -108,6 +119,7 @@ final class ForumSignCoordinator: ObservableObject {
                 // forum already signed the loop below is empty, and resolving
                 // the token anyway turned "nothing to do" into a spinner that
                 // sat there for the whole handshake.
+                try checkActive()
                 let tbs: String
                 stepStarted = Date()
                 if pending.isEmpty {
@@ -119,8 +131,14 @@ final class ForumSignCoordinator: ObservableObject {
                             + "\(Self.seconds(Date().timeIntervalSince(stepStarted)))"
                     )
                 } else {
-                    tbs = (try? await api.signingTBS(account: account)) ?? ""
-                    try Task.checkCancellation()
+                    do {
+                        tbs = try await api.signingTBS(account: account)
+                    } catch let error where error is CancellationError || SessionExpirationErrorClassifier.isSessionExpired(error) {
+                        throw error
+                    } catch {
+                        tbs = ""
+                    }
+                    try checkActive()
                     await AppLog.shared.record(
                         .info,
                         "一键签到",
@@ -135,7 +153,7 @@ final class ForumSignCoordinator: ObservableObject {
                         try await Task.sleep(for: requestSpacing)
                     }
                     do {
-                        try Task.checkCancellation()
+                        try checkActive()
                         publishProgress(
                             completed: completed,
                             total: forums.count,
@@ -144,7 +162,7 @@ final class ForumSignCoordinator: ObservableObject {
                             summary: summary
                         )
                         let result = try await api.signForum(account: account, forum: forum, tbs: tbs)
-                        try Task.checkCancellation()
+                        try checkActive()
                         if result.wasAlreadySigned {
                             summary.alreadySignedCount += 1
                         } else {
@@ -152,6 +170,9 @@ final class ForumSignCoordinator: ObservableObject {
                         }
                     } catch is CancellationError {
                         throw CancellationError()
+                    } catch let error as TiebaAPIError {
+                        if case .sessionExpired = error { throw error }
+                        summary.failedForumNames.append(forum.displayName)
                     } catch {
                         summary.failedForumNames.append(forum.displayName)
                         await AppLog.shared.recordError(
@@ -179,7 +200,7 @@ final class ForumSignCoordinator: ObservableObject {
                 // Only a run that reached every forum counts as today's run;
                 // otherwise tomorrow's automatic attempt would be skipped after
                 // a partial failure.
-                try Task.checkCancellation()
+                try checkActive()
                 if summary.failedForumNames.isEmpty, summary.isEmpty == false {
                     settings.markRunCompleted(accountID: account.id)
                 }
@@ -214,7 +235,16 @@ final class ForumSignCoordinator: ObservableObject {
         guard let account,
               settings.automaticSignEnabled,
               settings.hasRunToday(accountID: account.id) == false else { return }
-        await signAllFollowedForums(account: account)
+        _ = await run(account: account, automaticGeneration: settings.automaticSignGeneration)
+    }
+
+    nonisolated static func uniqueForums(_ forums: [Forum]) -> [Forum] {
+        var ids = Set<Int64>()
+        var names = Set<String>()
+        return forums.filter { forum in
+            if forum.id > 0 { return ids.insert(forum.id).inserted }
+            return names.insert(forum.name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()).inserted
+        }
     }
 
     func clearLastSummary() {
@@ -319,12 +349,12 @@ final class ForumSignCoordinator: ObservableObject {
     /// state must not read as "everything is done": signing an already-signed
     /// forum is a harmless no-op, so the run attempts every forum instead and
     /// leaves a trace in the diagnostic log.
-    private func signedForumIDs(account: Account) async -> Set<Int64> {
+    private func signedForumIDs(account: Account) async throws -> Set<Int64> {
         do {
             let statuses = try await api.followedForumStatuses(account: account)
             return Set(statuses.filter(\.isSignedToday).map(\.forumID))
-        } catch is CancellationError {
-            return []
+        } catch let error where error is CancellationError || SessionExpirationErrorClassifier.isSessionExpired(error) {
+            throw error
         } catch {
             await AppLog.shared.recordError(
                 "一键签到",

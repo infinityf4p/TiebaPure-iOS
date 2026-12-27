@@ -484,11 +484,8 @@ private final class VideoPreviewController: UIViewController,
     private var readyObservation: NSKeyValueObservation?
     private var timeControlObservation: NSKeyValueObservation?
     private var itemStatusObservation: NSKeyValueObservation?
-    private var failedToPlayObserver: NSObjectProtocol?
-    private var voicePlaybackObserver: NSObjectProtocol?
-    private var backgroundObserver: NSObjectProtocol?
-    private var routeChangeObserver: NSObjectProtocol?
-    private var interruptionObserver: NSObjectProtocol?
+    private var failedToPlayObserver: MainQueueObservation?
+    private var playbackObservers: [MainQueueObservation] = []
     private var posterAnimator: UIViewPropertyAnimator?
     private var gestureRestoreAnimator: UIViewPropertyAnimator?
     private var dismissalInteractionGate: MediaPreviewDismissalInteractionGate?
@@ -880,10 +877,7 @@ private final class VideoPreviewController: UIViewController,
     private func installPlayerItem(fileURL: URL) {
         itemStatusObservation?.invalidate()
         itemStatusObservation = nil
-        if let failedToPlayObserver {
-            NotificationCenter.default.removeObserver(failedToPlayObserver)
-            self.failedToPlayObserver = nil
-        }
+        failedToPlayObserver = nil
 
         let item = AVPlayerItem(url: fileURL)
         player.replaceCurrentItem(with: item)
@@ -891,7 +885,7 @@ private final class VideoPreviewController: UIViewController,
             \.status,
             options: [.initial, .new]
         ) { [weak self, weak item] _, _ in
-            DispatchQueue.main.async {
+            DispatchQueue.main.async { [weak self, weak item] in
                 guard let self, let item,
                       self.player.currentItem === item else {
                     return
@@ -899,18 +893,10 @@ private final class VideoPreviewController: UIViewController,
                 self.handlePlayerItemStatus(item.status)
             }
         }
-        failedToPlayObserver = NotificationCenter.default.addObserver(
-            forName: .AVPlayerItemFailedToPlayToEndTime,
-            object: item,
-            queue: .main
-        ) { [weak self, weak item] _ in
-            Task { @MainActor in
-                guard let self, let item,
-                      self.player.currentItem === item else {
-                    return
-                }
-                self.showPlaybackFailure()
-            }
+        failedToPlayObserver = MainQueueObservation(.AVPlayerItemFailedToPlayToEndTime, object: item) {
+            [weak self, weak item] in
+            guard let self, let item, self.player.currentItem === item else { return }
+            self.showPlaybackFailure()
         }
     }
 
@@ -918,77 +904,52 @@ private final class VideoPreviewController: UIViewController,
         readyObservation = playerController.observe(
             \.isReadyForDisplay,
             options: [.initial, .new]
-        ) { [weak self] controller, _ in
-            guard controller.isReadyForDisplay else { return }
-            DispatchQueue.main.async {
-                self?.receiveFirstFrameReady()
+        ) { [weak self] _, change in
+            guard change.newValue == true else { return }
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.playerController.isReadyForDisplay else { return }
+                self.receiveFirstFrameReady()
             }
         }
         timeControlObservation = player.observe(
             \.timeControlStatus,
             options: [.new]
-        ) { [weak self] player, change in
+        ) { [weak self] _, change in
             guard let status = change.newValue else { return }
-            DispatchQueue.main.async {
-                guard player.timeControlStatus == status else { return }
-                self?.handleTimeControlStatus(status)
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.player.timeControlStatus == status else { return }
+                self.handleTimeControlStatus(status)
             }
         }
-        voicePlaybackObserver = NotificationCenter.default.addObserver(
-            forName: .tiebaVoicePlaybackWillStart,
-            object: nil,
-            queue: .main
-        ) { [weak self] _ in
-            MainActor.assumeIsolated {
+        playbackObservers = [
+            MainQueueObservation(.tiebaVoicePlaybackWillStart) { [weak self] in
                 guard let self else { return }
                 self.player.pause()
                 _ = self.audioSessionLifecycle.relinquishForExternalPlayback()
+            },
+            MainQueueObservation(UIApplication.didEnterBackgroundNotification) { [weak self] in
+                self?.pauseAndDeactivateAudio()
+            },
+            MainQueueObservation(
+                AVAudioSession.routeChangeNotification,
+                extract: { AudioSessionEvent.routeChange(from: $0) }
+            ) { [weak self] reason in
+                guard VideoAudioSessionPlaybackPolicy.shouldPauseForRouteChange(reason) else { return }
+                self?.pauseAndDeactivateAudio()
+            },
+            MainQueueObservation(
+                AVAudioSession.interruptionNotification,
+                extract: { AudioSessionEvent.interruption(from: $0) }
+            ) { [weak self] event in
+                guard case .began = event else { return }
+                self?.pauseAndDeactivateAudio()
             }
-        }
-        backgroundObserver = NotificationCenter.default.addObserver(
-            forName: UIApplication.didEnterBackgroundNotification,
-            object: nil,
-            queue: .main
-        ) { [weak self] _ in
-            MainActor.assumeIsolated {
-                guard let self else { return }
-                self.player.pause()
-                self.audioSessionLifecycle.deactivate()
-            }
-        }
-        routeChangeObserver = NotificationCenter.default.addObserver(
-            forName: AVAudioSession.routeChangeNotification,
-            object: nil,
-            queue: .main
-        ) { [weak self] notification in
-            MainActor.assumeIsolated {
-                guard let rawReason = (notification.userInfo?[AVAudioSessionRouteChangeReasonKey]
-                    as? NSNumber)?.uintValue,
-                    let reason = AVAudioSession.RouteChangeReason(rawValue: rawReason),
-                    VideoAudioSessionPlaybackPolicy.shouldPauseForRouteChange(reason) else {
-                    return
-                }
-                guard let self else { return }
-                self.player.pause()
-                self.audioSessionLifecycle.deactivate()
-            }
-        }
-        interruptionObserver = NotificationCenter.default.addObserver(
-            forName: AVAudioSession.interruptionNotification,
-            object: nil,
-            queue: .main
-        ) { [weak self] notification in
-            MainActor.assumeIsolated {
-                guard let rawType = (notification.userInfo?[AVAudioSessionInterruptionTypeKey]
-                    as? NSNumber)?.uintValue,
-                    AVAudioSession.InterruptionType(rawValue: rawType) == .began else {
-                    return
-                }
-                guard let self else { return }
-                self.player.pause()
-                self.audioSessionLifecycle.deactivate()
-            }
-        }
+        ]
+    }
+
+    private func pauseAndDeactivateAudio() {
+        player.pause()
+        audioSessionLifecycle.deactivate()
     }
 
     private func handleTimeControlStatus(_ status: AVPlayer.TimeControlStatus) {
@@ -1247,26 +1208,8 @@ private final class VideoPreviewController: UIViewController,
         timeControlObservation = nil
         itemStatusObservation?.invalidate()
         itemStatusObservation = nil
-        if let failedToPlayObserver {
-            NotificationCenter.default.removeObserver(failedToPlayObserver)
-            self.failedToPlayObserver = nil
-        }
-        if let voicePlaybackObserver {
-            NotificationCenter.default.removeObserver(voicePlaybackObserver)
-            self.voicePlaybackObserver = nil
-        }
-        if let backgroundObserver {
-            NotificationCenter.default.removeObserver(backgroundObserver)
-            self.backgroundObserver = nil
-        }
-        if let routeChangeObserver {
-            NotificationCenter.default.removeObserver(routeChangeObserver)
-            self.routeChangeObserver = nil
-        }
-        if let interruptionObserver {
-            NotificationCenter.default.removeObserver(interruptionObserver)
-            self.interruptionObserver = nil
-        }
+        failedToPlayObserver = nil
+        playbackObservers.removeAll()
         player.pause()
         audioSessionLifecycle.deactivate()
         player.replaceCurrentItem(with: nil)

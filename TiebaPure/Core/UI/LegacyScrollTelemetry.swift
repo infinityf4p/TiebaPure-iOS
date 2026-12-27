@@ -239,6 +239,7 @@ private struct LegacyScrollTelemetryObserver: UIViewRepresentable {
         }
     }
 
+    @MainActor
     final class Coordinator: NSObject {
         private var onChange: (LegacyScrollTelemetrySnapshot) -> Void
         private var onPanChange: ((LegacyScrollPanEvent) -> Void)?
@@ -456,10 +457,12 @@ private struct LegacyScrollTelemetryObserver: UIViewRepresentable {
     }
 }
 
+@MainActor
 private enum LegacyScrollTelemetryHubAssociation {
-    nonisolated(unsafe) static var key: UInt8 = 0
+    static var key: UInt8 = 0
 }
 
+@MainActor
 private final class LegacyScrollTelemetryHub: NSObject {
     struct Subscriber {
         let onSnapshot: (LegacyScrollTelemetrySnapshot) -> Void
@@ -499,7 +502,12 @@ private final class LegacyScrollTelemetryHub: NSObject {
     }
 
     deinit {
-        deactivate()
+        // Unsubscribing the last observer performs normal teardown. UIKit
+        // owns the hub as a scroll view association. Never touch a view from
+        // a background release of the final reference.
+        if Thread.isMainThread {
+            MainActor.assumeIsolated { deactivate() }
+        }
     }
 
     func subscribe(
@@ -532,16 +540,16 @@ private final class LegacyScrollTelemetryHub: NSObject {
         scrollView.panGestureRecognizer.addTarget(self, action: #selector(handlePan(_:)))
         observations = [
             scrollView.observe(\.contentOffset, options: [.new]) { [weak self] _, _ in
-                self?.handleGeometryChange(isMotion: true)
+                self?.observedGeometryChange(isMotion: true)
             },
             scrollView.observe(\.bounds, options: [.new]) { [weak self] _, _ in
-                self?.handleGeometryChange(isMotion: false)
+                self?.observedGeometryChange(isMotion: false)
             },
             scrollView.observe(\.contentInset, options: [.new]) { [weak self] _, _ in
-                self?.handleGeometryChange(isMotion: false)
+                self?.observedGeometryChange(isMotion: false)
             },
             scrollView.observe(\.contentSize, options: [.new]) { [weak self] _, _ in
-                self?.handleGeometryChange(isMotion: false)
+                self?.observedGeometryChange(isMotion: false)
             }
         ]
         sampleMotion(at: CACurrentMediaTime())
@@ -560,6 +568,18 @@ private final class LegacyScrollTelemetryHub: NSObject {
         scrollView?.panGestureRecognizer.removeTarget(self, action: #selector(handlePan(_:)))
         motionState = LegacyScrollTelemetryMotionState()
         lastSnapshot = nil
+    }
+
+    // KVO inherits the writer's thread. Preserve synchronous notifications
+    // during scrolling and move any other delivery onto the UI actor.
+    private nonisolated func observedGeometryChange(isMotion: Bool) {
+        if Thread.isMainThread {
+            MainActor.assumeIsolated { handleGeometryChange(isMotion: isMotion) }
+        } else {
+            Task { @MainActor [weak self] in
+                self?.handleGeometryChange(isMotion: isMotion)
+            }
+        }
     }
 
     private func handleGeometryChange(isMotion: Bool) {

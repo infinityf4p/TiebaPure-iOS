@@ -8,16 +8,6 @@ final class PersistenceBoundaryTests: XCTestCase {
         case mutationFailed
     }
 
-    private func makeScratchDefaults(function: String = #function) throws -> UserDefaults {
-        let suiteName = "\(function).\(UUID().uuidString)"
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
-        defaults.removePersistentDomain(forName: suiteName)
-        addTeardownBlock {
-            defaults.removePersistentDomain(forName: suiteName)
-        }
-        return defaults
-    }
-
     @MainActor
     func testFallbackMigrationStagesSnapshotWithoutDeletingLegacyOrAcceptingUserWrites() throws {
         let defaults = try makeScratchDefaults()

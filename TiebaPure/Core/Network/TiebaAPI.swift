@@ -1,8 +1,15 @@
 import Foundation
 
-struct TiebaAPI {
+extension TiebaAPI {
+    @MainActor
+    init(client: TiebaHTTPClient) {
+        self.init(client: client, requestBuilder: .live())
+    }
+}
+
+struct TiebaAPI: TiebaAPIService {
     var client: TiebaHTTPClient
-    var requestBuilder = TiebaRequestBuilder.live()
+    var requestBuilder: TiebaRequestBuilder
     var postingBootstrap: any TiebaPostingBootstrapping = TiebaPostingBootstrap.live()
 
     func validateLogin(cookies: BaiduCookies) async throws -> Account {

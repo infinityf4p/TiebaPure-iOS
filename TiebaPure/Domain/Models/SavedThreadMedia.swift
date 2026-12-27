@@ -224,7 +224,7 @@ final class PreparedSavedThreadMedia: @unchecked Sendable {
 final class SavedThreadMediaStore: @unchecked Sendable {
     static let unavailable = SavedThreadMediaStore()
 
-    private struct CaptureRequest {
+    struct CaptureRequest {
         var kind: SavedThreadMediaKind
         var sourceIdentities: [String]
         var candidates: [URL]
@@ -267,7 +267,7 @@ final class SavedThreadMediaStore: @unchecked Sendable {
             var assets: [SavedThreadMediaAsset] = []
             var capturedFileNames = Set<String>()
             var totalBytes = 0
-            for request in try captureRequests(snapshot: snapshot, mode: mode) {
+            for request in try Self.captureRequests(snapshot: snapshot, mode: mode) {
                 try Task.checkCancellation()
                 let captured = try await capture(request, into: stagingURL)
                 if capturedFileNames.insert(captured.fileName).inserted {
@@ -541,6 +541,7 @@ final class SavedThreadMediaStore: @unchecked Sendable {
         case .image, .avatar, .videoCover:
             var lastError: Error?
             for candidate in request.candidates {
+                try Task.checkCancellation()
                 do {
                     let payload = try await TiebaImageDownloadClient.shared.download(from: candidate)
                     let digest = SecurePersistenceDigest.sha256(payload.data)
@@ -557,6 +558,8 @@ final class SavedThreadMediaStore: @unchecked Sendable {
                         byteCount: payload.data.count,
                         sha256: digest
                     )
+                } catch is CancellationError {
+                    throw CancellationError()
                 } catch {
                     lastError = error
                 }
@@ -607,7 +610,7 @@ final class SavedThreadMediaStore: @unchecked Sendable {
         }
     }
 
-    private func captureRequests(
+    static func captureRequests(
         snapshot: SavedThreadSnapshot,
         mode: SavedThreadMediaMode
     ) throws -> [CaptureRequest] {
@@ -615,22 +618,16 @@ final class SavedThreadMediaStore: @unchecked Sendable {
         var requests: [CaptureRequest] = []
         var visualAliasesToIndex: [String: Int] = [:]
         var mediaIdentities = Set<String>()
-
-        func rebuildVisualAliasIndex() {
-            visualAliasesToIndex = [:]
-            for (index, request) in requests.enumerated()
-            where [.image, .avatar, .videoCover].contains(request.kind) {
-                request.sourceIdentities.forEach { visualAliasesToIndex[$0] = index }
-            }
-        }
+        // Keep indices stable while a later original/thumbnail pair joins two earlier groups.
+        var mergedIndices = Set<Int>()
 
         func appendImage(
             _ urls: [URL?],
             kind: SavedThreadMediaKind,
             required: Bool = false
         ) throws {
-            let candidates = urls.compactMap { TiebaRemoteMediaPolicy.url($0?.absoluteString) }
-            let aliases = Array(Set(candidates.map(\.absoluteString))).sorted()
+            let candidates = orderedUnique(urls.compactMap { TiebaRemoteMediaPolicy.url($0?.absoluteString) })
+            let aliases = candidates.map(\.absoluteString)
             guard aliases.isEmpty == false else {
                 if required {
                     throw SavedThreadError.mediaDownloadFailed
@@ -640,15 +637,18 @@ final class SavedThreadMediaStore: @unchecked Sendable {
 
             let existingIndices = Set(aliases.compactMap { visualAliasesToIndex[$0] })
             if let primary = existingIndices.min() {
-                let matched = existingIndices.sorted()
-                let existingSources = matched.flatMap { requests[$0].sourceIdentities }
-                let existingCandidates = matched.flatMap { requests[$0].candidates }
-                requests[primary].sourceIdentities = Array(Set(existingSources + aliases)).sorted()
-                requests[primary].candidates = orderedUnique(existingCandidates + candidates)
-                for index in matched.reversed() where index != primary {
-                    requests.remove(at: index)
+                for index in existingIndices.sorted() where index != primary {
+                    let merged = requests[index]
+                    mergedIndices.insert(index)
+                    requests[primary].sourceIdentities.append(contentsOf: merged.sourceIdentities)
+                    requests[primary].candidates.append(contentsOf: merged.candidates)
+                    for alias in merged.sourceIdentities { visualAliasesToIndex[alias] = primary }
                 }
-                rebuildVisualAliasIndex()
+                for candidate in candidates where visualAliasesToIndex[candidate.absoluteString] == nil {
+                    visualAliasesToIndex[candidate.absoluteString] = primary
+                    requests[primary].sourceIdentities.append(candidate.absoluteString)
+                    requests[primary].candidates.append(candidate)
+                }
                 return
             }
 
@@ -715,6 +715,7 @@ final class SavedThreadMediaStore: @unchecked Sendable {
         try appendImage([snapshot.thread.forumAvatarURL, snapshot.forum.avatarURL], kind: .avatar)
         try appendBlocks(snapshot.thread.blocks)
         for savedPost in snapshot.posts {
+            try Task.checkCancellation()
             try appendUser(savedPost.post.author)
             try appendBlocks(savedPost.post.blocks)
             for subpost in savedPost.subposts {
@@ -722,10 +723,15 @@ final class SavedThreadMediaStore: @unchecked Sendable {
                 try appendBlocks(subpost.blocks)
             }
         }
-        return requests
+        return requests.enumerated().compactMap { index, request in
+            guard !mergedIndices.contains(index) else { return nil }
+            var result = request
+            if result.sourceIdentities.count > 1 { result.sourceIdentities.sort() }
+            return result
+        }
     }
 
-    private func orderedUnique(_ values: [URL]) -> [URL] {
+    private static func orderedUnique(_ values: [URL]) -> [URL] {
         var known = Set<String>()
         return values.filter { known.insert($0.absoluteString).inserted }
     }

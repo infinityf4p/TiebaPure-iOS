@@ -16,7 +16,7 @@ final class AnonymousLiveSmokeTests: XCTestCase {
             redirectScope: .baiduHTTPS
         )
         defer { session.invalidateAndCancel() }
-        let api = TiebaAPI(client: TiebaHTTPClient(session: session))
+        let api = await TiebaAPI(client: TiebaHTTPClient(session: session))
         let hot = try await api.hotThreads(account: nil, tabCode: HotTab.allCode)
         XCTAssertFalse(hot.threads.isEmpty)
         XCTAssertEqual(Set(hot.threads.map(\.id)).count, hot.threads.count)
@@ -120,7 +120,7 @@ final class AnonymousLiveSmokeTests: XCTestCase {
             redirectScope: .baiduHTTPS
         )
         defer { session.invalidateAndCancel() }
-        let api = TiebaAPI(client: TiebaHTTPClient(session: session))
+        let api = await TiebaAPI(client: TiebaHTTPClient(session: session))
         // Reply counts include nested replies. A busy thread on the first
         // forum page may still have only a single page of top-level posts.
         // Use the known, multi-page public regression sample instead.
@@ -182,7 +182,7 @@ final class AnonymousLiveSmokeTests: XCTestCase {
             mediaSession.invalidateAndCancel()
         }
 
-        let api = TiebaAPI(client: TiebaHTTPClient(session: apiSession))
+        let api = await TiebaAPI(client: TiebaHTTPClient(session: apiSession))
 
         let home = try await api.personalizedThreads(account: nil, page: 1, loadType: 1)
         XCTAssertFalse(home.isEmpty, "匿名首页应返回至少一个帖子")

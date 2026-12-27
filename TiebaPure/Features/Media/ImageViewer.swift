@@ -1318,6 +1318,7 @@ enum ImagePreviewTransitionGeometry {
     /// Native zoom removes the source from its original hierarchy. Partially
     /// clipped cells therefore cannot be represented by frame alone without a
     /// matching contentsRect. Reject them and let UIKit use its safe fallback.
+    @MainActor
     static func fullyVisibleFrame(
         of view: UIView,
         in window: UIWindow,
@@ -1876,6 +1877,7 @@ enum ImagePreviewLifecyclePhase: Equatable {
 }
 
 enum ImagePreviewTransitionMotionPolicy {
+    @MainActor
     static var animationsEnabled: Bool {
 #if DEBUG
         if ProcessInfo.processInfo.arguments.contains("UITEST_FORCE_IMAGE_TRANSITIONS") {
@@ -2581,6 +2583,7 @@ enum FullScreenImageDecodePolicy {
     /// Match the screen's native pixel density without decoding beyond the
     /// size a phone or tablet can use for its initial full-screen presentation.
     /// The explicit original-image action remains on the separate 4096 tier.
+    @MainActor
     static var initialTargetPixelSize: Int {
         previewTargetPixelSize(
             for: UIScreen.main.bounds.size,
@@ -3931,7 +3934,7 @@ struct FullScreenImageView: View {
                         .ignoresSafeArea()
                 } else {
                     TabView(selection: $currentIndex) {
-                        ForEach(Array(items.enumerated()), id: \.element.id) { index, item in
+                        ForEach(items.indexedRows, id: \.element.id) { index, item in
                             zoomableImage(item, index: index)
                                 .ignoresSafeArea()
                                 .tag(index)

@@ -130,7 +130,7 @@ struct MessagesView: View {
     private var messageList: some View {
         ScrollView {
             LazyVStack(spacing: 0) {
-                ForEach(Array(items.enumerated()), id: \.element.id) { index, message in
+                ForEach(items.indexedRows, id: \.element.id) { index, message in
                     ReaderCard(action: { openMessage(message) }) {
                         MessageRow(message: message)
                     }

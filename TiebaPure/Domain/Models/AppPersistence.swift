@@ -26,31 +26,29 @@ enum AppModelContainer {
         ContentDraftBackendMarkerRecord.self
     ]
 
-    private static let sharedResolution: Resolution = {
+    // Even an in-memory container can fail (for example, an invalid schema).
+    // Let each factory enter its existing unavailable state instead of trapping
+    // while the application's root views are being initialized.
+    private static let sharedResolution = Result {
         let schema = Schema(models)
-        do {
-            return try resolve(
-                persistent: {
-                    try ModelContainer(
-                        for: schema,
-                        configurations: ModelConfiguration(schema: schema)
-                    )
-                },
-                fallback: {
-                    try ModelContainer(
-                        for: schema,
-                        configurations: ModelConfiguration(schema: schema, isStoredInMemoryOnly: true)
-                    )
-                }
-            )
-        } catch {
-            fatalError("ModelContainer creation failed: \(error)")
-        }
-    }()
+        return try resolve(
+            persistent: {
+                try ModelContainer(
+                    for: schema,
+                    configurations: ModelConfiguration(schema: schema)
+                )
+            },
+            fallback: {
+                try ModelContainer(
+                    for: schema,
+                    configurations: ModelConfiguration(schema: schema, isStoredInMemoryOnly: true)
+                )
+            }
+        )
+    }
 
-    static let shared = sharedResolution.container
-    static var sharedAvailability: PersistenceAvailability {
-        sharedResolution.availability
+    static var shared: ModelContainer {
+        get throws { try sharedResolution.get().container }
     }
 
     /// Resolves a durable container first and degrades to an in-memory
@@ -70,7 +68,10 @@ enum AppModelContainer {
     }
 
     static func persistenceAvailability(for container: ModelContainer) -> PersistenceAvailability {
-        persistenceAvailability(for: container, resolvedSharedContainer: sharedResolution)
+        // A container passed in after shared initialization failed can only
+        // be an explicitly injected container owned by the caller.
+        guard case .success(let resolution) = sharedResolution else { return .available }
+        return persistenceAvailability(for: container, resolvedSharedContainer: resolution)
     }
 
     static func persistenceAvailability(
@@ -87,7 +88,7 @@ enum AppModelContainer {
     }
 
     static func allowsLegacyCleanup(for container: ModelContainer) -> Bool {
-        allowsLegacyCleanup(for: container, resolvedSharedContainer: sharedResolution)
+        persistenceAvailability(for: container).canPersist
     }
 
     static func allowsLegacyCleanup(
