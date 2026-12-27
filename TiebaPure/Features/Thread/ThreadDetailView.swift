@@ -2090,7 +2090,7 @@ struct ThreadDetailView: View {
     }
 
     private func openSubpostsIfPossible(_ post: Post) {
-        guard post.subpostCount > 0 else { return }
+        guard post.availableSubpostCount > 0 else { return }
         selectedSubpostPost = post
     }
 
@@ -2950,7 +2950,7 @@ private struct SubpostListSheet: View {
                 }
                 .navigationTitle(SubpostSheetTitle.text(
                     floor: post.floor,
-                    count: max(post.subpostCount, subposts.count)
+                    count: max(post.availableSubpostCount, subposts.count)
                 ))
                 .navigationBarTitleDisplayMode(.inline)
                 // User profiles pushed inside this sheet need a stable image

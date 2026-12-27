@@ -36,9 +36,10 @@ struct PostRowView: View {
     }
 
     var body: some View {
+        let showsSubposts = !post.previewSubposts.isEmpty || (post.subpostCount > 0 && onOpenSubposts != nil)
         let metadataPlacement = ThreadPostMetadataPlacement.resolve(
             isMainPost: isMainPost,
-            hasPreviewSubposts: post.previewSubposts.isEmpty == false
+            hasPreviewSubposts: showsSubposts
         )
         ReaderCard(
             showsDivider: isMainPost == false,
@@ -106,10 +107,10 @@ struct PostRowView: View {
                         placement: metadataPlacement
                     )
 
-                    if post.previewSubposts.isEmpty == false {
+                    if showsSubposts {
                         SubpostPreviewView(
                             subposts: post.previewSubposts,
-                            totalCount: post.subpostCount,
+                            totalCount: post.availableSubpostCount,
                             threadAuthorID: threadAuthorID,
                             onOpenAll: onOpenSubposts.map { open in { open(post) } },
                             onOpenUser: onOpenUser

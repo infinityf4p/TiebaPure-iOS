@@ -561,6 +561,28 @@ final class ContentMappingTests: XCTestCase {
         XCTAssertEqual(page.mainPost?.ipAddress, "河南")
     }
 
+    func testNestedImageAndPreviewRemainAccessibleWithoutReportedCount() throws {
+        var image = Tieba_PbContent()
+        image.type = 3
+        image.cdnSrc = "https://tiebapic.baidu.com/thumb.jpg"
+        image.originSrc = "https://tiebapic.baidu.com/original.jpg"
+        var child = Tieba_SubPostList()
+        child.id = 233
+        child.content = [image]
+        var proto = Tieba_Post()
+        proto.id = 22
+        proto.subPostList.subPostList = [child]
+        let post = PostMapper.post(from: proto, usersByID: [:], threadID: 1)
+        XCTAssertEqual(post.availableSubpostCount, 1)
+        let nested = try XCTUnwrap(post.previewSubposts.first)
+        guard case let .image(block) = nested.blocks.first else { return XCTFail("Missing nested image") }
+        XCTAssertEqual(block.thumbnailURL?.absoluteString, image.cdnSrc)
+        XCTAssertEqual(block.originalURL?.absoluteString, image.originSrc)
+        var response = Tieba_PbFloor_PbFloorResponse()
+        response.data.subpostList = [child]
+        XCTAssertEqual(PostMapper.subposts(from: response).first?.blocks, nested.blocks)
+    }
+
     func testSubpostPaginationFollowsServerPagesEvenWithShortOrLocallyHiddenRows() {
         var response = Tieba_PbFloor_PbFloorResponse()
         response.data.page.currentPage = 1

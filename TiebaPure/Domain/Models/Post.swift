@@ -157,6 +157,8 @@ struct Post: Identifiable, Equatable, Codable, Sendable {
     var isLiked: Bool = false
     var previewSubposts: [Subpost]
 
+    var availableSubpostCount: Int { max(subpostCount, previewSubposts.count) }
+
     var contentPreview: String {
         blocks.compactMap(\.plainText).joined()
     }

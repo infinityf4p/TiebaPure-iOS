@@ -3610,6 +3610,18 @@ final class TiebaPureUITests: XCTestCase {
         XCTAssertTrue(app.descendants(matching: .any)["thread-subpost-metadata"].exists)
     }
 
+    func testShortPreviewCanOpenDetailsAndLikeReplies() {
+        let app = launchApp(scenario: "success", account: "loggedIn")
+        openFirstThread(in: app)
+        XCTAssertTrue(waitForElement(named: "查看全部2条回复", in: app, maxSwipes: 12))
+        app.buttons["查看全部2条回复"].firstMatch.tap()
+        XCTAssertTrue(app.navigationBars["2楼的回复(2条)"].waitForExistence(timeout: 8))
+        let button = app.buttons["thread-subpost-like-button-3001"]
+        XCTAssertTrue(button.waitForExistence(timeout: 5))
+        button.tap()
+        XCTAssertTrue(waitForLikeState(button, label: "取消点赞", count: 2))
+    }
+
     func testSubpostPreviewSeparatesRepliesWithoutExpandingOpenAllButton() {
         let app = launchApp(scenario: "subpostReference")
         openFirstThread(in: app)

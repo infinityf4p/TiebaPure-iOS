@@ -522,7 +522,7 @@ extension TiebaAPI {
     ) async throws -> ThreadPage {
         let requestPage = try TiebaRequestValuePolicy.signedPage(page)
         var requestData = Tieba_PbPage_PbPageRequestData()
-        requestData.common = requestBuilder.common(account: account)
+        requestData.common = requestBuilder.common(account: account, version: .threadRead)
         requestData.kz = threadID
         requestData.pn = requestPage
         requestData.r = Int32(sortType.rawValue)
@@ -555,6 +555,7 @@ extension TiebaAPI {
             .pbPage,
             body: multipart.body,
             contentType: multipart.contentType,
+            headers: ["User-Agent": requestData.common.userAgent],
             as: Tieba_PbPage_PbPageResponse.self
         )
         try validateTiebaError(response.error)
@@ -574,7 +575,7 @@ extension TiebaAPI {
         let requestPostID = try TiebaRequestValuePolicy.signedIdentifier(postID)
         let requestSubpostID = try TiebaRequestValuePolicy.signedIdentifier(subpostID)
         var requestData = Tieba_PbFloor_PbFloorRequestData()
-        requestData.common = requestBuilder.common(account: account)
+        requestData.common = requestBuilder.common(account: account, version: .threadRead)
         requestData.forumID = forumID
         requestData.kz = threadID
         requestData.pid = requestPostID
@@ -594,6 +595,7 @@ extension TiebaAPI {
             .pbFloor,
             body: multipart.body,
             contentType: multipart.contentType,
+            headers: ["User-Agent": requestData.common.userAgent],
             as: Tieba_PbFloor_PbFloorResponse.self
         )
         try validateTiebaError(response.error)

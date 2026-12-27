@@ -15,14 +15,14 @@ struct SubpostPreviewView: View {
         onOpenUser: ((UserSummary) -> Void)? = nil
     ) {
         self.subposts = Array(subposts.prefix(3))
-        self.totalCount = totalCount
+        self.totalCount = max(totalCount, subposts.count)
         self.threadAuthorID = threadAuthorID
         self.onOpenAll = onOpenAll
         self.onOpenUser = onOpenUser
     }
 
     var body: some View {
-        if subposts.isEmpty == false {
+        if !subposts.isEmpty || (totalCount > 0 && onOpenAll != nil) {
             VStack(alignment: .leading, spacing: SubpostPreviewLayout.openAllTopSpacing) {
                 VStack(alignment: .leading, spacing: SubpostPreviewLayout.rowSpacing) {
                     ForEach(subposts) { subpost in
@@ -35,7 +35,7 @@ struct SubpostPreviewView: View {
                     }
                 }
 
-                if totalCount > subposts.count, let onOpenAll {
+                if totalCount > 0, let onOpenAll {
                     Button {
                         onOpenAll()
                     } label: {
@@ -91,6 +91,22 @@ struct SubpostInlineRow: View {
     var onOpenUser: ((UserSummary) -> Void)?
 
     var body: some View {
+        let media = subpost.blocks.filter {
+            switch $0 {
+            case .image, .video: return true
+            default: return false
+            }
+        }
+        VStack(alignment: .leading, spacing: SubpostPreviewLayout.rowSpacing) {
+            inlineText
+            if !media.isEmpty {
+                ContentBlocksView(blocks: media)
+                    .frame(maxWidth: 172, alignment: .leading)
+            }
+        }
+    }
+
+    private var inlineText: some View {
         InlineContentText(
             blocks: subpost.blocks,
             style: .subpost,
