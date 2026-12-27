@@ -646,12 +646,7 @@ struct SearchResultsView: View {
                   key == currentRequestKey(page: requestedPage) else { return }
             let visibleResults = pageResult.results
                 .filter(TiebaContentFilter.shouldKeep(searchResult:))
-            if requestedPage == 1 {
-                results = visibleResults
-            } else {
-                let known = Set(results.map(\.id))
-                results.append(contentsOf: visibleResults.filter { known.contains($0.id) == false })
-            }
+            let inserted = results.mergePage(visibleResults, replacing: requestedPage == 1)
             // Search responses carry an explicit service-side continuation
             // bit. A locally hidden page must not override it.
             hasMore = pageResult.hasMore
@@ -664,7 +659,7 @@ struct SearchResultsView: View {
                 hasMore = false
             }
             continuation = LocallyFilteredPaginationPolicy.decision(
-                visibleItemCount: visibleResults.count,
+                visibleItemCount: inserted.count,
                 serverHasMore: hasMore,
                 consecutiveHiddenPageCount: consecutiveHiddenPageCount
             )

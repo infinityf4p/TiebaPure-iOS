@@ -73,16 +73,12 @@ final class AccountThreadFavoritesLoader: ObservableObject {
             let page = try await task.value
             guard requestGeneration == generation,
                   requestedSession == account.sessionIdentity else { return }
-            if requestedPage == 1 {
-                favorites = page.favorites
-            } else {
-                let knownIDs = Set(favorites.map(\.threadID))
-                favorites.append(
-                    contentsOf: page.favorites.filter { knownIDs.contains($0.threadID) == false }
-                )
-            }
-            hasMore = page.hasMore && page.favorites.isEmpty == false
-            nextPage = requestedPage + 1
+            favorites.mergePage(page.favorites, replacing: requestedPage == 1)
+            let followingPage = TiebaPaginationPolicy.nextPage(
+                requestedPage: requestedPage, responseCurrentPage: page.currentPage
+            )
+            hasMore = page.hasMore && !page.favorites.isEmpty && followingPage != nil
+            if let followingPage { nextPage = followingPage }
         } catch is CancellationError {
             guard requestGeneration == generation else { return }
             loadTask = nil

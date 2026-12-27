@@ -821,3 +821,63 @@ final class ContentMappingTests: XCTestCase {
         XCTAssertEqual(mapped.author.displayNameResolved, "用户8")
     }
 }
+
+extension ContentMappingTests {
+    func testFloorResolvesParentAndLaterAuthorsWithoutMergingAmbiguousAliases() {
+        var response = Tieba_PbFloor_PbFloorResponse()
+        response.data.post.author.id = 90
+        response.data.post.author.nameShow = "楼主"
+        var first = Tieba_SubPostList()
+        first.id = 1
+        first.author.id = 1
+        first.author.name = "ALICE"
+        first.content = ["@楼主", "@BoB", "alice"].map {
+            var mention = Tieba_PbContent()
+            mention.type = 4
+            mention.text = $0
+            return mention
+        }
+        var second = Tieba_SubPostList()
+        second.id = 2
+        second.author.id = 2
+        second.author.nameShow = "bob"
+        second.author.name = "BOB"
+        var third = Tieba_SubPostList()
+        third.id = 3
+        third.author.id = 3
+        third.author.nameShow = "Ａｌｉｃｅ"
+        third.author.name = "alice"
+        response.data.subpostList = [first, second, third, third]
+
+        let rows = PostMapper.subposts(from: response)
+        XCTAssertEqual(rows.map(\.id), [1, 2, 3, 3], "Server page size is needed for pagination")
+        XCTAssertEqual(rows.first?.blocks, [
+            .mention(userID: 90, text: "@楼主"),
+            .mention(userID: 2, text: "@BoB"),
+            .mention(userID: nil, text: "alice")
+        ])
+        response.data.subpostList = [first]
+        XCTAssertEqual(PostMapper.subposts(from: response).first?.blocks.last, .mention(userID: 1, text: "alice"))
+    }
+
+    func testThreadAndProfileImagesShareStableCrossURLDeduplication() throws {
+        var content = Tieba_PbContent()
+        content.type = 3
+        content.cdnSrc = "https://tiebapic.baidu.com/small.jpg"
+        content.originSrc = "https://tiebapic.baidu.com/full.jpg"
+        var duplicate = Tieba_Media()
+        duplicate.bigPic = content.originSrc
+        var another = Tieba_Media()
+        another.bigPic = "https://tiebapic.baidu.com/new.jpg"
+        var thread = Tieba_ThreadInfo()
+        thread.firstPostContent = [content]
+        thread.media = [duplicate, another, another]
+        var profile = Tiebapure_Profile_UserThreadItem()
+        profile.threadID = 42
+        profile.firstPostContent = thread.firstPostContent
+        profile.media = thread.media
+        let expected = PostMapper.blocks(from: content) + [try XCTUnwrap(PostMapper.imageBlock(from: another))]
+        XCTAssertEqual(ThreadMapper.fromThreadInfo(thread, usersByID: [:]).blocks, expected)
+        XCTAssertEqual(UserProfileMapper.thread(from: profile)?.blocks, expected)
+    }
+}

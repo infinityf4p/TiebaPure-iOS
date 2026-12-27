@@ -502,9 +502,10 @@ extension TiebaAPI {
 
         try validateResponseCode(response.errorCode, message: response.errorMessage)
 
+        let usersByID = response.usersByID
         return response.threadList
             .filter(\.shouldKeep)
-            .map { $0.threadSummary(usersByID: response.usersByID, forumName: forumName) }
+            .map { $0.threadSummary(usersByID: usersByID, forumName: forumName) }
     }
 }
 
@@ -596,20 +597,7 @@ extension TiebaAPI {
         )
         try validateTiebaError(response.error)
         guard response.hasData else { throw TiebaAPIError.emptyResponse }
-        let protos = response.data.subpostList
-        var usersByID: [Int64: Tieba_User] = [:]
-        for proto in protos where proto.hasAuthor && proto.author.id > 0 {
-            usersByID[proto.author.id] = proto.author
-        }
-        if response.data.hasPost,
-           response.data.post.hasAuthor,
-           response.data.post.author.id > 0 {
-            usersByID[response.data.post.author.id] = response.data.post.author
-        }
-        // Keep the service page cardinality intact. The presentation layer
-        // applies the current blocklist after using this raw count to decide
-        // whether the next page may exist.
-        return protos.map { PostMapper.subpost($0, usersByID: usersByID) }
+        return PostMapper.subposts(from: response)
     }
 
     static func shouldFallbackFromForumProtobuf(_ error: Error) -> Bool {
@@ -1056,14 +1044,6 @@ enum TiebaRequestValuePolicy {
             throw TiebaRequestValidationError.invalidIdentifier(identifier)
         }
         return value
-    }
-}
-
-enum TiebaPaginationPolicy {
-    static func nextPage(requestedPage: Int, responseCurrentPage: Int) -> Int? {
-        let currentPage = max(requestedPage, responseCurrentPage)
-        guard currentPage > 0, currentPage < Int(Int32.max) else { return nil }
-        return currentPage + 1
     }
 }
 

@@ -9,10 +9,7 @@ enum ThreadMapper {
         )
         var blocks = PostMapper.blocks(from: proto.firstPostContent)
         blocks = PostMapper.appendingUniqueVoices(from: proto.voiceInfo, to: blocks)
-        for mediaBlock in proto.media.compactMap(PostMapper.imageBlock(from:)) {
-            guard hasMatchingImage(mediaBlock, in: blocks) == false else { continue }
-            blocks.append(mediaBlock)
-        }
+        PostMapper.appendUniqueImages(from: proto.media, to: &blocks)
         if proto.hasVideoInfo, let videoBlock = PostMapper.videoBlock(from: proto.videoInfo) {
             if let existingVideoIndex = firstVideoIndex(in: blocks) {
                 blocks[existingVideoIndex] = mergedVideoBlock(
@@ -49,17 +46,6 @@ enum ThreadMapper {
 
     private static func containsVideo(in blocks: [ContentBlock]) -> Bool {
         firstVideoIndex(in: blocks) != nil
-    }
-
-    private static func hasMatchingImage(_ candidate: ContentBlock, in blocks: [ContentBlock]) -> Bool {
-        guard case let .image(candidateImage) = candidate else { return false }
-        return blocks.contains { block in
-            guard case let .image(image) = block else { return false }
-            let existingURLs = [image.thumbnailURL, image.originalURL].compactMap { $0 }
-            return [candidateImage.thumbnailURL, candidateImage.originalURL]
-                .compactMap { $0 }
-                .contains { existingURLs.contains($0) }
-        }
     }
 
     private static func firstVideoIndex(in blocks: [ContentBlock]) -> Int? {

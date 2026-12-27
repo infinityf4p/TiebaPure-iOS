@@ -609,17 +609,21 @@ struct HomeView: View {
             guard generation == requestGeneration,
                   requestedSession == account?.sessionIdentity else { return }
             let visibleNext = next.filter(TiebaContentFilter.shouldKeep(thread:))
+            let visibleCount: Int
             if requestedPage == 1 {
                 threads = HomeFeedMerge.refresh(existing: threads, incoming: visibleNext)
+                visibleCount = visibleNext.count
             } else {
-                threads = HomeFeedMerge.append(existing: threads, incoming: visibleNext)
+                visibleCount = threads.mergePage(
+                    visibleNext, replacing: false, limit: HomeFeedMerge.maximumItemCount
+                ).count
             }
-            // Pagination follows the service page, not the number left after
-            // applying local block rules.
-            hasMore = next.isEmpty == false
+            // Keep duplicate-only pages eligible for bounded prefetch, but
+            // never fetch into a full feed that cannot append another row.
+            hasMore = !next.isEmpty && threads.count < HomeFeedMerge.maximumItemCount
             page = requestedPage + 1
             continuation = LocallyFilteredPaginationPolicy.decision(
-                visibleItemCount: visibleNext.count,
+                visibleItemCount: visibleCount,
                 serverHasMore: hasMore,
                 consecutiveHiddenPageCount: consecutiveHiddenPageCount
             )
@@ -721,53 +725,6 @@ enum HomeOpenRefreshPolicy {
 
 private enum HomeScrollTarget {
     case top
-}
-
-enum HomeFeedMerge {
-    static let maximumItemCount = 300
-
-    static func refresh(
-        existing: [ThreadSummary],
-        incoming: [ThreadSummary],
-        maximumItemCount: Int = HomeFeedMerge.maximumItemCount
-    ) -> [ThreadSummary] {
-        merge(
-            preferred: incoming,
-            fallback: existing,
-            maximumItemCount: maximumItemCount
-        )
-    }
-
-    static func append(
-        existing: [ThreadSummary],
-        incoming: [ThreadSummary],
-        maximumItemCount: Int = HomeFeedMerge.maximumItemCount
-    ) -> [ThreadSummary] {
-        merge(
-            preferred: existing,
-            fallback: incoming,
-            maximumItemCount: maximumItemCount
-        )
-    }
-
-    private static func merge(
-        preferred: [ThreadSummary],
-        fallback: [ThreadSummary],
-        maximumItemCount: Int
-    ) -> [ThreadSummary] {
-        let boundedCount = max(maximumItemCount, 0)
-        guard boundedCount > 0 else { return [] }
-        var seen = Set<Int64>()
-        var merged: [ThreadSummary] = []
-        merged.reserveCapacity(min(preferred.count + fallback.count, boundedCount))
-
-        for thread in preferred + fallback where seen.insert(thread.id).inserted {
-            merged.append(thread)
-            if merged.count == boundedCount { break }
-        }
-
-        return merged
-    }
 }
 
 enum HomeMediaAction: Equatable {

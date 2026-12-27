@@ -1989,8 +1989,12 @@ struct ThreadDetailView: View {
                 postApplyingCurrentBlocklist($0, isMainPost: true)
             }
             threadPage = visiblePage
+            let inserted = posts.mergePage(visiblePage.posts, replacing: requestedPage == 1)
+            let visibleMainPostID = visiblePage.mainPost?.id
+            let hasNewReply = posts[inserted].contains {
+                $0.floor != 1 && $0.id != visibleMainPostID
+            }
             if requestedPage == 1 {
-                posts = visiblePage.posts
                 pendingInitialPostID = nil
                 // The thread page reports whether this account collected the
                 // thread; a tap in flight is newer than what it says.
@@ -2039,9 +2043,6 @@ struct ThreadDetailView: View {
                         pendingInitialPostID = requestedPostID
                     }
                 }
-            } else {
-                let knownIDs = Set(posts.map(\.id))
-                posts.append(contentsOf: visiblePage.posts.filter { knownIDs.contains($0.id) == false })
             }
             hasMore = loaded.hasMore
             if let followingPage = TiebaPaginationPolicy.nextPage(
@@ -2052,12 +2053,8 @@ struct ThreadDetailView: View {
             } else {
                 hasMore = false
             }
-            let visibleMainPostID = visiblePage.mainPost?.id
-            let visibleReplyCount = visiblePage.posts.filter {
-                $0.floor != 1 && $0.id != visibleMainPostID
-            }.count
             continuation = LocallyFilteredPaginationPolicy.decision(
-                visibleItemCount: visibleReplyCount,
+                visibleItemCount: hasNewReply ? 1 : 0,
                 serverHasMore: hasMore,
                 consecutiveHiddenPageCount: consecutiveHiddenPageCount
             )
@@ -3236,19 +3233,14 @@ private struct SubpostListSheet: View {
             let loaded = try await task.value
             guard generation == requestGeneration else { return }
             let visibleSubposts = loaded.filter(TiebaContentFilter.shouldKeep(subpost:))
-            if requestedPage == 1 {
-                subposts = visibleSubposts
-                pendingSubmittedSubpostID = nil
-            } else {
-                let knownIDs = Set(subposts.map(\.id))
-                subposts.append(contentsOf: visibleSubposts.filter { knownIDs.contains($0.id) == false })
-            }
+            let inserted = subposts.mergePage(visibleSubposts, replacing: requestedPage == 1)
+            if requestedPage == 1 { pendingSubmittedSubpostID = nil }
             // The API deliberately returns an unfiltered page so local
             // blocking cannot shorten the apparent server page.
             hasMore = loaded.count == Self.subpostsPageSize
             nextPage = requestedPage + 1
             continuation = LocallyFilteredPaginationPolicy.decision(
-                visibleItemCount: visibleSubposts.count,
+                visibleItemCount: inserted.count,
                 serverHasMore: hasMore,
                 consecutiveHiddenPageCount: consecutiveHiddenPageCount
             )
