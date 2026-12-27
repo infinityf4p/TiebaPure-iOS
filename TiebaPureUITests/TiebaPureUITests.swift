@@ -1815,6 +1815,31 @@ final class TiebaPureUITests: XCTestCase {
         }
     }
 
+    func testClearingDiagnosticsInvalidatesPreparedExport() {
+        let app = launchApp(additionalArguments: [
+            "-dev.infinityf4p.tiebapure.diagnostics.logging-enabled", "YES"
+        ])
+        XCTAssertTrue(threadRows(in: app).firstMatch.waitForExistence(timeout: 20))
+        rootTab("我的", in: app).tap()
+        let settings = app.descendants(matching: .any)["app-settings-entry"]
+        XCTAssertTrue(revealBySwipingUp(settings, in: app, maxSwipes: 8))
+        settings.tap()
+        let log = app.descendants(matching: .any)["settings-diagnostics-entry"].firstMatch
+        XCTAssertTrue(revealBySwipingUp(log, in: app, maxSwipes: 8))
+        log.tap()
+        let prepare = app.buttons["diagnostics-export-button"]
+        XCTAssertTrue(prepare.waitForExistence(timeout: 5))
+        XCTAssertTrue(prepare.isEnabled)
+        prepare.tap()
+        let share = app.descendants(matching: .any)["diagnostics-export-share"].firstMatch
+        XCTAssertTrue(share.waitForExistence(timeout: 5))
+        app.buttons["diagnostics-clear-button"].tap()
+        XCTAssertTrue(share.waitForNonExistence(timeout: 5))
+        XCTAssertTrue(prepare.waitForExistence(timeout: 5))
+        XCTAssertFalse(prepare.isEnabled)
+        XCTAssertTrue(app.descendants(matching: .any)["diagnostics-empty"].firstMatch.exists)
+    }
+
     func testHotTopicDeduplicatesPagesAndRemovesBlockedForums() {
         let app = launchApp()
         let hot = app.segmentedControls.buttons["热点"]

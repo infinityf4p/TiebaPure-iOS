@@ -79,6 +79,7 @@ struct FixtureTiebaAPI: TiebaAPIService {
 
     func personalizedThreads(account: Account?, page: Int, loadType: Int) async throws -> [ThreadSummary] {
         try await prepare(page: page)
+        await AppLog.shared.record(.info, "首页推荐", "模拟数据")
         guard scenario != .empty else { return [] }
         if scenario == .slowHomeRefresh, page == 1 {
             let requestNumber = await state.nextPersonalizedPageOneRequestNumber()

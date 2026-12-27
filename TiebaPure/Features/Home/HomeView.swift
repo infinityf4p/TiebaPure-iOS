@@ -257,10 +257,11 @@ struct HomeView: View {
     private var feedSegmentContent: some View {
         ZStack {
             recommendedFeedColumn
+                .homeFeedSwipeGesture { switchHomeFeedSegment() }
                 .opacity(feedSegment == .recommended ? 1 : 0)
                 .allowsHitTesting(feedSegment == .recommended)
                 .accessibilityHidden(feedSegment != .recommended)
-                .homeFeedSwipeGesture { switchHomeFeedSegment() }
+                .zIndex(feedSegment == .recommended ? 1 : 0)
 
             HotThreadsView(
                 account: account,
@@ -277,8 +278,7 @@ struct HomeView: View {
             .opacity(feedSegment == .hot ? 1 : 0)
             .allowsHitTesting(feedSegment == .hot)
             .accessibilityHidden(feedSegment != .hot)
-            .accessibilityElement(children: .contain)
-            .accessibilityIdentifier("home-hot-feed")
+            .zIndex(feedSegment == .hot ? 1 : 0)
         }
     }
 
