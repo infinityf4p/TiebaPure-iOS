@@ -128,6 +128,7 @@ struct ThreadDetailView: View {
 
     var body: some View {
         lifecycleContent
+            .modifier(ReaderLinkPresenter(account: account))
             .fullScreenInteractiveNavigationPop(
                 isEnabled: selectedSubpostPost == nil && isDeletingOwnThread == false
             )
@@ -330,6 +331,7 @@ struct ThreadDetailView: View {
                 pendingSubpostInitialID = nil
             }) { post in
                 subpostSheetContent(post: post)
+                    .modifier(ReaderLinkPresenter(account: account))
             }
     }
 

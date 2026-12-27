@@ -254,7 +254,7 @@ enum AccountTransitionPolicy {
 
 /// Container for externally opened destinations. A cover with its own stack
 /// keeps deep links independent of whichever tab and stack the user was in.
-private struct ExternalRouteView: View {
+struct ExternalRouteView: View {
     let account: Account?
     let route: ExternalRoute
     let onClose: () -> Void

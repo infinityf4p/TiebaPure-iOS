@@ -14,6 +14,7 @@ enum FixtureScenario: String {
     case paginationFailure
     case longContent
     case textClipping
+    case readerLinks
     case largeLikeCount
     case subpostReference
     case imageGesture
@@ -283,6 +284,13 @@ struct FixtureTiebaAPI: TiebaAPIService {
                 .text(text),
                 .link(title: "百度贴吧 HTTPS 链接", url: URL(string: "https://tieba.baidu.com"))
             ]
+        if scenario == .readerLinks {
+            mainBlocks = [
+                .link(title: "打开关联回复", url: URL(string: "https://tieba.baidu.com/p/1002?pid=2002")),
+                .text("\n"),
+                .link(title: "普通网页", url: URL(string: "https://fixture.invalid/reader"))
+            ]
+        }
         if scenario == .scrollPerformance {
             switch scrollVariant {
             case "text":

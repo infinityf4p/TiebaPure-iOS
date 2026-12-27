@@ -3693,6 +3693,14 @@ final class TiebaPureUITests: XCTestCase {
         XCTAssertEqual(app.buttons["查看全部4条回复"].frame.height, 36, accuracy: 1)
     }
 
+    private func assertProfileName(_ name: String, in app: XCUIApplication) {
+        let profileName = app.descendants(matching: .any)
+            .matching(identifier: "user-profile-name")
+            .matching(NSPredicate(format: "value == %@ OR label == %@", name, name))
+            .firstMatch
+        XCTAssertTrue(profileName.waitForExistence(timeout: 5), "用户主页昵称应为 \(name)")
+    }
+
     func testSubpostPreviewAuthorAndReplyTargetOpenIndependentProfiles() {
         let app = launchApp(scenario: "subpostReference")
         openFirstThread(in: app)
@@ -3712,7 +3720,7 @@ final class TiebaPureUITests: XCTestCase {
 
         authorLink.tap()
         XCTAssertTrue(app.descendants(matching: .any)["user-profile-screen"].waitForExistence(timeout: 8))
-        XCTAssertTrue(app.staticTexts["合成内容作者"].waitForExistence(timeout: 5))
+        assertProfileName("合成内容作者", in: app)
         app.navigationBars["用户主页"].buttons.element(boundBy: 0).tap()
         XCTAssertTrue(app.buttons["更多"].waitForExistence(timeout: 5))
 
@@ -3720,7 +3728,7 @@ final class TiebaPureUITests: XCTestCase {
         XCTAssertTrue(restoredReplyTargetLink.waitForExistence(timeout: 5))
         restoredReplyTargetLink.tap()
         XCTAssertTrue(app.descendants(matching: .any)["user-profile-screen"].waitForExistence(timeout: 8))
-        XCTAssertTrue(app.staticTexts["被回复用户"].waitForExistence(timeout: 5))
+        assertProfileName("被回复用户", in: app)
     }
 
     func testSubpostPreviewLayoutRemainsStableAfterProfileRoundTrip() {
@@ -3822,7 +3830,7 @@ final class TiebaPureUITests: XCTestCase {
 
         authorButton.tap()
         XCTAssertTrue(app.descendants(matching: .any)["user-profile-screen"].waitForExistence(timeout: 8))
-        XCTAssertTrue(app.staticTexts["合成内容作者"].waitForExistence(timeout: 5))
+        assertProfileName("合成内容作者", in: app)
         app.navigationBars["用户主页"].buttons.element(boundBy: 0).tap()
 
         XCTAssertTrue(app.navigationBars["2楼的回复(4条)"].waitForExistence(timeout: 8))
@@ -3838,7 +3846,7 @@ final class TiebaPureUITests: XCTestCase {
         guard let restoredReplyTargetLink else { return }
         restoredReplyTargetLink.tap()
         XCTAssertTrue(app.descendants(matching: .any)["user-profile-screen"].waitForExistence(timeout: 8))
-        XCTAssertTrue(app.staticTexts["被回复用户"].waitForExistence(timeout: 5))
+        assertProfileName("被回复用户", in: app)
     }
 
     func testExpandedSubpostUsesLabelFreeSectionDivider() {
@@ -5208,6 +5216,27 @@ final class TiebaPureUITests: XCTestCase {
         XCTAssertTrue(waitForHittable(allFilter, expected: true, timeout: 5))
         allFilter.tap()
         XCTAssertTrue(threadRows(in: app).firstMatch.waitForExistence(timeout: 8))
+    }
+
+    func testReaderLinksOpenNativeThreadAndBrowserThenReturnToPost() {
+        let app = launchApp(scenario: "readerLinks")
+        openFirstThread(in: app)
+        let native = app.links["打开关联回复"].firstMatch
+        XCTAssertTrue(waitForHittable(native, expected: true, timeout: 6))
+        native.tap()
+        let close = app.buttons["external-route-close"]
+        XCTAssertTrue(close.waitForExistence(timeout: 6))
+        XCTAssertTrue(waitForLabelContaining("已定位搜索命中回复", in: app, maxSwipes: 3))
+        attachScreenshot(named: "native-reader-link")
+        close.tap()
+        let browser = app.links["普通网页"].firstMatch
+        XCTAssertTrue(waitForHittable(browser, expected: true, timeout: 6))
+        browser.tap()
+        let done = app.buttons.matching(NSPredicate(format: "label IN %@", ["完成", "Done", "关闭", "Close"])).firstMatch
+        XCTAssertTrue(done.waitForExistence(timeout: 8))
+        attachScreenshot(named: "reader-browser")
+        done.tap()
+        XCTAssertTrue(waitForHittable(native, expected: true, timeout: 6))
     }
 
     func testPostHTTPSLinkExposesNativeLinkTrait() {
