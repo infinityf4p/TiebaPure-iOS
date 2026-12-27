@@ -290,6 +290,8 @@ private struct MainTabView: View {
     let account: Account?
     @State private var selectedTab: RootTab = .home
     @State private var homeRefreshToken = 0
+    @State private var hasRoomForPhoneSplit = false
+    private let isPhone = UIDevice.current.userInterfaceIdiom == .phone
 
     var body: some View {
         Group {
@@ -297,6 +299,18 @@ private struct MainTabView: View {
                 modernTabView
             } else {
                 legacyTabView
+            }
+        }
+        .environment(\.readerSingleColumn, isPhone && !hasRoomForPhoneSplit)
+        .background {
+            if isPhone {
+                Color.clear
+                    .onGeometryChange(for: Bool.self) { proxy in
+                        ReaderSplitColumnWidthPolicy.supportsPhoneSplit(in: proxy.size)
+                    } action: { hasRoomForPhoneSplit = $0 }
+                    .ignoresSafeArea(.keyboard, edges: .bottom)
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
             }
         }
         .background(

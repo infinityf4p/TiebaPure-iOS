@@ -52,7 +52,7 @@ struct ReaderCard<Content: View>: View {
             }
         }
         .background(
-            Color(uiColor: .systemBackground),
+            TiebaPureTheme.ColorToken.readerSecondarySurface,
             in: RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
         )
     }

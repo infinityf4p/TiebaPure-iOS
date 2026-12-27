@@ -5,7 +5,7 @@ struct HomeView: View {
     @EnvironmentObject private var environment: AppEnvironment
     @EnvironmentObject private var contentSubmissionSettingsStore: ContentSubmissionSettingsStore
     @Environment(\.scenePhase) private var scenePhase
-    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+    @Environment(\.readerLayoutClass) private var readerLayoutClass
     @Environment(\.readingPreferences) private var readingPreferences
     let account: Account?
     var refreshToken: Int = 0
@@ -22,6 +22,7 @@ struct HomeView: View {
     @State private var programmaticRefreshToken = 0
     @State private var lastScenePhase: ScenePhase = .inactive
     @State private var scrollToTopRequest = 0
+    @State private var previewOrigin: (session: UUID, thread: Int64)?
     @State private var requestGeneration = 0
     @State private var loadTask: Task<[ThreadSummary], Error>?
     @State private var pendingPaginationRequest = false
@@ -54,7 +55,7 @@ struct HomeView: View {
             }
         )
         .toolbar(.visible, for: .tabBar)
-        .onChange(of: horizontalSizeClass) { sizeClass in
+        .onChange(of: readerLayoutClass) { sizeClass in
             foldNavigationForSizeClassChange(to: sizeClass)
         }
         .onChange(of: refreshToken) { _ in
@@ -67,10 +68,7 @@ struct HomeView: View {
                 splitDetailPath = []
                 return
             }
-            // Returning to the top must still work during an existing refresh;
-            // the refresh modifier separately coalesces duplicate requests.
-            scrollToTopRequest &+= 1
-            programmaticRefreshToken &+= 1
+            refreshFromTop()
         }
         .alert("提示", isPresented: likeActionErrorIsPresented) {
             Button("好", role: .cancel) { likeActionError = nil }
@@ -79,10 +77,31 @@ struct HomeView: View {
         }
     }
 
+    private func refreshFromTop() {
+        // The refresh modifier coalesces repeated requests. A second tap
+        // should still bring the user back to the top during a refresh.
+        scrollToTopRequest &+= 1
+        programmaticRefreshToken &+= 1
+    }
+
     private var feedColumn: some View {
         ScrollViewReader { scrollProxy in
             refreshableScrollView {
                 feedContent
+            }
+            .onGeometryChange(for: CGFloat.self) { proxy in
+                proxy.size.width.rounded()
+            } action: { _ in
+                // Reflow above the source can move it offscreen during rotation.
+                // Do not snap back after dismissal or while viewing another feed.
+                guard let origin = previewOrigin,
+                      ImagePreviewCoordinator.shared.isPresenting(origin.session) else { return }
+                Task { @MainActor in
+                    await Task.yield()
+                    guard ImagePreviewCoordinator.shared.isPresenting(origin.session),
+                          threads.contains(where: { $0.id == origin.thread }) else { return }
+                    scrollProxy.scrollTo(origin.thread, anchor: .center)
+                }
             }
             .onChange(of: scrollToTopRequest) { _ in
                 // Feed changes during an animated scroll-to-top can make the
@@ -98,6 +117,14 @@ struct HomeView: View {
         .navigationTitle("首页")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
+            ToolbarItem(placement: .topBarLeading) {
+                Button(action: refreshFromTop) {
+                    Image(systemName: "arrow.clockwise")
+                }
+                .minTouchTarget()
+                .accessibilityLabel("刷新首页")
+                .accessibilityIdentifier("home-refresh-button")
+            }
             ToolbarItem(placement: .topBarTrailing) {
                 Button {
                     activeSearch = SearchRoute(keyword: "")
@@ -220,7 +247,7 @@ struct HomeView: View {
     }
 
     private var usesSplitDetailLayout: Bool {
-        horizontalSizeClass == .regular
+        readerLayoutClass == .regular
     }
 
     // Search presents in exactly one column per layout: the feed stack when
@@ -368,16 +395,17 @@ struct HomeView: View {
                         onOpenMedia: { item, mediaItems, sourceFrame, sourceImage, sourceAnchor in
                             switch HomeMediaActionPolicy.action(for: item, in: mediaItems) {
                             case let .previewImages(images, index):
-                                ImagePreviewCoordinator.shared.present(
-                                    ImagePreviewSession(
-                                        images: images,
-                                        initialIndex: index,
-                                        sourceFrame: sourceFrame,
-                                        sourceImage: sourceImage,
-                                        sourceAnchor: sourceAnchor,
-                                        prefetchesAdjacentPages: readingPreferences.mediaLoading != .manual
-                                    )
+                                let session = ImagePreviewSession(
+                                    images: images,
+                                    initialIndex: index,
+                                    sourceFrame: sourceFrame,
+                                    sourceImage: sourceImage,
+                                    sourceAnchor: sourceAnchor,
+                                    prefetchesAdjacentPages: readingPreferences.mediaLoading != .manual
                                 )
+                                if ImagePreviewCoordinator.shared.present(session) {
+                                    previewOrigin = (session.id, thread.id)
+                                }
                             case let .playVideo(video):
                                 VideoPreviewCoordinator.shared.present(
                                     VideoPreviewSession(
@@ -410,12 +438,14 @@ struct HomeView: View {
                     }
                     .accessibilityElement(children: .contain)
                     .accessibilityIdentifier("thread-row")
+                }
 
-                    if index == threads.count - 1, isLoading, didLoad {
-                        ProgressView()
-                            .padding(TiebaPureTheme.Spacing.md)
-                            .accessibilityLabel("正在加载更多帖子")
-                    }
+                if isLoading, didLoad, page > 1 {
+                    ProgressView()
+                        .padding(TiebaPureTheme.Spacing.md)
+                        .accessibilityElement(children: .ignore)
+                        .accessibilityLabel("正在加载更多帖子")
+                        .accessibilityIdentifier("home-pagination-loading")
                 }
 
                 if let errorMessage {

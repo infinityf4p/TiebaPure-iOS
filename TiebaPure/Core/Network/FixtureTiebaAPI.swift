@@ -66,7 +66,9 @@ struct FixtureTiebaAPI: TiebaAPIService {
             return [duplicate]
         }
         if scenario == .slowPaginationRefresh, page > 1 {
-            try await Task.sleep(nanoseconds: 10_000_000_000)
+            // A four-row feed prefetches as soon as the first row appears.
+            // Leave enough time for accessibility to attach on a cold simulator.
+            try await Task.sleep(nanoseconds: 60_000_000_000)
         }
         if (scenario == .refreshUpdate || scenario == .slowPaginationRefresh), page == 1 {
             let requestNumber = await state.nextPersonalizedPageOneRequestNumber()

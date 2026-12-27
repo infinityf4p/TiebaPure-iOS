@@ -5,6 +5,23 @@ import XCTest
 @testable import TiebaPure
 
 final class TiebaPureSmokeTests: XCTestCase {
+    func testPhoneReaderNeedsTwoUsableColumnsAndEnoughVerticalSpace() {
+        let supportsSplit = ReaderSplitColumnWidthPolicy.supportsPhoneSplit(in:)
+        XCTAssertFalse(supportsSplit(CGSize(width: 932, height: 430)))
+        XCTAssertFalse(supportsSplit(CGSize(width: 820, height: 900)))
+        XCTAssertFalse(supportsSplit(CGSize(width: 740, height: 620)))
+        XCTAssertTrue(supportsSplit(CGSize(width: 840, height: 630)))
+
+        var environment = EnvironmentValues()
+        environment.horizontalSizeClass = .regular
+        environment.readerSingleColumn = true
+        XCTAssertEqual(environment.readerLayoutClass, .compact)
+        environment.readerSingleColumn = false
+        XCTAssertEqual(environment.readerLayoutClass, .regular)
+        environment.horizontalSizeClass = .compact
+        XCTAssertEqual(environment.readerLayoutClass, .compact)
+    }
+
     func testReaderSplitColumnWidthUsesLandscapeSpaceWithoutStarvingDetail() {
         XCTAssertEqual(
             ReaderSplitColumnWidthPolicy.preferredWidth(
@@ -3551,6 +3568,17 @@ final class TiebaPureSmokeTests: XCTestCase {
                             ],
                             style: .reply,
                             emoticonImageProvider: { _ in nil }
+                        )
+                    ),
+                    (
+                        "trailing-emoticon-after-wrapping",
+                        InlineContentText(
+                            blocks: [
+                                .text("这是一条包含多行中文的合成回复。末尾表情载入后，首行、行距和换行都应保留。"),
+                                .emoticon(code: "滑稽")
+                            ],
+                            style: .reply,
+                            emoticonImageProvider: { _ in UIImage(systemName: "face.smiling") }
                         )
                     ),
                     (

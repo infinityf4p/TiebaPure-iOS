@@ -47,6 +47,7 @@ struct ThreadDetailView: View {
     @State private var isSearchActive = false
     @State private var isStandaloneSearchPresented = false
     @State private var didCopyLink = false
+    @State private var confirmsEnablingReplies = false
     @State private var pendingInitialPostID: UInt64?
     @State private var pendingInitialDestination: ThreadDetailInitialDestination?
     @State private var initialDestinationScrollRequest = 0
@@ -218,6 +219,12 @@ struct ThreadDetailView: View {
 
     private var alertContent: some View {
         navigationContent
+            .alert("开启回帖？", isPresented: $confirmsEnablingReplies) {
+                Button("取消", role: .cancel) {}
+                Button("开启回帖") { contentSubmissionSettingsStore.setRepliesEnabled(true) }
+            } message: {
+                Text("登录后即可回复帖子和楼中楼。回帖使用非官方实验接口，可能触发贴吧风控，导致内容被隐藏或账号受限。可在「我的 → 设置」中关闭。")
+            }
             .alert("已复制链接", isPresented: $didCopyLink) {
                 Button("好", role: .cancel) {}
             }
@@ -575,7 +582,9 @@ struct ThreadDetailView: View {
                         : nil,
                     onReply: contentSubmissionSettingsStore.repliesEnabled && mainPost.id > 0
                         ? { openReplyComposer(for: mainPost) }
-                        : nil
+                        : nil,
+                    onEnableReplies: contentSubmissionSettingsStore.repliesEnabled
+                        ? nil : { confirmsEnablingReplies = true }
                 )
                 .equatable()
                 .padding(.bottom, TiebaPureTheme.Spacing.xs)
@@ -797,6 +806,13 @@ struct ThreadDetailView: View {
             }
             .disabled(threadPage == nil || isSavingLocally)
             .accessibilityIdentifier("thread-save-locally")
+            if !contentSubmissionSettingsStore.repliesEnabled {
+                Button {
+                    confirmsEnablingReplies = true
+                } label: {
+                    Label("开启回帖", systemImage: "bubble.left")
+                }
+            }
             Button(action: copyThreadLink) {
                 Label("复制链接", systemImage: "doc.on.doc")
             }
@@ -2561,6 +2577,7 @@ private struct ForumToolbarTitle: View {
 }
 
 private struct ReplyControlBar: View {
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @Environment(\.readingPreferences) private var readingPreferences
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
@@ -2583,9 +2600,20 @@ private struct ReplyControlBar: View {
         }
         .padding(.horizontal, TiebaPureTheme.Spacing.md)
         .frame(minHeight: controlHeight, alignment: .center)
-        .background(.regularMaterial)
+        .background { controlBackground }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("thread-reply-control-bar")
+    }
+
+    @ViewBuilder
+    private var controlBackground: some View {
+        if reduceTransparency {
+            TiebaPureTheme.ColorToken.readerSecondarySurface
+        } else if #available(iOS 26.0, *) {
+            Color.clear.glassEffect(.regular, in: Rectangle())
+        } else {
+            Rectangle().fill(.thinMaterial)
+        }
     }
 
     private var controlHeight: CGFloat {
@@ -2628,7 +2656,7 @@ private struct ReplyControlBar: View {
             .frame(height: controlHeight, alignment: .center)
             .background(
                 Capsule(style: .continuous)
-                    .fill(TiebaPureTheme.ColorToken.readerGroupedBackground)
+                    .fill(Color(uiColor: .tertiarySystemFill))
             )
             VStack(alignment: .leading, spacing: TiebaPureTheme.Spacing.xxs) {
                 ForEach(ThreadReplySort.allCases) { item in
@@ -2637,7 +2665,7 @@ private struct ReplyControlBar: View {
             }
             .background(
                 RoundedRectangle(cornerRadius: TiebaPureTheme.Radius.chip, style: .continuous)
-                    .fill(TiebaPureTheme.ColorToken.readerGroupedBackground)
+                    .fill(Color(uiColor: .tertiarySystemFill))
             )
         }
     }
@@ -2660,7 +2688,7 @@ private struct ReplyControlBar: View {
                 .offset(y: ReplyControlBarLayout.opticalTextOffset)
                 .background(
                     Capsule(style: .continuous)
-                        .fill(sortType == item ? Color(uiColor: .systemBackground) : Color.clear)
+                        .fill(sortType == item ? TiebaPureTheme.ColorToken.readerSecondarySurface : Color.clear)
                         .padding(3)
                 )
         }

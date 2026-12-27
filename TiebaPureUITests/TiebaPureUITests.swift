@@ -1092,6 +1092,24 @@ final class TiebaPureUITests: XCTestCase {
         assertLikeCountIsReadOnly(identifier: "thread-subpost-like-button-3051", in: app)
     }
 
+    func testReaderCanEnableRepliesOnlyAfterConfirmation() {
+        let app = launchApp(scenario: "success", account: "loggedIn")
+        openFirstThread(in: app)
+        let enable = app.buttons["thread-enable-replies"]
+        XCTAssertTrue(revealBySwipingUp(enable, in: app, maxSwipes: 8))
+        let composer = app.buttons["thread-compose-reply-button"]
+        XCTAssertFalse(composer.exists)
+        enable.tap()
+        let alert = app.alerts["开启回帖？"]
+        XCTAssertTrue(alert.waitForExistence(timeout: 5))
+        alert.buttons["取消"].tap()
+        XCTAssertFalse(composer.exists)
+        enable.tap()
+        alert.buttons["开启回帖"].tap()
+        XCTAssertTrue(composer.waitForExistence(timeout: 5))
+        XCTAssertFalse(app.textViews["正文内容"].exists)
+    }
+
     func testEnabledReplySettingShowsHittableThreadEntry() {
         let app = launchApp(
             account: "loggedIn",
@@ -1916,6 +1934,15 @@ final class TiebaPureUITests: XCTestCase {
         XCTAssertTrue(app.buttons["下拉刷新已更新"].waitForExistence(timeout: 5))
     }
 
+    func testHomeToolbarRefreshWorksAfterScrolling() {
+        let app = launchApp(scenario: "refreshUpdate")
+        XCTAssertTrue(threadRows(in: app).firstMatch.waitForExistence(timeout: 12))
+        app.scrollViews["home-feed-scroll-view"].swipeUp()
+        app.buttons["home-refresh-button"].tap()
+        XCTAssertTrue(app.buttons["下拉刷新已更新"].waitForExistence(timeout: 8))
+        XCTAssertTrue(app.buttons["下拉刷新已更新"].isHittable)
+    }
+
     func testHomeTabReselectAfterScrollingRefreshesContent() {
         let app = launchApp(
             scenario: "refreshUpdate",
@@ -1996,7 +2023,7 @@ final class TiebaPureUITests: XCTestCase {
         XCTAssertTrue(scrollView.waitForExistence(timeout: 10))
         XCTAssertTrue(threadRows(in: app).firstMatch.waitForExistence(timeout: 45))
 
-        let loadingMore = app.descendants(matching: .any)["正在加载更多帖子"]
+        let loadingMore = app.descendants(matching: .any)["home-pagination-loading"]
         for _ in 0..<8 where loadingMore.exists == false {
             scrollView.swipeUp()
         }
@@ -4863,6 +4890,41 @@ final class TiebaPureUITests: XCTestCase {
 
         XCTAssertTrue(waitForLabelContaining("这个楼层没有楼中楼回复", in: app, maxSwipes: 4))
         attachScreenshot(named: "issue43-thread-metadata-spacing")
+    }
+
+    func testReaderCardsAndReplyControlsInDarkMode() {
+        let app = launchApp(
+            scenario: "imageGesture",
+            additionalArguments: ["-dev.infinityf4p.tiebapure.appearance", "dark"],
+            resetAppearance: false
+        )
+        XCTAssertTrue(threadRows(in: app).firstMatch.waitForExistence(timeout: 12))
+        attachScreenshot(named: "dark-home-cards")
+        openFirstThread(in: app)
+        let sort = app.buttons["thread-reply-sort-2"]
+        XCTAssertTrue(revealBySwipingUp(sort, in: app, maxSwipes: 12))
+        attachScreenshot(named: "dark-reply-controls")
+        XCTAssertTrue(app.buttons["只看楼主"].isHittable)
+    }
+
+    func testImageRotationKeepsScrolledHomeSourceVisible() throws {
+        try XCTSkipIf(UIDevice.current.userInterfaceIdiom != .phone)
+        XCUIDevice.shared.orientation = .portrait
+        addTeardownBlock { XCUIDevice.shared.orientation = .portrait }
+        let app = launchApp(scenario: "imageGesture")
+        let media = app.buttons["media-item-image-1004-1"]
+        XCTAssertTrue(revealBySwipingUp(media, in: app, maxSwipes: 8))
+        XCTAssertFalse(app.buttons["media-item-image-1001-1"].isHittable)
+        media.tap()
+        let pager = app.descendants(matching: .any)["full-screen-image-pager"]
+        XCTAssertTrue(pager.waitForExistence(timeout: 8))
+        XCUIDevice.shared.orientation = .landscapeLeft
+        XCTAssertTrue(pager.exists)
+        attachScreenshot(named: "landscape-gallery")
+        dismissFullScreenImageBySingleTap(in: app)
+        attachScreenshot(named: "landscape-home-after-image")
+        XCTAssertTrue(waitForHittable(media, expected: true, timeout: 5))
+        XCTAssertFalse(app.buttons["media-item-image-1001-1"].isHittable)
     }
 
     func testLandscapeHomeAndSearchLayout() {

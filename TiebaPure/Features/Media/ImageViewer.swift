@@ -2180,6 +2180,10 @@ final class ImagePreviewCoordinator {
 
     private init() {}
 
+    func isPresenting(_ sessionID: UUID) -> Bool {
+        activeController?.session.id == sessionID
+    }
+
     @discardableResult
     func present(
         _ session: ImagePreviewSession,
