@@ -91,7 +91,8 @@ struct ThreadDetailView: View {
     @State private var ownThreadDeletionNotice: OwnThreadDeletionNotice?
     @State private var isPageVisible = false
     @State private var dismissAfterOwnThreadDeletionWhenVisible = false
-    @State private var isSavingLocally = false
+    @State private var localSaveID: UUID?
+    private var isSavingLocally: Bool { localSaveID != nil }
     @State private var localSaveTask: Task<Void, Never>?
     @State private var localSaveMessage: String?
     @State private var showsLocalSaveOptions = false
@@ -394,7 +395,7 @@ struct ThreadDetailView: View {
         cancelContentNavigation()
         localSaveTask?.cancel()
         localSaveTask = nil
-        isSavingLocally = false
+        localSaveID = nil
         loadTask?.cancel()
         requestGeneration += 1
         threadPage = nil
@@ -493,7 +494,7 @@ struct ThreadDetailView: View {
         cancelContentNavigation()
         localSaveTask?.cancel()
         localSaveTask = nil
-        isSavingLocally = false
+        localSaveID = nil
         loadTask?.cancel()
         requestGeneration += 1
         isLoading = false
@@ -887,45 +888,33 @@ struct ThreadDetailView: View {
     private func startLocalSave(mode: SavedThreadMediaMode) {
         guard isSavingLocally == false, threadPage != nil else { return }
         localSaveTask?.cancel()
-        isSavingLocally = true
+        let saveID = UUID()
+        localSaveID = saveID
         let capture = SavedThreadCaptureService(api: environment.api)
         localSaveTask = Task { @MainActor in
             defer {
-                isSavingLocally = false
-                localSaveTask = nil
+                if localSaveID == saveID {
+                    localSaveID = nil
+                    localSaveTask = nil
+                }
             }
             do {
-                var snapshot = try await capture.capture(
-                    account: account,
-                    threadID: threadID,
-                    forumID: forumID
-                )
-                try Task.checkCancellation()
-                let preparedMedia = try await savedThreadStore.mediaStore.prepareCapture(
-                    snapshot: snapshot,
-                    mode: mode
-                )
-                defer { preparedMedia.rollback() }
-                try Task.checkCancellation()
-                snapshot.mediaMode = mode
-                snapshot.mediaAssets = preparedMedia.assets
-                snapshot.latestCheckedAt = nil
-                snapshot.latestReplyCount = nil
-                try await savedThreadStore.saveWithoutBlocking(
-                    snapshot,
-                    preparedMedia: preparedMedia
-                )
-                let mediaBytes = Dictionary(grouping: preparedMedia.assets, by: \.fileName)
+                let snapshot = try await savedThreadStore.captureAndSave(threadID: threadID, mode: mode) {
+                    try await capture.capture(account: account, threadID: threadID, forumID: forumID)
+                }
+                guard !Task.isCancelled, localSaveID == saveID else { return }
+                let mediaBytes = Dictionary(grouping: snapshot.effectiveMediaAssets, by: \.fileName)
                     .values
                     .compactMap(\.first)
                     .reduce(0) { $0 + $1.byteCount }
                 let mediaDescription = mode == .textOnly
                     ? "媒体仍需联网加载"
-                    : "已离线保存\(preparedMedia.assets.count)项媒体（\(ByteCountFormatter.string(fromByteCount: Int64(mediaBytes), countStyle: .file))）"
+                    : "已离线保存\(snapshot.effectiveMediaAssets.count)项媒体（\(ByteCountFormatter.string(fromByteCount: Int64(mediaBytes), countStyle: .file))）"
                 localSaveMessage = "已保存主楼、\(snapshot.replyCount)层回复和\(snapshot.subpostCount)条楼中楼；\(mediaDescription)。"
             } catch is CancellationError {
                 return
             } catch {
+                guard !Task.isCancelled, localSaveID == saveID else { return }
                 localSaveMessage = error.localizedDescription
             }
         }
