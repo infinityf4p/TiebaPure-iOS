@@ -26,6 +26,9 @@ jobs:
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
 
+      - name: SideStore source validation tests
+        run: python3 -B -m unittest discover -s scripts -p 'test_*.py'
+
       - name: Boot iPhone simulator
         run: |
           source scripts/ci-simulator.sh
@@ -81,6 +84,8 @@ jobs:
             -only-testing:TiebaPureUITests/TiebaPureUITests/testHomeTabReselectFromDetailOnlyReturnsToFeed \
             -only-testing:TiebaPureUITests/TiebaPureUITests/testHomeTabReselectFromSearchOnlyReturnsToFeed \
             -only-testing:TiebaPureUITests/TiebaPureUITests/testHomeTabReselectDuringInFlightRefreshReturnsToTop \
+            -only-testing:TiebaPureUITests/TiebaPureUITests/testFailedValidationCanRestartLoginInTheSameSheet \
+            -only-testing:TiebaPureUITests/TiebaPureUITests/testNestedRepliesWithoutFloorNumbersScrollPastFirst29ToLastChild \
             -only-testing:TiebaPureUITests/TiebaPureUITests/testSearchResultRoutesToMatchedReply \
             -only-testing:TiebaPureUITests/TiebaPureUITests/testForumLatestMenuSwitchesReplyPublishAndFeaturedCategories \
             -only-testing:TiebaPureUITests/TiebaPureUITests/testLoggedInUserCanToggleProfileFollowState \

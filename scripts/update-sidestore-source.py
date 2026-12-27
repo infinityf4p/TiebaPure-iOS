@@ -16,6 +16,8 @@ ICON = f"https://raw.githubusercontent.com/{REPO}/main/TiebaPure/Resources/Asset
 
 
 def updated_source(ipa, release, source):
+    if release.get("isDraft") or release["isPrerelease"] or not release.get("publishedAt"):
+        raise ValueError("Only a published stable release can update the source")
     with ZipFile(ipa) as archive:
         info = plistlib.loads(archive.read("Payload/TiebaPure.app/Info.plist"))
         privacy = {key: value for key, value in info.items() if key.endswith("UsageDescription")}
@@ -24,14 +26,18 @@ def updated_source(ipa, release, source):
                 extension = plistlib.loads(archive.read(path))
                 privacy.update({k: v for k, v in extension.items() if k.endswith("UsageDescription")})
     version = info["CFBundleShortVersionString"]
-    if release["isPrerelease"] or release["tagName"] != f"v{version}" or info["CFBundleIdentifier"] != BUNDLE_ID:
+    if release["tagName"] != f"v{version}" or info["CFBundleIdentifier"] != BUNDLE_ID:
         raise ValueError("The IPA must match the stable release and bundle identifier")
     name = f"TiebaPure-v{version}-unsigned.ipa"
     asset, = [item for item in release["assets"] if item["name"] == name]
     expected_url = f"https://github.com/{REPO}/releases/download/v{version}/{name}"
     if asset["url"] != expected_url or asset["size"] != ipa.stat().st_size:
         raise ValueError("Published asset URL or size mismatch")
-    if asset.get("digest") != "sha256:" + hashlib.sha256(ipa.read_bytes()).hexdigest():
+    digest = hashlib.sha256()
+    with ipa.open("rb") as stream:
+        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+            digest.update(chunk)
+    if asset.get("digest") != "sha256:" + digest.hexdigest():
         raise ValueError("Published IPA does not match the local SHA-256 digest")
 
     app, = source["apps"]
@@ -57,7 +63,7 @@ def main():
     parser.add_argument("--check", action="store_true", help="Validate without changing source.json")
     args = parser.parse_args()
     release = json.loads(subprocess.check_output([
-        "gh", "release", "view", "--repo", REPO, "--json", "tagName,isPrerelease,publishedAt,assets",
+        "gh", "release", "view", "--repo", REPO, "--json", "tagName,isDraft,isPrerelease,publishedAt,assets",
     ]))
     original = SOURCE.read_text(encoding="utf-8")
     updated = updated_source(args.ipa, release, json.loads(original))
