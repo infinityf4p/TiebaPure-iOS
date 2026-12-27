@@ -6,7 +6,7 @@ import XCTest
 /// the device, and a captured payload stays readable as a shape description.
 final class AppLogTests: XCTestCase {
     private func makeLog() -> AppLog {
-        AppLog()
+        AppLog(recordingEnabled: { true })
     }
 
     func testRecordingKeepsEntriesInOrder() async {
@@ -46,7 +46,7 @@ final class AppLogTests: XCTestCase {
         settings.setEnabled(false)
         addTeardownBlock { settings.setEnabled(previous) }
 
-        let log = makeLog()
+        let log = AppLog()
         await log.record(.info, "分类", "不应出现")
         await log.recordError("分类", "不应出现", error: URLError(.timedOut))
 
@@ -62,13 +62,13 @@ final class AppLogTests: XCTestCase {
         XCTAssertEqual(reopened.map(\.message), ["重新开启后的消息"], "重新开启后立即恢复记录")
     }
 
-    func testDiagnosticLoggingIsOnUntilTheUserTurnsItOff() throws {
+    func testDiagnosticLoggingIsOffUntilExplicitlyEnabled() throws {
         let name = "diagnostic-log-settings-\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: name))
         addTeardownBlock { defaults.removePersistentDomain(forName: name) }
 
         let settings = DiagnosticLogSettings(defaults: defaults)
-        XCTAssertTrue(settings.isEnabled, "从未设置过时必须默认开启，否则第一次排查拿不到任何证据")
+        XCTAssertFalse(settings.isEnabled)
 
         settings.setEnabled(false)
         XCTAssertFalse(settings.isEnabled)
@@ -135,7 +135,25 @@ final class AppLogTests: XCTestCase {
         XCTAssertTrue(skeleton.contains("like_forum"))
         XCTAssertTrue(skeleton.contains("level_id"))
         XCTAssertTrue(skeleton.contains("is_sign"))
-        XCTAssertTrue(skeleton.contains("Num(7)"))
+        XCTAssertTrue(skeleton.contains("Num"))
+        XCTAssertFalse(skeleton.contains("7"))
+    }
+
+    func testUnrecognizedKeysAndLongValuesAreOmitted() async {
+        let json = #"{"forum_id":123456789,"privateForumName":"a","user":"Alice"}"#
+        let shape = DiagnosticJSON.skeleton(Data(json.utf8))
+        XCTAssertEqual(shape, "{forum_id: Num, user: String}")
+        let log = makeLog()
+        await log.record(.info, "tbs=abcd", String(repeating: "中", count: 1200))
+        let error = NSError(domain: "forum", code: 12, userInfo: [NSLocalizedDescriptionKey: "PrivateUser"])
+        await log.recordError("请求", "失败", error: error)
+        let text = await log.exportText(deviceSummary: "iOS")
+        XCTAssertFalse(text.contains("PrivateUser"))
+        XCTAssertFalse(text.contains("abcd"))
+        XCTAssertLessThan(text.utf8.count, 1024)
+        await log.clear()
+        let cleared = await log.exportText(deviceSummary: "iOS")
+        XCTAssertFalse(cleared.contains("失败"))
     }
 
     func testSkeletonMarksEmptyContainers() {

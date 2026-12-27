@@ -434,13 +434,13 @@ extension TiebaAPI {
             )
 
             // A first page without the list is either an account with no
-            // followed forums or a field-name miss — the line above carries the
-            // raw key list, which is the only thing that tells them apart.
+            // followed forums or a field-name miss. Only known schema keys
+            // are allowed in the diagnostic log.
             if page == 1, response.forums.isEmpty {
                 await AppLog.shared.record(
                     .error,
                     "进吧等级",
-                    "第1页没有 like_forum 条目：要么该吧关注数为0，要么字段名对不上；键列表见上一行"
+                    "第 1 页没有关注的贴吧，请检查关注数量或接口字段。"
                 )
                 break
             }
@@ -492,12 +492,8 @@ extension TiebaAPI {
             ]
         )
 
-        // The guide payload is the least documented response in the app: the
-        // forum list key, the level key and the check-in key all come from
-        // observation, so the raw skeleton is recorded before decoding rather
-        // than after, where a mismatch would already be a silent empty list.
-        // Building that skeleton walks the whole 39 KB payload, so it is skipped
-        // outright when the log is switched off.
+        // Limit diagnostics to the shape of known fields. Avoid parsing the
+        // payload a second time when the user hasn't enabled logging.
         if AppLog.isEnabled {
             await AppLog.shared.record(
                 .info,
@@ -641,7 +637,7 @@ extension TiebaAPI {
         let seconds = Date().timeIntervalSince(startedAt)
         guard seconds >= Self.slowTokenHopSeconds else { return }
         let cost = String(format: "%.1fs", seconds)
-        let outcome = failure.map { "失败：\(ReaderErrorMessage.message(for: $0))" } ?? "成功"
+        let outcome = failure.map { "失败 [\(type(of: $0))]" } ?? "成功"
         await AppLog.shared.record(.warning, "写令牌", "\(name) 耗时 \(cost) \(outcome)")
     }
 

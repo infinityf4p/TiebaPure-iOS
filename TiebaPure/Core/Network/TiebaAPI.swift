@@ -363,8 +363,7 @@ extension TiebaAPI {
                 .info,
                 "首页推荐",
                 "第\(requestPage)页 loadType=\(loadType) 已登录=\(account != nil) "
-                    + "原始\(response.data.threadList.count)条 保留\(threads.count)条 "
-                    + "来源吧=\(Self.feedForumNames(threads))"
+                    + "原始\(response.data.threadList.count)条 保留\(threads.count)条"
             )
             return threads
         } catch {
@@ -375,16 +374,6 @@ extension TiebaAPI {
             )
             throw error
         }
-    }
-
-    /// The official app's recommendation is built from followed forums, so the
-    /// forum mix is the evidence for whether personalization actually applied.
-    private static func feedForumNames(_ threads: [ThreadSummary]) -> String {
-        let names = threads
-            .prefix(8)
-            .compactMap { $0.forumName?.isEmpty == false ? $0.forumName : nil }
-        guard names.isEmpty == false else { return "(帖子未带吧名)" }
-        return names.joined(separator: "、")
     }
 
     func followedForums(account: Account) async throws -> [Forum] {

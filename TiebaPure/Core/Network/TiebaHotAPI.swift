@@ -115,7 +115,7 @@ extension TiebaAPI {
                         // but it must not disappear without a trace.
                         await AppLog.shared.recordError(
                             "首页热点",
-                            "全部合并：\(code) 拉取失败，本次只用其余分类",
+                            "分类拉取失败，本次只用其余分类",
                             error: error
                         )
                         return nil
@@ -171,19 +171,10 @@ extension TiebaAPI {
             try validateTiebaError(response.error)
             guard response.hasData else { throw TiebaAPIError.emptyResponse }
             let feed = HotFeedMapper.makeFeed(from: response.data)
-            // The service's own tab list (with codes) is what decides whether a
-            // missing 全部 is a server change or a local one.
-            let serverTabs = response.data.hotThreadTabInfo
-                .map { "\($0.tabName)(\($0.tabCode))" }
-                .joined(separator: "/")
             await AppLog.shared.record(
                 .info,
                 "首页热点",
-                "tabCode=\(tabCode.isEmpty ? HotTab.allCode : tabCode) 已登录=\(account != nil) "
-                    + "服务端子标签=\(serverTabs.isEmpty ? "(无)" : serverTabs) "
-                    + "展示=\(feed.tabs.map(\.name).joined(separator: "/")) "
-                    + "原始\(response.data.threadInfo.count)条 保留\(feed.threads.count)条 "
-                    + "来源吧=\(Self.forumNames(feed.threads))"
+                "展示分类\(feed.tabs.count)个 原始\(response.data.threadInfo.count)条 保留\(feed.threads.count)条"
             )
             return feed
         } catch {
@@ -194,21 +185,10 @@ extension TiebaAPI {
             }
             await AppLog.shared.recordError(
                 "首页热点",
-                "tabCode=\(tabCode.isEmpty ? HotTab.allCode : tabCode) 失败",
+                "热点加载失败",
                 error: error
             )
             throw error
         }
-    }
-
-    /// A hot listing has no per-forum grouping, so the forum names are the only
-    /// way to tell "the service sent the global hot list" from "the service sent
-    /// the tab we expected" once a user compares it with the official app.
-    private static func forumNames(_ threads: [ThreadSummary]) -> String {
-        let names = threads
-            .prefix(8)
-            .compactMap { $0.forumName?.isEmpty == false ? $0.forumName : nil }
-        guard names.isEmpty == false else { return "(帖子未带吧名)" }
-        return names.joined(separator: "、")
     }
 }

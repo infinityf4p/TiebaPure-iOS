@@ -1,11 +1,6 @@
 import Foundation
 
-/// Whether the app keeps a diagnostic log at all.
-///
-/// The log exists to be handed back when a screen shows the wrong thing, so it
-/// is on until the user says otherwise. Turning it off has to stop the record
-/// rather than hide it, and the flag is read straight from `UserDefaults` so a
-/// call site can ask before building a message that would only be thrown away.
+/// Diagnostics are opt-in, including on a fresh install.
 struct DiagnosticLogSettings {
     static let loggingKey = "dev.infinityf4p.tiebapure.diagnostics.logging-enabled"
 
@@ -20,13 +15,7 @@ struct DiagnosticLogSettings {
         self.loggingKey = loggingKey
     }
 
-    /// Unset means on: a fresh install has to be able to record without being
-    /// asked first, or the first report of a broken screen arrives with no
-    /// evidence at all.
-    var isEnabled: Bool {
-        guard defaults.object(forKey: loggingKey) != nil else { return true }
-        return defaults.bool(forKey: loggingKey)
-    }
+    var isEnabled: Bool { defaults.bool(forKey: loggingKey) }
 
     func setEnabled(_ enabled: Bool) {
         defaults.set(enabled, forKey: loggingKey)
@@ -35,14 +24,8 @@ struct DiagnosticLogSettings {
 
 /// A bounded, in-memory diagnostic log the user can export from Settings.
 ///
-/// The app talks to undocumented Tieba endpoints whose response shapes are only
-/// known from observation. When a screen silently shows nothing there is no way
-/// to tell an authentication failure from a wrong field name, so the network
-/// layer records what it actually received and the user can hand the file back.
-///
-/// Everything here is best-effort: recording must never throw and never block a
-/// network call, the buffer is capped so a long session cannot grow without
-/// bound, and the whole log can be switched off from Settings.
+/// Callers supply counts, timings and error types. Never pass raw payloads,
+/// user-provided text or server error messages to the logger.
 actor AppLog {
     static let shared = AppLog()
 
@@ -69,6 +52,17 @@ actor AppLog {
 
     private var entries: [Entry] = []
     private var nextID: Int64 = 1
+    private let recordingEnabled: @Sendable () -> Bool
+
+    init(recordingEnabled: @escaping @Sendable () -> Bool = { AppLog.isEnabled }) {
+        self.recordingEnabled = recordingEnabled
+    }
+
+    private static func sanitized(_ text: String, byteLimit: Int) -> String {
+        guard text.utf8.prefix(byteLimit + 1).count <= byteLimit else { return "<过长，已省略>" }
+        let safe = DiagnosticRedaction.redact(text)
+        return safe.utf8.count <= byteLimit ? safe : "<过长，已省略>"
+    }
 
     func record(
         _ level: Level = .info,
@@ -78,14 +72,14 @@ actor AppLog {
         // The switch is checked here rather than at each call site: a disabled
         // log must record nothing at all, and the entry never exists to be
         // exported or counted.
-        guard Self.isEnabled else { return }
+        guard recordingEnabled() else { return }
         entries.append(
             Entry(
                 id: nextID,
                 date: Date(),
                 level: level,
-                category: category,
-                message: DiagnosticRedaction.redact(message)
+                category: Self.sanitized(category, byteLimit: 128),
+                message: Self.sanitized(message, byteLimit: 2048)
             )
         )
         nextID += 1
@@ -99,7 +93,8 @@ actor AppLog {
         _ message: String,
         error: Error
     ) {
-        record(.error, category, "\(message): \(error)")
+        // Error descriptions can contain raw URLs, response bodies and names.
+        record(.error, category, "\(message) [\(type(of: error))]")
     }
 
     func recent(_ limit: Int = 100) -> [Entry] {
@@ -224,57 +219,40 @@ enum DiagnosticRedaction {
     }
 }
 
-/// Summarises a JSON payload as a type/field skeleton.
-///
-/// The interesting question when a decode fails is usually "what is this
-/// endpoint actually called?", not "what are the values", so scalar values are
-/// reported only for the numeric and boolean leaves that make an error code
-/// readable, and object/array keys are reported in full.
+/// Limit the shape report to known schema keys. A dynamic dictionary key
+/// could itself be a user or forum name, and numeric values can be IDs.
 enum DiagnosticJSON {
-    /// The key list is the payload: a nested-vs-flat mismatch hides exactly in
-    /// the keys a six-entry cap truncated away, and a guide row carries well
-    /// under forty fields, so the cap now only guards against a pathological
-    /// response instead of steering what is visible.
-    private static let maxEntriesPerObject = 40
+    private static let keys: Set<String> = [
+        "block_pop_info", "ctime", "data", "error_code", "error_msg",
+        "fold_display_num", "forum_create_info", "like_forum",
+        "like_forum_has_more", "other", "user", "forum_id", "level_id", "is_sign"
+    ]
 
     static func skeleton(_ data: Data) -> String {
-        let object = try? JSONSerialization.jsonObject(with: data, options: [.fragmentsAllowed])
+        guard data.count <= 256 * 1024,
+              let object = try? JSONSerialization.jsonObject(with: data, options: [.fragmentsAllowed]) else {
+            return "<已省略>"
+        }
         return describe(object, depth: 0)
     }
 
-    static func describe(_ value: Any?, depth: Int) -> String {
-        // A guide row nests four levels deep (root → data → array → row), so the
-        // limit has to clear that or every scalar leaf prints as an ellipsis.
-        guard depth < 6 else { return "…"}
+    private static func describe(_ value: Any, depth: Int) -> String {
+        guard depth < 6 else { return "…" }
         switch value {
         case let dictionary as [String: Any]:
-            let keys = dictionary.keys.sorted()
-            guard keys.isEmpty == false else { return "{}"}
-            let body = keys
-                .prefix(maxEntriesPerObject)
-                .map { "\($0): \(describe(dictionary[$0], depth: depth + 1))" }
-                .joined(separator: ", ")
-            let rest = keys.count > maxEntriesPerObject
-                ? ", …\(keys.count - maxEntriesPerObject) more"
-                : ""
-            return "{\(body)\(rest)}"
+            let body = keys.sorted().compactMap { key -> String? in
+                guard let child = dictionary[key] else { return nil }
+                return "\(key): \(describe(child, depth: depth + 1))"
+            }
+            return "{\(body.joined(separator: ", "))}"
         case let array as [Any]:
-            guard let first = array.first else { return "[]"}
+            guard let first = array.first else { return "[]" }
             return "[\(array.count) × \(describe(first, depth: depth + 1))]"
         case let number as NSNumber:
-            // JSONSerialization bridges true/false to NSNumber too, and a
-            // check-in flag is only readable as a bool if it is not printed as
-            // 0/1 next to a level count.
-            if CFGetTypeID(number) == CFBooleanGetTypeID() {
-                return "Bool(\(number.boolValue))"
-            }
-            return "Num(\(number.stringValue))"
-        case is NSNull:
-            return "null"
-        case let string as String:
-            return string.isEmpty ? "String(empty)" : "String(\(string.count))"
-        default:
-            return "\(type(of: value))"
+            return CFGetTypeID(number) == CFBooleanGetTypeID() ? "Bool" : "Num"
+        case is NSNull: return "null"
+        case let string as String: return string.isEmpty ? "String(empty)" : "String"
+        default: return "unknown"
         }
     }
 }

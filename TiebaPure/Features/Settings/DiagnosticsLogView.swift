@@ -1,41 +1,51 @@
 import SwiftUI
 import UIKit
+import UniformTypeIdentifiers
 
-/// Export surface for `AppLog`.
-///
-/// The log exists to answer "what did the service actually send?", so the file
-/// is a plain UTF-8 text file the user can attach anywhere, and every entry is
-/// redacted before it reaches this view.
+/// Only the system share sheet materializes the file. Clearing the log
+/// invalidates the in-memory snapshot and leaves no app-owned temporary copy.
+private struct DiagnosticExport: Transferable {
+    let text: String
+
+    static var transferRepresentation: some TransferRepresentation {
+        DataRepresentation(exportedContentType: .plainText) { item in
+            Data(item.text.utf8)
+        }
+        .suggestedFileName("TiebaPure-diagnostics.txt")
+    }
+}
+
 struct DiagnosticsLogView: View {
     @State private var entries: [AppLog.Entry] = []
-    @State private var exportURL: URL?
-    @State private var isRecordingEnabled = true
+    @State private var export: DiagnosticExport?
+    @State private var isRecordingEnabled = false
+    @State private var requestID = UUID()
 
     var body: some View {
         List {
             Section {
-                LabeledContent("已记录", value: "\(entries.count) 条")
+                LabeledContent("最近记录", value: "\(entries.count) 条")
 
-                if let exportURL {
-                    ShareLink(item: exportURL) {
-                        Label("导出日志", systemImage: "square.and.arrow.up")
+                if let export {
+                    ShareLink(item: export, preview: SharePreview("TiebaPure 诊断日志")) {
+                        Label("分享日志", systemImage: "square.and.arrow.up")
                     }
                     .accessibilityIdentifier("diagnostics-export-share")
                 } else {
                     Button {
                         Task { await prepareExport() }
                     } label: {
-                        Label("导出日志", systemImage: "square.and.arrow.up")
+                        Label("准备导出", systemImage: "doc.text")
                     }
                     .disabled(entries.isEmpty)
                     .accessibilityIdentifier("diagnostics-export-button")
                 }
 
                 Button(role: .destructive) {
-                    Task {
-                        await AppLog.shared.clear()
-                        await reload()
-                    }
+                    requestID = UUID()
+                    export = nil
+                    entries = []
+                    Task { await AppLog.shared.clear() }
                 } label: {
                     Label("清空日志", systemImage: "trash")
                 }
@@ -46,8 +56,8 @@ struct DiagnosticsLogView: View {
             } footer: {
                 Text(
                     isRecordingEnabled
-                        ? "只保存在本机内存，退出应用即清空。导出的内容已自动去掉 BDUSS、STOKEN、tbs 等凭据。"
-                        : "记录已关闭，不会再有新内容。可在「设置 → 诊断」里重新开启；已记录的内容仍可导出或清空。"
+                        ? "日志仅保存在内存中。导出包含设备类型、系统版本、请求计数与耗时。分享前请检查内容。"
+                        : "记录已关闭。可在「设置 → 诊断」里重新开启。"
                 )
                 .accessibilityIdentifier("diagnostics-recording-footer")
             }
@@ -84,6 +94,11 @@ struct DiagnosticsLogView: View {
         }
         .navigationTitle("诊断日志")
         .task { await reload() }
+        .refreshable { await reload() }
+        .onDisappear {
+            requestID = UUID()
+            export = nil
+        }
     }
 
     private func levelColor(_ level: AppLog.Level) -> Color {
@@ -95,34 +110,22 @@ struct DiagnosticsLogView: View {
     }
 
     private func reload() async {
+        let id = UUID()
+        requestID = id
+        export = nil
         isRecordingEnabled = AppLog.isEnabled
-        entries = await AppLog.shared.recent(200)
+        let recent = await AppLog.shared.recent(200)
+        guard requestID == id, !Task.isCancelled else { return }
+        entries = recent
     }
 
     private func prepareExport() async {
-        let text = await AppLog.shared.exportText(deviceSummary: deviceSummary())
-        let url = Self.temporaryFileURL()
-        do {
-            try text.write(to: url, atomically: true, encoding: .utf8)
-            exportURL = url
-            await reload()
-        } catch {
-            // A failed export is itself worth recording; there is nowhere else to
-            // show it and the in-app list stays usable.
-            await AppLog.shared.recordError("诊断日志", "导出失败", error: error)
-        }
-    }
-
-    private func deviceSummary() -> String {
+        guard !entries.isEmpty else { return }
+        let id = requestID
         let device = UIDevice.current
-        return "\(device.systemName) \(device.systemVersion) / \(device.model) / \(device.name)"
-    }
-
-    static func temporaryFileURL() -> URL {
-        let formatter = DateFormatter()
-        formatter.locale = Locale(identifier: "en_US_POSIX")
-        formatter.dateFormat = "yyyyMMdd-HHmmss"
-        let name = "TiebaPure-diagnostics-\(formatter.string(from: Date())).log"
-        return URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent(name)
+        let summary = "\(device.systemName) \(device.systemVersion) / \(device.model)"
+        let text = await AppLog.shared.exportText(deviceSummary: summary)
+        guard id == requestID, !Task.isCancelled, !entries.isEmpty else { return }
+        export = DiagnosticExport(text: text)
     }
 }

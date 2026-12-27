@@ -102,7 +102,7 @@ struct SettingsView: View {
                 Toggle(isOn: diagnosticLogSelection) {
                     Label("记录诊断日志", systemImage: "record.circle")
                 }
-                .accessibilityHint("关闭后完全不记录任何诊断信息，已经记录的内容不受影响")
+                .accessibilityHint("关闭后停止记录并清空日志")
                 .accessibilityIdentifier("settings-diagnostics-logging-toggle")
 
                 NavigationLink {
@@ -241,6 +241,7 @@ struct SettingsView: View {
             set: { enabled in
                 DiagnosticLogSettings().setEnabled(enabled)
                 isDiagnosticLogEnabled = enabled
+                if !enabled { Task { await AppLog.shared.clear() } }
             }
         )
     }
@@ -248,9 +249,9 @@ struct SettingsView: View {
     private var diagnosticLogFooterText: String {
         if isDiagnosticLogEnabled {
             return "记录接口返回和耗时，用于排查「内容不对」「等级不显示」「签到慢」这类问题。"
-                + "只保存在本机内存，退出应用即清空；导出的内容已自动去掉凭据。"
+                + "只保存在本机内存，退出应用或关闭记录即清空。"
         }
-        return "已关闭，不再记录任何诊断信息；已经记录的内容仍可在诊断日志里查看、导出或清空。"
+        return "默认关闭。需要排查问题时，可临时开启并复现问题。"
     }
 
     private var signFooterText: String {

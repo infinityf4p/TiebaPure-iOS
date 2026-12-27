@@ -156,7 +156,7 @@ final class ForumSignCoordinator: ObservableObject {
                         summary.failedForumNames.append(forum.displayName)
                         await AppLog.shared.recordError(
                             "一键签到",
-                            "\(forum.displayName) 签到失败",
+                            "单个贴吧签到失败",
                             error: error
                         )
                     }
