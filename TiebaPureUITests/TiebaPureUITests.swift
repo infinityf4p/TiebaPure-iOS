@@ -155,8 +155,7 @@ final class TiebaPureUITests: XCTestCase {
         openFirstThread(in: app)
         let success = app.descendants(matching: .any)[successIdentifier]
         XCTAssertTrue(success.waitForExistence(timeout: 8))
-        XCTAssertGreaterThanOrEqual(success.frame.height, 44)
-        XCTAssertGreaterThanOrEqual(success.frame.width, 44)
+        assertMinimumTapTarget(success)
         XCTAssertEqual(success.label, "播放语音")
         XCTAssertTrue((success.value as? String)?.contains("时长") == true)
 
@@ -210,8 +209,7 @@ final class TiebaPureUITests: XCTestCase {
         let control = app.descendants(matching: .any)[identifier]
         XCTAssertTrue(control.waitForExistence(timeout: 8))
         XCTAssertTrue(control.isHittable)
-        XCTAssertGreaterThanOrEqual(control.frame.width, 44)
-        XCTAssertGreaterThanOrEqual(control.frame.height, 44)
+        assertMinimumTapTarget(control)
         XCTAssertTrue(
             app.frame.insetBy(dx: 8, dy: 0).contains(control.frame),
             "无障碍大字体下语音控件不能超出屏幕"
@@ -255,7 +253,7 @@ final class TiebaPureUITests: XCTestCase {
         userButton.tap()
 
         XCTAssertTrue(app.descendants(matching: .any)["user-profile-screen"].waitForExistence(timeout: 8))
-        XCTAssertTrue(app.staticTexts["合成内容作者"].waitForExistence(timeout: 8))
+        assertProfileName("合成内容作者", in: app)
         XCTAssertTrue(app.descendants(matching: .any)["user-profile-metadata"].waitForExistence(timeout: 8))
         XCTAssertTrue(app.descendants(matching: .any)["user-profile-secondary-metadata"].exists)
         let avatar = app.descendants(matching: .any)["user-profile-avatar"]
@@ -264,8 +262,7 @@ final class TiebaPureUITests: XCTestCase {
         XCTAssertEqual(avatar.frame.height, 56, accuracy: 1)
         let followButton = app.buttons["user-profile-follow-button"]
         XCTAssertTrue(followButton.exists)
-        XCTAssertGreaterThanOrEqual(followButton.frame.width, 44)
-        XCTAssertGreaterThanOrEqual(followButton.frame.height, 44)
+        assertMinimumTapTarget(followButton)
 
         let agreeStat = app.descendants(matching: .any)["user-profile-agree-stat"]
         let followingStat = app.buttons["user-profile-following-stat"]
@@ -330,8 +327,7 @@ final class TiebaPureUITests: XCTestCase {
         }
 
         for element in [followButton, agreeStat, followingStat, followersStat] {
-            XCTAssertGreaterThanOrEqual(element.frame.width, 44)
-            XCTAssertGreaterThanOrEqual(element.frame.height, 44)
+            assertMinimumTapTarget(element)
         }
         XCTAssertFalse(
             avatar.frame.intersects(followButton.frame),
@@ -362,10 +358,9 @@ final class TiebaPureUITests: XCTestCase {
         let followButton = app.buttons["user-profile-follow-button"]
         XCTAssertTrue(name.waitForExistence(timeout: 8))
         XCTAssertTrue(followButton.waitForExistence(timeout: 8))
-        XCTAssertTrue(name.label.contains("特别长的合成用户名"))
+        assertProfileName("这是一个特别长的合成用户名用于验证自动换行", in: app)
         XCTAssertLessThanOrEqual(name.frame.maxX, followButton.frame.minX + 1)
-        XCTAssertGreaterThanOrEqual(followButton.frame.width, 44)
-        XCTAssertGreaterThanOrEqual(followButton.frame.height, 44)
+        assertMinimumTapTarget(followButton)
         XCTAssertLessThanOrEqual(followButton.frame.maxX, app.frame.maxX - 8)
         attachScreenshot(named: "fixture-public-user-profile-dark-long-name")
     }
@@ -397,7 +392,8 @@ final class TiebaPureUITests: XCTestCase {
         profileButton.tap()
 
         XCTAssertTrue(app.descendants(matching: .any)["user-profile-screen"].waitForExistence(timeout: 8))
-        XCTAssertTrue(app.staticTexts["模拟登录用户"].waitForExistence(timeout: 8))
+        assertProfileName("模拟登录用户", in: app)
+        XCTAssertTrue(app.buttons["user-profile-edit-button"].waitForExistence(timeout: 5))
         XCTAssertFalse(app.buttons["user-profile-follow-button"].exists)
     }
 
@@ -797,8 +793,7 @@ final class TiebaPureUITests: XCTestCase {
         let comments = app.buttons["home-comments-button-1001"]
         XCTAssertTrue(comments.waitForExistence(timeout: 20))
         XCTAssertTrue(comments.isHittable)
-        XCTAssertGreaterThanOrEqual(comments.frame.width, 44)
-        XCTAssertGreaterThanOrEqual(comments.frame.height, 44)
+        assertMinimumTapTarget(comments)
         comments.tap()
 
         let replyControls = app.buttons["thread-reply-controls"]
@@ -816,8 +811,7 @@ final class TiebaPureUITests: XCTestCase {
         let like = app.buttons["home-like-button-1001"]
         XCTAssertTrue(like.waitForExistence(timeout: 8))
         XCTAssertTrue(like.isHittable)
-        XCTAssertGreaterThanOrEqual(like.frame.width, 44)
-        XCTAssertGreaterThanOrEqual(like.frame.height, 44)
+        assertMinimumTapTarget(like)
         XCTAssertEqual(like.label, "点赞")
         XCTAssertEqual(like.value as? String, "当前12个赞")
         like.tap()
@@ -2623,7 +2617,9 @@ final class TiebaPureUITests: XCTestCase {
         XCTAssertFalse(app.alerts["登录失败"].exists)
         skipPassword.tap()
 
-        XCTAssertTrue(app.staticTexts["模拟登录用户"].waitForExistence(timeout: 8))
+        let account = app.buttons["me-user-profile-button"]
+        XCTAssertTrue(account.waitForExistence(timeout: 8))
+        XCTAssertEqual(account.label, "查看模拟登录用户的用户主页")
         let loginNavigationBar = app.navigationBars["手机号验证码登录"]
         let dismissed = XCTNSPredicateExpectation(
             predicate: NSPredicate(format: "exists == false"),
@@ -3663,6 +3659,19 @@ final class TiebaPureUITests: XCTestCase {
         XCTAssertTrue(app.descendants(matching: .any)["thread-subpost-metadata"].exists)
     }
 
+    func testNestedRepliesWithoutFloorNumbersScrollPastFirst29ToLastChild() {
+        let app = launchApp(scenario: "unnumberedSubposts", account: "loggedIn")
+        openFirstThread(in: app)
+        XCTAssertTrue(waitForElement(named: "查看全部35条回复", in: app, maxSwipes: 12))
+        app.buttons["查看全部35条回复"].firstMatch.tap()
+        XCTAssertTrue(app.navigationBars["2楼的回复(35条)"].waitForExistence(timeout: 8))
+        // The fixture returns 29 + 6 unnumbered replies in descending ID order.
+        XCTAssertTrue(app.buttons["thread-subpost-like-button-3999"].waitForExistence(timeout: 8))
+        XCTAssertTrue(waitForElement(named: "thread-subpost-like-button-3965", in: app, maxSwipes: 18))
+        XCTAssertFalse(app.buttons["subposts-load-more"].exists)
+        attachScreenshot(named: "fixture-nested-replies-page-two")
+    }
+
     func testShortPreviewCanOpenDetailsAndLikeReplies() {
         let app = launchApp(scenario: "success", account: "loggedIn")
         openFirstThread(in: app)
@@ -3691,14 +3700,6 @@ final class TiebaPureUITests: XCTestCase {
         }
 
         XCTAssertEqual(app.buttons["查看全部4条回复"].frame.height, 36, accuracy: 1)
-    }
-
-    private func assertProfileName(_ name: String, in app: XCUIApplication) {
-        let profileName = app.descendants(matching: .any)
-            .matching(identifier: "user-profile-name")
-            .matching(NSPredicate(format: "value == %@ OR label == %@", name, name))
-            .firstMatch
-        XCTAssertTrue(profileName.waitForExistence(timeout: 5), "用户主页昵称应为 \(name)")
     }
 
     func testSubpostPreviewAuthorAndReplyTargetOpenIndependentProfiles() {
@@ -4581,10 +4582,8 @@ final class TiebaPureUITests: XCTestCase {
 
         let originalFrame = originalButton.frame
         let downloadFrame = downloadButton.frame
-        XCTAssertGreaterThanOrEqual(originalFrame.width, 44)
-        XCTAssertGreaterThanOrEqual(originalFrame.height, 44)
-        XCTAssertGreaterThanOrEqual(downloadFrame.width, 44)
-        XCTAssertGreaterThanOrEqual(downloadFrame.height, 44)
+        assertMinimumTapTarget(originalButton)
+        assertMinimumTapTarget(downloadButton)
         XCTAssertTrue(app.frame.insetBy(dx: 8, dy: 0).contains(originalFrame))
         XCTAssertTrue(app.frame.insetBy(dx: 8, dy: 0).contains(downloadFrame))
         XCTAssertFalse(originalFrame.intersects(downloadFrame))
@@ -6037,6 +6036,27 @@ final class TiebaPureUITests: XCTestCase {
             app.launchEnvironment["TIEBAPURE_FIXTURE_ACCOUNT"] = account
         }
         app.launch()
+        if additionalArguments.contains("UITEST_IMAGE_VIEWER") {
+            // Present from an interactive window, just as a reader does.
+            let source = app.buttons["image-viewer-source-image"]
+            XCTAssertTrue(waitForHittable(source, expected: true, timeout: 8))
+            if additionalArguments.contains("UICTContentSizeCategoryAccessibilityXXXL") {
+                let capture = XCUIScreen.main.screenshot()
+                let attachment = XCTAttachment(screenshot: capture)
+                attachment.name = "fixture-thumbnail-before-preview-axxxl"
+                attachment.lifetime = .keepAlways
+                add(attachment)
+                let center = CGPoint(x: source.frame.midX, y: source.frame.midY)
+                if let color = screenshotRGB(capture.image, atScreenPoint: center, screenFrame: app.frame) {
+                    // The fixture has a saturated blue center, even in dark mode.
+                    let channels = [color.red, color.green, color.blue]
+                    XCTAssertGreaterThan((channels.max() ?? 0) - (channels.min() ?? 0), 80, "缩略图中心为空白")
+                } else {
+                    XCTFail("无法读取缩略图中心像素")
+                }
+            }
+            source.tap()
+        }
         return app
     }
 
@@ -6267,7 +6287,7 @@ final class TiebaPureUITests: XCTestCase {
             .map(String.init)
             .joined()
         XCTAssertEqual(reportedDigits, "\(fullCount)")
-        XCTAssertGreaterThanOrEqual(control.frame.height, 44)
+        assertMinimumTapTarget(control)
         XCTAssertLessThan(
             control.frame.height,
             80,
@@ -6637,5 +6657,25 @@ final class TiebaPureUITests: XCTestCase {
         attachment.name = name
         attachment.lifetime = .keepAlways
         add(attachment)
+    }
+}
+
+extension XCTestCase {
+    func assertMinimumTapTarget(
+        _ element: XCUIElement, file: StaticString = #filePath, line: UInt = #line
+    ) {
+        // XCTest can return 43.999992 for a 44 pt frame after a transition.
+        let frame = element.frame
+        let precision: CGFloat = 0.001
+        XCTAssertGreaterThanOrEqual(frame.width + precision, 44, file: file, line: line)
+        XCTAssertGreaterThanOrEqual(frame.height + precision, 44, file: file, line: line)
+    }
+
+    func assertProfileName(_ name: String, in app: XCUIApplication, file: StaticString = #filePath, line: UInt = #line) {
+        let profileName = app.descendants(matching: .any)
+            .matching(identifier: "user-profile-name")
+            .matching(NSPredicate(format: "value == %@ OR label == %@", name, name))
+            .firstMatch
+        XCTAssertTrue(profileName.waitForExistence(timeout: 5), "用户主页昵称应为 \(name)", file: file, line: line)
     }
 }

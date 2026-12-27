@@ -13,7 +13,7 @@ final class UserProfileManagementUITests: XCTestCase {
         XCTAssertFalse(app.buttons["user-profile-follow-button"].exists)
         let editButton = app.buttons["user-profile-edit-button"]
         XCTAssertTrue(editButton.waitForExistence(timeout: 8))
-        XCTAssertGreaterThanOrEqual(editButton.frame.height, 44)
+        assertMinimumTapTarget(editButton)
         editButton.tap()
 
         let nickname = app.textFields["user-profile-edit-nickname"]
@@ -34,7 +34,7 @@ final class UserProfileManagementUITests: XCTestCase {
                 .waitForExistence(timeout: 8)
         )
         app.buttons["user-profile-edit-done"].tap()
-        XCTAssertTrue(app.staticTexts["模拟登录用户新"].waitForExistence(timeout: 5))
+        assertProfileName("模拟登录用户新", in: app)
     }
 
     func testOwnThreadDeleteConfirmsOnceThenReturnsAndRemovesFixtureRow() {

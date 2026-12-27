@@ -346,6 +346,10 @@ struct ImagePreviewSession: Identifiable {
     }
 }
 
+private struct WeakImagePreviewSource {
+    weak var view: ImagePreviewSourceView?
+}
+
 /// Identity-keyed registry of the thumbnails that are currently on screen.
 ///
 /// A lazy feed destroys, recreates and recycles its cells while a preview is
@@ -359,16 +363,13 @@ struct ImagePreviewSession: Identifiable {
 final class ImagePreviewSourceRegistry {
     static let shared = ImagePreviewSourceRegistry()
 
-    private struct Entry {
-        weak var view: ImagePreviewSourceView?
-    }
-
     private struct SuppressedEntry {
         weak var view: ImagePreviewSourceView?
         let wasHidden: Bool
     }
 
-    private var entries: [String: [Entry]] = [:]
+    private typealias Entries = [String: [WeakImagePreviewSource]]
+    private var entries = Entries()
     private var suppressionCounts: [String: Int] = [:]
     private var suppressedEntries: [String: [ObjectIdentifier: SuppressedEntry]] = [:]
     private init() {}
@@ -376,7 +377,7 @@ final class ImagePreviewSourceRegistry {
     func register(_ view: ImagePreviewSourceView, identity: String) {
         guard identity.isEmpty == false else { return }
         var live = (entries[identity] ?? []).filter { $0.view != nil && $0.view !== view }
-        live.append(Entry(view: view))
+        live.append(WeakImagePreviewSource(view: view))
         entries[identity] = live
         if isSuppressed(identity) {
             suppress(view, identity: identity)
@@ -503,7 +504,7 @@ final class ImagePreviewSourceRegistry {
     @discardableResult
     func activateSource(at point: CGPoint, in window: UIWindow) -> Bool {
         var candidates: [(view: ImagePreviewSourceView, frame: CGRect)] = []
-        var cleanedEntries: [String: [Entry]] = [:]
+        var cleanedEntries = Entries()
 
         for (identity, registeredEntries) in entries {
             let live = registeredEntries.filter { $0.view != nil }
@@ -544,7 +545,21 @@ final class ImagePreviewSourceRegistry {
 
 @MainActor
 final class ImagePreviewSourceAnchor: ObservableObject {
-    weak var view: ImagePreviewSourceView?
+    // At large accessibility sizes SwiftUI can attach a second representation
+    // for measurement. It shares the bitmap but must not evict the visible one.
+    private var attachments: [WeakImagePreviewSource] = []
+
+    var view: ImagePreviewSourceView? {
+        guard attachments.count > 1 else { return attachments.first?.view }
+        for entry in attachments.reversed() {
+            if let candidate = entry.view, let window = candidate.window,
+               ImagePreviewTransitionGeometry.fullyVisibleFrame(of: candidate, in: window) != nil {
+                return candidate
+            }
+        }
+        return attachments.last(where: { $0.view != nil })?.view
+    }
+
     private(set) var sourceIdentity: String
     private(set) var sourceGeneration = UUID()
     private(set) var image: UIImage?
@@ -570,18 +585,19 @@ final class ImagePreviewSourceAnchor: ObservableObject {
 
     func store(image: UIImage, sourceIdentity: String) {
         bind(to: sourceIdentity)
-        if self.image !== image {
-            self.image = image
-        }
-        if view?.image !== image {
-            view?.image = image
-        }
+        updateImage(image)
     }
 
     func clearImage(sourceIdentity: String) {
         guard self.sourceIdentity == sourceIdentity else { return }
-        image = nil
-        view?.image = nil
+        updateImage(nil)
+    }
+
+    private func updateImage(_ image: UIImage?) {
+        self.image = image
+        for entry in attachments where entry.view?.image !== image {
+            entry.view?.image = image
+        }
     }
 
     func prepareForReuse(sourceIdentity: String) {
@@ -606,20 +622,23 @@ final class ImagePreviewSourceAnchor: ObservableObject {
 
     func attach(_ view: ImagePreviewSourceView, sourceIdentity: String) {
         bind(to: sourceIdentity)
-        if self.view !== view {
-            self.view?.image = nil
-            self.view = view
+        if !isAttached(view) {
+            attachments.removeAll { $0.view == nil }
+            attachments.append(WeakImagePreviewSource(view: view))
         }
         if view.image !== image {
             view.image = image
         }
     }
 
+    func isAttached(_ view: ImagePreviewSourceView) -> Bool {
+        attachments.contains { $0.view === view }
+    }
+
     func detach(_ view: ImagePreviewSourceView, sourceIdentity: String) {
-        guard self.sourceIdentity == sourceIdentity, self.view === view else {
-            return
-        }
-        self.view = nil
+        guard self.sourceIdentity == sourceIdentity, isAttached(view) else { return }
+        attachments.removeAll { $0.view == nil || $0.view === view }
+        view.image = nil
     }
 
     func transitionSourceView(token: ImagePreviewSourceToken?) -> UIView? {
@@ -649,9 +668,8 @@ final class ImagePreviewSourceAnchor: ObservableObject {
 
     private func bind(to identity: String) {
         guard sourceIdentity != identity else { return }
-        view?.image = nil
-        view = nil
-        image = nil
+        updateImage(nil)
+        attachments.removeAll()
         sourceIdentity = identity
         sourceGeneration = UUID()
     }
@@ -769,7 +787,7 @@ struct ImagePreviewSourceAnchorReader: UIViewRepresentable {
                 registeredIdentity = sourceIdentity
             }
             uiView.onTransitionTap = onTransitionTap
-            if anchorChanged || identityChanged || anchor.view !== uiView {
+            if anchorChanged || identityChanged || !anchor.isAttached(uiView) {
                 anchor.attach(uiView, sourceIdentity: sourceIdentity)
             }
             if identityChanged {
@@ -4369,7 +4387,6 @@ struct ImageViewerUITestHost: View {
     @StateObject private var previewSource = ImagePreviewSourceAnchor(
         sourceIdentity: Self.sourceIdentity
     )
-    @State private var didPresent = false
 
     private var fixtureImage: ImageContent {
         let usesLowResolutionPreview = ProcessInfo.processInfo.arguments.contains(
@@ -4460,21 +4477,6 @@ struct ImageViewerUITestHost: View {
             .accessibilityIdentifier("image-viewer-source-image")
             .accessibilityLabel("查看测试图片")
         }
-        .task {
-            guard didPresent == false else { return }
-            for _ in 0..<50 {
-                if previewSource.frameInWindow != nil, previewSource.image != nil {
-                    didPresent = true
-                    presentPreview()
-                    return
-                }
-                do {
-                    try await Task.sleep(nanoseconds: 20_000_000)
-                } catch {
-                    return
-                }
-            }
-        }
     }
 
     @ViewBuilder
@@ -4495,12 +4497,11 @@ struct ImageViewerUITestHost: View {
     }
 
     private func presentPreview() {
-        guard let sourceFrame = previewSource.frameInWindow else { return }
         ImagePreviewCoordinator.shared.present(
             ImagePreviewSession(
                 images: fixtureImages,
                 initialIndex: 0,
-                sourceFrame: sourceFrame,
+                sourceFrame: previewSource.frameInWindow,
                 sourceImage: previewSource.image,
                 sourceAnchor: previewSource
             ),
