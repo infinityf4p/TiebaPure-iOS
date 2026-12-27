@@ -149,6 +149,28 @@ final class ContentDraftTests: XCTestCase {
     }
 
     @MainActor
+    func testSendCleanupPreservesNewerSwiftDataDraftOrChangedTextWithSameTimestamp() throws {
+        let store = ContentDraftStore(modelContainer: try makeInMemoryModelContainer())
+        let original = ContentDraft(
+            accountID: "account", target: makeTarget(), title: "", body: "原内容",
+            images: [], updatedAt: Date(timeIntervalSince1970: 123)
+        )
+        XCTAssertTrue(store.save(original))
+        var replacement = original
+        replacement.updatedAt = Date(timeIntervalSince1970: 456)
+        XCTAssertTrue(store.save(replacement))
+        XCTAssertTrue(store.deleteAfterSending(original))
+        XCTAssertEqual(store.draft(accountID: original.accountID, target: original.target), replacement)
+        var edited = replacement
+        edited.body = "新草稿"
+        XCTAssertTrue(store.save(edited))
+        XCTAssertTrue(store.deleteAfterSending(replacement))
+        XCTAssertEqual(store.draft(accountID: original.accountID, target: original.target), edited)
+        XCTAssertTrue(store.deleteAfterSending(edited))
+        XCTAssertNil(store.draft(accountID: original.accountID, target: original.target))
+    }
+
+    @MainActor
     func testDraftsAreIsolatedByAccountAndTarget() throws {
         let store = ContentDraftStore(modelContainer: try makeInMemoryModelContainer())
         let firstTarget = makeTarget(threadID: 100)

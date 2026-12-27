@@ -340,10 +340,10 @@ struct ContentComposerPresentation: View {
     }
 
     private func finish(_ receipt: ContentSubmissionReceipt) {
-        draft = nil
         let didDeleteDraft = draftLoadState.cleanUpAfterSending {
-            environment.contentDraftStore.delete(accountID: account.id, target: target)
+            environment.contentDraftStore.deleteAfterSending(draft)
         }
+        draft = nil
         onSent(receipt)
         DispatchQueue.main.async {
             close()
