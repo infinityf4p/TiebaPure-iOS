@@ -1635,8 +1635,15 @@ final class TiebaPureUITests: XCTestCase {
         XCTAssertTrue(app.buttons["下拉刷新已更新"].waitForExistence(timeout: 5))
         XCTAssertTrue(originalThread.exists, "刷新后应保留之前加载的帖子")
         let refreshedRow = threadRows(in: app).firstMatch
+        // The segmented control now sits between the bar and the first feed row.
         let navigationBar = app.navigationBars["首页"]
-        XCTAssertLessThanOrEqual(refreshedRow.frame.minY - navigationBar.frame.maxY, 24)
+        let segment = app.segmentedControls.buttons["热点"]
+        XCTAssertTrue(segment.exists)
+        XCTAssertGreaterThanOrEqual(segment.frame.minY, navigationBar.frame.maxY - 1)
+        XCTAssertLessThanOrEqual(segment.frame.minY - navigationBar.frame.maxY, 24)
+        let rowGap = refreshedRow.frame.minY - segment.frame.maxY
+        XCTAssertGreaterThanOrEqual(rowGap, -1)
+        XCTAssertLessThanOrEqual(rowGap, 24)
     }
 
     func testShortPullRefreshesThreadDetailAtSameDistanceAsHome() {
@@ -1751,6 +1758,11 @@ final class TiebaPureUITests: XCTestCase {
             refreshAnimation.waitForExistence(timeout: 1.5),
             "以横向为主的右划即使带有下移分量，也不得触发刷新"
         )
+        let topic = app.buttons["hot-topic-row-7"]
+        XCTAssertTrue(topic.waitForExistence(timeout: 5), "横向分量占主导的手势应切换到热点")
+        XCTAssertFalse(app.descendants(matching: .any)["hot-thread-refresh-animation"].exists)
+        app.segmentedControls.buttons["推荐"].tap()
+        XCTAssertTrue(originalThread.waitForExistence(timeout: 5))
         XCTAssertFalse(app.buttons["下拉刷新已更新"].exists)
 
         let verticalStart = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.20))
@@ -1758,7 +1770,7 @@ final class TiebaPureUITests: XCTestCase {
         verticalStart.press(forDuration: 0.1, thenDragTo: verticalEnd)
         XCTAssertTrue(
             app.buttons["下拉刷新已更新"].waitForExistence(timeout: 8),
-            "取消横向手势后，下一次正常纵向下拉仍应可刷新"
+            "切回推荐后，下一次正常纵向下拉仍应可刷新"
         )
     }
 
