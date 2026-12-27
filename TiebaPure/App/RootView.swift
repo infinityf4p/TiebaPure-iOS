@@ -514,12 +514,15 @@ struct TabSelectionObserver: UIViewControllerRepresentable {
         }
 
         override func responds(to aSelector: Selector!) -> Bool {
-            super.responds(to: aSelector) || previousDelegate?.responds(to: aSelector) == true
+            if super.responds(to: aSelector) { return true }
+            guard Thread.isMainThread else { return false }
+            return MainActor.assumeIsolated { previousDelegate?.responds(to: aSelector) == true }
         }
 
         override func forwardingTarget(for aSelector: Selector!) -> Any? {
-            if previousDelegate?.responds(to: aSelector) == true {
-                return previousDelegate
+            if Thread.isMainThread, let delegate = MainActor.assumeIsolated({ previousDelegate }),
+               delegate.responds(to: aSelector) {
+                return delegate
             }
             return super.forwardingTarget(for: aSelector)
         }

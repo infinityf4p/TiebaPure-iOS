@@ -44,7 +44,7 @@ struct ReaderSplitOpenThreadAction {
 }
 
 private struct ReaderSplitOpenThreadKey: EnvironmentKey {
-    static let defaultValue: ReaderSplitOpenThreadAction? = nil
+    static var defaultValue: ReaderSplitOpenThreadAction? { nil }
 }
 
 private struct ReaderSplitListColumnKey: EnvironmentKey {

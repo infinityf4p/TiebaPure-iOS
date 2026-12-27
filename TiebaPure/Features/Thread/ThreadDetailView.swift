@@ -2408,7 +2408,7 @@ private enum ThreadDetailScrollTarget: Hashable {
 }
 
 private struct ThreadPostViewportPreferenceKey: PreferenceKey {
-    static var defaultValue: [UInt64: ThreadPostViewportEntry] = [:]
+    static let defaultValue: [UInt64: ThreadPostViewportEntry] = [:]
 
     static func reduce(
         value: inout [UInt64: ThreadPostViewportEntry],

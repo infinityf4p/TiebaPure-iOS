@@ -14,6 +14,17 @@ struct PostRowView: View {
     let onReply: (() -> Void)?
     let onEnableReplies: (() -> Void)?
 
+    // SwiftUI may compare rows outside the main actor. Only availability
+    // affects rendering, so equality never needs to read UI closures.
+    private struct AvailableActions: Equatable {
+        let subposts: Bool
+        let profile: Bool
+        let like: Bool
+        let reply: Bool
+        let enableReplies: Bool
+    }
+    private let availableActions: AvailableActions
+
     init(
         post: Post,
         threadTitle: String? = nil,
@@ -36,6 +47,13 @@ struct PostRowView: View {
         self.onToggleLike = onToggleLike
         self.onReply = onReply
         self.onEnableReplies = onEnableReplies
+        self.availableActions = AvailableActions(
+            subposts: onOpenSubposts != nil,
+            profile: onOpenUser != nil,
+            like: onToggleLike != nil,
+            reply: onReply != nil,
+            enableReplies: onEnableReplies != nil
+        )
     }
 
     var body: some View {
@@ -133,17 +151,13 @@ struct PostRowView: View {
 }
 
 extension PostRowView: Equatable {
-    static func == (lhs: PostRowView, rhs: PostRowView) -> Bool {
+    nonisolated static func == (lhs: PostRowView, rhs: PostRowView) -> Bool {
         lhs.post == rhs.post
             && lhs.threadTitle == rhs.threadTitle
             && lhs.threadAuthorID == rhs.threadAuthorID
             && lhs.isMainPost == rhs.isMainPost
             && lhs.isLikeUpdating == rhs.isLikeUpdating
-            && (lhs.onOpenSubposts != nil) == (rhs.onOpenSubposts != nil)
-            && (lhs.onOpenUser != nil) == (rhs.onOpenUser != nil)
-            && (lhs.onToggleLike != nil) == (rhs.onToggleLike != nil)
-            && (lhs.onReply != nil) == (rhs.onReply != nil)
-            && (lhs.onEnableReplies != nil) == (rhs.onEnableReplies != nil)
+            && lhs.availableActions == rhs.availableActions
     }
 }
 

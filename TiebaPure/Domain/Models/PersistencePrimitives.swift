@@ -17,7 +17,7 @@ enum PersistenceFaultPoint: Equatable {
 }
 
 struct PersistenceFaultInjector {
-    static let none = PersistenceFaultInjector { _ in }
+    static var none: Self { Self { _ in } }
 
     private let handler: (PersistenceFaultPoint) throws -> Void
 

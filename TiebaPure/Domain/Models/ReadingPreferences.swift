@@ -744,7 +744,6 @@ final class ReaderFontStore: ObservableObject {
         let fileName = "\(prepared.sha256).\(prepared.fileExtension)"
         let destinationURL = directoryURL.appendingPathComponent(fileName, isDirectory: false)
         let destinationExisted = fileManager.fileExists(atPath: destinationURL.path)
-        let fileManager = self.fileManager
         let displayName: String
         do {
             displayName = try await Task.detached(priority: .userInitiated) {
@@ -755,20 +754,20 @@ final class ReaderFontStore: ObservableObject {
                     throw ReaderFontStoreError.invalidFont
                 }
                 try prepared.data.write(to: destinationURL, options: [.atomic])
-                try fileManager.setAttributes(
+                try FileManager.default.setAttributes(
                     Self.protectedFileAttributes,
                     ofItemAtPath: destinationURL.path
                 )
                 return (font.fullName as String?) ?? prepared.postScriptName
             }.value
         } catch {
-            try? fileManager.removeItem(at: destinationURL)
+            if destinationExisted == false { try? fileManager.removeItem(at: destinationURL) }
             throw error
         }
         guard registerFont(at: destinationURL, postScriptName: prepared.postScriptName),
               UIFont(name: prepared.postScriptName, size: 17) != nil else {
             CTFontManagerUnregisterFontsForURL(destinationURL as CFURL, .process, nil)
-            try? fileManager.removeItem(at: destinationURL)
+            if destinationExisted == false { try? fileManager.removeItem(at: destinationURL) }
             throw ReaderFontStoreError.registrationFailed
         }
 
@@ -832,9 +831,9 @@ final class ReaderFontStore: ObservableObject {
         }
         let loadedEntries = entries
         let catalogFile = self.catalogFile
-        let fileManager = self.fileManager
         do {
             try await Task.detached(priority: .utility) {
+                let fileManager = FileManager.default
                 if loadedEntries != candidates {
                     try catalogFile?.replace(loadedEntries)
                 }

@@ -889,7 +889,7 @@ private struct UserProfileFollowAction {
 }
 
 private struct UserProfileFollowActionKey: EnvironmentKey {
-    static let defaultValue = UserProfileFollowAction()
+    static var defaultValue: UserProfileFollowAction { .init() }
 }
 
 private extension EnvironmentValues {

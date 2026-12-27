@@ -19,12 +19,12 @@ private enum SubpostLegacyAnimationCompletion {
 }
 
 private struct SubpostLegacyAnimationCompletionObserver: AnimatableModifier {
-    var observedValue: CGFloat
+    nonisolated var observedValue: CGFloat
     let targetValue: CGFloat?
     let generation: UInt
-    let completion: (UInt) -> Void
+    let completion: @MainActor @Sendable (UInt) -> Void
 
-    var animatableData: CGFloat {
+    nonisolated var animatableData: CGFloat {
         get { observedValue }
         set {
             observedValue = newValue
@@ -52,7 +52,7 @@ struct SubpostSheetDismissAction {
 }
 
 private struct SubpostSheetDismissActionKey: EnvironmentKey {
-    static let defaultValue = SubpostSheetDismissAction(handler: {})
+    static var defaultValue: SubpostSheetDismissAction { .init(handler: {}) }
 }
 
 private extension EnvironmentValues {
@@ -68,10 +68,9 @@ private struct SubpostSheetScrollTelemetryAction {
 }
 
 private struct SubpostSheetScrollTelemetryActionKey: EnvironmentKey {
-    static let defaultValue = SubpostSheetScrollTelemetryAction(
-        onAtTopChange: { _ in },
-        onPanChange: { _ in }
-    )
+    static var defaultValue: SubpostSheetScrollTelemetryAction {
+        .init(onAtTopChange: { _ in }, onPanChange: { _ in })
+    }
 }
 
 private extension EnvironmentValues {
@@ -189,7 +188,7 @@ struct SubpostSheetInteractiveDismissSurface<Content: View>: View {
                         observedValue: verticalOffset,
                         targetValue: legacyAnimationTarget,
                         generation: legacyAnimationGeneration,
-                        completion: completeLegacyAnimation
+                        completion: { completeLegacyAnimation(generation: $0) }
                     )
                 )
                 .environment(
