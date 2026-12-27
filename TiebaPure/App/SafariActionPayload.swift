@@ -1,4 +1,5 @@
 import Foundation
+import os
 
 enum SafariActionPayload {
     static let deepLinkKey = "deepLink"
@@ -19,5 +20,23 @@ enum SafariActionPayload {
             return nil
         }
         return URL(string: value)
+    }
+}
+
+/// A provider may outlive the handler or return after a newer request.
+/// Keep the non-Sendable extension context private until it is consumed on main.
+struct SafariActionReply: Sendable {
+    private let pending: OSAllocatedUnfairLock<NSExtensionContext?>
+
+    init(context: NSExtensionContext) {
+        pending = OSAllocatedUnfairLock(uncheckedState: context)
+    }
+
+    @MainActor
+    func takeContext() -> NSExtensionContext? {
+        pending.withLockUnchecked { context in
+            defer { context = nil }
+            return context
+        }
     }
 }

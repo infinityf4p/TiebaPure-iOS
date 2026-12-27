@@ -281,6 +281,20 @@ final class TiebaURLTests: XCTestCase {
         ))))
     }
 
+    @MainActor
+    func testSafariRepliesCompleteEachRequestOnceEvenWhenTheyFinishOutOfOrder() {
+        let first = NSExtensionContext()
+        let second = NSExtensionContext()
+        let earlier = SafariActionReply(context: first)
+        let later = SafariActionReply(context: second)
+        let duplicate = earlier
+
+        XCTAssertTrue(later.takeContext() === second)
+        XCTAssertTrue(earlier.takeContext() === first)
+        XCTAssertNil(duplicate.takeContext())
+        XCTAssertNil(later.takeContext())
+    }
+
     func testSafariActionPayloadMapsPreprocessedPageIntoValidatedDeepLink() throws {
         let supportedItem: NSDictionary = [
             NSExtensionJavaScriptPreprocessingResultsKey: [
