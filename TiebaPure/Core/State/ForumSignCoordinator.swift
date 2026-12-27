@@ -47,6 +47,10 @@ final class ForumSignCoordinator: ObservableObject {
     /// user ID.
     @discardableResult
     func signAllFollowedForums(account: Account) async -> ForumSignRunSummary {
+        await run(account: account, automaticGeneration: nil)
+    }
+
+    private func run(account: Account, automaticGeneration: UInt64?) async -> ForumSignRunSummary {
         let session = account.sessionIdentity
         guard canRun(session: session) else { return .empty }
         if let existing = runs[session] {
@@ -59,18 +63,25 @@ final class ForumSignCoordinator: ObservableObject {
         lastError = nil
         let runID = UUID()
         let task = Task { @MainActor [api, settings, requestSpacing] in
+            @MainActor func checkActive() throws {
+                try Task.checkCancellation()
+                if let automaticGeneration, automaticGeneration != settings.automaticSignGeneration {
+                    throw CancellationError()
+                }
+            }
             var summary = ForumSignRunSummary.empty
             do {
-                let forums = try await api.followedForums(account: account)
-                try Task.checkCancellation()
+                try checkActive()
+                let forums = try await Self.uniqueForums(api.followedForums(account: account))
+                try checkActive()
                 for (index, forum) in forums.enumerated() {
                     if index > 0 {
                         try await Task.sleep(for: requestSpacing)
                     }
                     do {
-                        try Task.checkCancellation()
+                        try checkActive()
                         let result = try await api.signForum(account: account, forum: forum)
-                        try Task.checkCancellation()
+                        try checkActive()
                         if result.wasAlreadySigned {
                             summary.alreadySignedCount += 1
                         } else {
@@ -78,6 +89,9 @@ final class ForumSignCoordinator: ObservableObject {
                         }
                     } catch is CancellationError {
                         throw CancellationError()
+                    } catch let error as TiebaAPIError {
+                        if case .sessionExpired = error { throw error }
+                        summary.failedForumNames.append(forum.displayName)
                     } catch {
                         summary.failedForumNames.append(forum.displayName)
                     }
@@ -85,7 +99,7 @@ final class ForumSignCoordinator: ObservableObject {
                 // Only a run that reached every forum counts as today's run;
                 // otherwise tomorrow's automatic attempt would be skipped after
                 // a partial failure.
-                try Task.checkCancellation()
+                try checkActive()
                 if summary.failedForumNames.isEmpty, summary.isEmpty == false {
                     settings.markRunCompleted(accountID: account.id)
                 }
@@ -120,7 +134,16 @@ final class ForumSignCoordinator: ObservableObject {
         guard let account,
               settings.automaticSignEnabled,
               settings.hasRunToday(accountID: account.id) == false else { return }
-        await signAllFollowedForums(account: account)
+        _ = await run(account: account, automaticGeneration: settings.automaticSignGeneration)
+    }
+
+    nonisolated static func uniqueForums(_ forums: [Forum]) -> [Forum] {
+        var ids = Set<Int64>()
+        var names = Set<String>()
+        return forums.filter { forum in
+            if forum.id > 0 { return ids.insert(forum.id).inserted }
+            return names.insert(forum.name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()).inserted
+        }
     }
 
     func clearLastSummary() {
