@@ -4121,6 +4121,80 @@ final class TiebaPureUITests: XCTestCase {
         XCTAssertTrue(waitForHittable(copyControl, expected: true, timeout: 5))
     }
 
+    func testLongSubpostSheetScrollsWithoutDismissingAwayFromTop() throws {
+        let app = launchApp(scenario: "longContent", disableAnimations: false)
+        openFirstThread(in: app)
+        XCTAssertTrue(waitForElement(named: "查看全部4条回复", in: app, maxSwipes: 24))
+        app.buttons["查看全部4条回复"].tap()
+        let title = app.navigationBars["2楼的回复(4条)"]
+        XCTAssertTrue(title.waitForExistence(timeout: 8))
+        let parent = app.descendants(matching: .any)["thread-subpost-parent-metadata"]
+        let startY = try XCTUnwrap(waitForStableFrame(of: parent)).minY
+        let drag = app.coordinate(withNormalizedOffset: CGVector(dx: 0.82, dy: 0.68))
+        drag.press(
+            forDuration: 0.05, thenDragTo: drag.withOffset(CGVector(dx: 0, dy: -290)),
+            withVelocity: 320, thenHoldForDuration: 0.3
+        )
+        let middle = try XCTUnwrap(waitForStableFrame(of: parent, consecutiveSamples: 3)).minY
+        XCTAssertLessThan(middle, startY - 160)
+        // This exceeds the dismissal distance, but starts inside the list.
+        let returnDrag = app.coordinate(withNormalizedOffset: CGVector(dx: 0.82, dy: 0.42))
+        returnDrag.press(
+            forDuration: 0.05, thenDragTo: returnDrag.withOffset(CGVector(dx: 0, dy: 140)),
+            withVelocity: 270, thenHoldForDuration: 0.3
+        )
+        XCTAssertTrue(title.waitForExistence(timeout: 3))
+        let returned = try XCTUnwrap(waitForStableFrame(of: parent, consecutiveSamples: 3)).minY
+        XCTAssertGreaterThan(returned, middle + 80)
+        XCTAssertLessThan(returned, startY - 30)
+    }
+
+    func testShortSubpostSheetReturnsToRestAfterAlternatingDrags() throws {
+        let app = launchApp(disableAnimations: false)
+        openFirstThread(in: app)
+        XCTAssertTrue(waitForElement(named: "查看全部2条回复", in: app, maxSwipes: 12))
+        app.buttons["查看全部2条回复"].firstMatch.tap()
+        let title = app.navigationBars["2楼的回复(2条)"]
+        XCTAssertTrue(title.waitForExistence(timeout: 8))
+        let parent = app.descendants(matching: .any)["thread-subpost-parent-metadata"]
+        let startFrame = try XCTUnwrap(waitForStableFrame(of: parent))
+        let titleY = title.frame.minY
+        // Compare a fixed region of the screen. A screenshot of the element
+        // itself would follow a misplaced row and hide a new gap at the top.
+        func parentRegion() throws -> UIImage {
+            let image = XCUIScreen.main.screenshot().image
+            let pixels = try XCTUnwrap(image.cgImage)
+            let scale = CGFloat(pixels.width) / image.size.width
+            let bounds = CGRect(x: 0, y: title.frame.maxY, width: image.size.width,
+                                height: startFrame.maxY - title.frame.maxY + 10)
+            let region = bounds.applying(CGAffineTransform(scaleX: scale, y: scale)).integral
+            return UIImage(cgImage: try XCTUnwrap(pixels.cropping(to: region)))
+        }
+        let initial = try parentRegion()
+        let start = app.coordinate(withNormalizedOffset: CGVector(dx: 0.7, dy: 0.41))
+        for dy in [54.0, -64.0, 60.0, -68.0] {
+            start.press(
+                forDuration: 0.05,
+                thenDragTo: start.withOffset(CGVector(dx: 0, dy: dy)),
+                withVelocity: 110,
+                thenHoldForDuration: 0.2
+            )
+            XCTAssertTrue(title.exists)
+            let settledY = try XCTUnwrap(waitForStableFrame(of: parent, consecutiveSamples: 3)).minY
+            XCTAssertEqual(title.frame.minY, titleY, accuracy: 2)
+            assertScreenshotsVisuallyMatch(initial, try parentRegion(), context: "楼中楼收回后不能留下空白")
+            XCTAssertEqual(settledY, startFrame.minY, accuracy: 2)
+        }
+        attachScreenshot(named: "short-subpost-resting-position")
+        start.press(
+            forDuration: 0.05,
+            thenDragTo: start.withOffset(CGVector(dx: 0, dy: 240)),
+            withVelocity: 320,
+            thenHoldForDuration: 0.2
+        )
+        XCTAssertTrue(title.waitForNonExistence(timeout: 5))
+    }
+
     func testSubpostRightSwipeDismissesTheWholeSheet() {
         let app = launchApp(
             scenario: "subpostReference",
