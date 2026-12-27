@@ -1450,7 +1450,7 @@ final class TiebaPureUITests: XCTestCase {
         ]
         XCTAssertTrue(draftLoadError.waitForExistence(timeout: 8))
         XCTAssertTrue(app.staticTexts["无法恢复草稿"].exists)
-        XCTAssertTrue(app.staticTexts["本机草稿读取失败。为避免覆盖已有内容，编辑器已暂停打开。"].exists)
+        XCTAssertTrue(app.staticTexts["本机草稿读取失败。可以重试，或临时编辑并保留原草稿。"].exists)
         XCTAssertFalse(
             app.textFields["帖子标题"].exists,
             "读取草稿失败时不能展示可能覆盖旧草稿的编辑器"
@@ -1468,6 +1468,32 @@ final class TiebaPureUITests: XCTestCase {
         XCTAssertTrue(app.textViews["正文内容"].waitForExistence(timeout: 8))
 
         app.navigationBars["发布新帖"].buttons["取消"].tap()
+        XCTAssertTrue(app.navigationBars["测试吧"].waitForExistence(timeout: 5))
+    }
+
+    func testTemporaryComposerKeepsRiskPromptAndCannotOverwriteOriginalDraft() {
+        let app = launchApp(
+            account: "loggedIn",
+            additionalArguments: ["UITEST_RESET_CONTENT_SUBMISSION", "UITEST_FAIL_CONTENT_DRAFT_LOAD_ONCE"]
+        )
+        openFirstFollowedForum(in: app)
+        app.buttons["forum-new-thread-button"].tap()
+        let open = app.buttons["content-composer-temporary-edit"]
+        XCTAssertTrue(open.waitForExistence(timeout: 8))
+        open.tap()
+        let risk = app.alerts["实验性发布功能"]
+        XCTAssertTrue(risk.waitForExistence(timeout: 8))
+        risk.buttons["了解并继续"].tap()
+        let field = app.textFields["帖子标题"]
+        XCTAssertTrue(field.waitForExistence(timeout: 8))
+        XCTAssertFalse(app.buttons["保存草稿"].exists)
+        field.tap()
+        field.typeText("临时内容")
+        app.navigationBars["发布新帖"].buttons["取消"].tap()
+        let discard = app.buttons["放弃更改"].firstMatch
+        XCTAssertTrue(discard.waitForExistence(timeout: 5))
+        XCTAssertFalse(app.buttons["保存草稿并关闭"].exists)
+        discard.tap()
         XCTAssertTrue(app.navigationBars["测试吧"].waitForExistence(timeout: 5))
     }
 
