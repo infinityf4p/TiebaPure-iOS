@@ -60,7 +60,7 @@ enum TiebaEndpoint {
                 .appending(path: "/c/f/excellent/personalized")
                 .appending(queryItems: [.init(name: "cmd", value: "309264")])
         case .frsPage:
-            return Self.base
+            return Self.protobufBase
                 .appending(path: "/c/f/frs/page")
                 .appending(queryItems: [.init(name: "cmd", value: "301001")])
         case .pbPage:

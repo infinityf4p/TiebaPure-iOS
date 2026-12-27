@@ -136,7 +136,9 @@ final class SearchAPITests: XCTestCase {
             for (page, expectedLoadType) in [(1, Int32(1)), (2, Int32(2))] {
                 let api = makeAPI { request in
                     let url = try XCTUnwrap(request.url)
+                    XCTAssertEqual(url.host, "tiebac.baidu.com")
                     XCTAssertEqual(url.path, "/c/f/frs/page")
+                    XCTAssertEqual(request.value(forHTTPHeaderField: "X-BD-DATA-TYPE"), "protobuf")
                     XCTAssertEqual(
                         URLComponents(url: url, resolvingAgainstBaseURL: false)?
                             .queryItems?
@@ -203,6 +205,60 @@ final class SearchAPITests: XCTestCase {
             )
             XCTAssertTrue(threads.isEmpty)
         }
+    }
+
+    func testForumRowsKeepGoodMediaAndNicknamesWhenOptionalFieldsVary() async throws {
+        let api = makeAPI { _ in
+            Data("""
+            {
+              "error_code": 0,
+              "user_list": [null, {"id": 7, "name": "raw", "name_show": " ", "nick": "公开昵称"}],
+              "thread_list": [
+                false,
+                {"id": 1, "title": "混合媒体", "author_id": 7, "video_info": [],
+                 "media": [null, {"big_pic": "https://tiebapic.baidu.com/image.jpg"}],
+                 "abstract": [null, {"text": "正文"}]},
+                {"id": 2, "title": "内嵌作者", "author": {"id": 8, "name": "abc", "name_show": "小明"},
+                 "video_info": "", "media": {}, "abstract": {"text": "摘要"}},
+                {"id": 3, "title": "广告", "is_ad": "1"},
+                {"id": 4, "title": "推广", "ad_info": {"id": 5}},
+                {"id": 5, "title": "冲突作者", "author_id": 7, "author": {"id": 8, "name_show": "其他用户"}}
+              ]
+            }
+            """.utf8)
+        }
+
+        let threads = try await api.forumThreads(account: nil, forumName: "三国志幻想大陆", page: 1)
+        XCTAssertEqual(threads.map(\.id), [1, 2, 5])
+        XCTAssertEqual(threads.map(\.author.displayNameResolved), ["公开昵称", "小明", "公开昵称"])
+        XCTAssertEqual(threads[0].author.name, "raw")
+        XCTAssertEqual(threads[0].blocks.count, 2)
+        XCTAssertEqual(threads[0].blocks.first, .text("正文"))
+        XCTAssertFalse(threads[0].hasVideo)
+        XCTAssertEqual(threads[1].author.id, 8)
+        XCTAssertEqual(threads[1].blocks, [.text("摘要")])
+    }
+
+    func testMalformedThreadListDoesNotMasqueradeAsEmptyForum() async throws {
+        for invalid in ["false", "[1, null]", "{ \"unexpected\": 1 }"] {
+            let api = makeAPI { _ in Data("{\"error_code\":0,\"thread_list\":\(invalid)}".utf8) }
+            do {
+                _ = try await api.forumThreads(account: nil, forumName: "测试", page: 1)
+                XCTFail("A malformed thread list must surface a decoding error.")
+            } catch is DecodingError {}
+        }
+    }
+
+    func testForumThreadUsesUserListNicknameWhenEmbeddedAuthorHasOnlyAnID() {
+        var thread = Tieba_ThreadInfo()
+        thread.author.id = 52
+        thread.author.name = "raw"
+        var user = Tieba_User()
+        user.id = 52
+        user.nameShow = "用户昵称"
+        let summary = ThreadMapper.fromThreadInfo(thread, usersByID: [52: user])
+        XCTAssertEqual(summary.author.displayNameResolved, "用户昵称")
+        XCTAssertEqual(summary.author.name, "raw")
     }
 
     func testAnonymousForumThreadsMapsVoiceInfoFromObjectAndArray() async throws {

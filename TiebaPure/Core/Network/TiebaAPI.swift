@@ -447,6 +447,7 @@ extension TiebaAPI {
             .frsPage,
             body: multipart.body,
             contentType: multipart.contentType,
+            headers: ["X-BD-DATA-TYPE": "protobuf"],
             as: Tieba_FrsPage_FrsPageResponse.self
         )
         try validateTiebaError(response.error)
@@ -667,7 +668,7 @@ private struct MiniForumPageDTO: Decodable {
 
     var usersByID: [Int64: UserDTO] {
         var result: [Int64: UserDTO] = [:]
-        for user in userList {
+        for user in userList where user.id > 0 {
             result[user.id] = user
         }
         return result
@@ -684,8 +685,20 @@ private struct MiniForumPageDTO: Decodable {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         errorCode = Int(container.decodeStringIfPresent(forKey: .errorCode) ?? "") ?? 0
         errorMessage = container.decodeStringIfPresent(forKey: .errorMessage) ?? ""
-        threadList = try container.decodeIfPresent([ThreadDTO].self, forKey: .threadList) ?? []
-        userList = try container.decodeIfPresent([UserDTO].self, forKey: .userList) ?? []
+        guard errorCode == 0 else {
+            // Preserve the business error even if the server sent a malformed payload.
+            threadList = []
+            userList = []
+            return
+        }
+        let rows = try container.decodeIfPresent([ForumItem<ThreadDTO>].self, forKey: .threadList) ?? []
+        threadList = rows.compactMap(\.value)
+        if !rows.isEmpty, threadList.isEmpty {
+            throw DecodingError.dataCorruptedError(
+                forKey: .threadList, in: container, debugDescription: "No decodable threads"
+            )
+        }
+        userList = container.forumItems(UserDTO.self, forKey: .userList)
     }
 
     struct UserDTO: Decodable {
@@ -706,9 +719,9 @@ private struct MiniForumPageDTO: Decodable {
             let container = try decoder.container(keyedBy: CodingKeys.self)
             id = Int64(container.decodeStringIfPresent(forKey: .id) ?? "") ?? 0
             name = container.decodeStringIfPresent(forKey: .name) ?? ""
-            displayName = container.decodeStringIfPresent(forKey: .nameShow)
-                ?? container.decodeStringIfPresent(forKey: .nick)
-                ?? name
+            displayName = [CodingKeys.nameShow, .nick]
+                .compactMap { container.decodeStringIfPresent(forKey: $0)?.trimmingCharacters(in: .whitespacesAndNewlines) }
+                .first { !$0.isEmpty } ?? ""
             portrait = container.decodeStringIfPresent(forKey: .portrait) ?? ""
         }
     }
@@ -722,6 +735,7 @@ private struct MiniForumPageDTO: Decodable {
         var lastReplyAt: Date?
         var createdAt: Date?
         var authorID: Int64
+        var author: UserDTO?
         var isTop: Bool
         var isGood: Bool
         var abstractText: String
@@ -744,6 +758,7 @@ private struct MiniForumPageDTO: Decodable {
             case lastTimeInt = "last_time_int"
             case createTime = "create_time"
             case authorID = "author_id"
+            case author
             case isTop = "is_top"
             case isGood = "is_good"
             case abstractBlocks = "abstract"
@@ -771,20 +786,17 @@ private struct MiniForumPageDTO: Decodable {
                     ?? container.decodeStringIfPresent(forKey: .likeCountCamel)
                     ?? ""
             ) ?? 0
-            authorID = Int64(container.decodeStringIfPresent(forKey: .authorID) ?? "") ?? 0
+            let embedded = try? container.decode(UserDTO.self, forKey: .author)
+            let listedID = Int64(container.decodeStringIfPresent(forKey: .authorID) ?? "") ?? 0
+            authorID = listedID > 0 ? listedID : embedded?.id ?? 0
+            author = embedded?.id == 0 || embedded?.id == authorID ? embedded : nil
             isTop = container.decodeStringIfPresent(forKey: .isTop) == "1"
             isGood = container.decodeStringIfPresent(forKey: .isGood) == "1"
             lastReplyAt = container.decodeDateIfPresent(forKey: .lastTimeInt)
             createdAt = container.decodeDateIfPresent(forKey: .createTime)
-            media = try container.decodeIfPresent([MediaDTO].self, forKey: .media) ?? []
-            videoInfo = try container.decodeIfPresent(VideoDTO.self, forKey: .videoInfo)
-            if let voices = try? container.decode([VoiceDTO].self, forKey: .voiceInfo) {
-                voiceInfo = voices
-            } else if let voice = try? container.decode(VoiceDTO.self, forKey: .voiceInfo) {
-                voiceInfo = [voice]
-            } else {
-                voiceInfo = []
-            }
+            media = container.forumItems(MediaDTO.self, forKey: .media)
+            videoInfo = container.forumItems(VideoDTO.self, forKey: .videoInfo).first { $0.videoBlock != nil }
+            voiceInfo = container.forumItems(VoiceDTO.self, forKey: .voiceInfo)
             isVoiceThread = container.decodeStringIfPresent(forKey: .isVoiceThread) == "1"
             isDeleted = container.decodeStringIfPresent(forKey: .isDeleted) == "1"
             hasAdvertisement = container.decodeStringIfPresent(forKey: .adThread) == "1"
@@ -794,7 +806,7 @@ private struct MiniForumPageDTO: Decodable {
             if let text = container.decodeStringIfPresent(forKey: .abstractBlocks) {
                 abstractText = text
             } else {
-                let blocks = try container.decodeIfPresent([AbstractDTO].self, forKey: .abstractBlocks) ?? []
+                let blocks = container.forumItems(AbstractDTO.self, forKey: .abstractBlocks)
                 abstractText = blocks.map(\.text).joined()
             }
         }
@@ -809,6 +821,9 @@ private struct MiniForumPageDTO: Decodable {
 
         func threadSummary(usersByID: [Int64: UserDTO], forumName: String) -> ThreadSummary {
             let user = usersByID[authorID]
+            let name = [user?.name, author?.name].compactMap { $0 }.first { !$0.isEmpty } ?? ""
+            let displayName = [user?.displayName, author?.displayName].compactMap { $0 }.first { !$0.isEmpty } ?? name
+            let portrait = [user?.portrait, author?.portrait].compactMap { $0 }.first { !$0.isEmpty } ?? ""
             var blocks: [ContentBlock] = []
             if abstractText.isEmpty == false {
                 blocks.append(contentsOf: TiebaEmoticon.blocks(from: abstractText))
@@ -834,9 +849,9 @@ private struct MiniForumPageDTO: Decodable {
                 title: title,
                 author: UserSummary(
                     id: authorID,
-                    name: user?.name ?? "",
-                    displayName: user?.displayName ?? "",
-                    portrait: user?.portrait ?? ""
+                    name: name,
+                    displayName: displayName,
+                    portrait: portrait
                 ),
                 forumName: forumName,
                 replyCount: replyCount,
@@ -1047,7 +1062,25 @@ enum TiebaRequestValuePolicy {
     }
 }
 
+/// Some optional mini-client fields alternate between one object, a list and
+/// an empty scalar. Isolate a malformed child without losing the rest of a page.
+private struct ForumItem<Value: Decodable>: Decodable {
+    let value: Value?
+
+    init(from decoder: Decoder) {
+        value = try? Value(from: decoder)
+    }
+}
+
 private extension KeyedDecodingContainer {
+    func forumItems<T: Decodable>(_ type: T.Type, forKey key: Key) -> [T] {
+        if let items = try? decode([ForumItem<T>].self, forKey: key) {
+            return items.compactMap(\.value)
+        }
+        if let item = try? decode(type, forKey: key) { return [item] }
+        return []
+    }
+
     func decodeStringIfPresent(forKey key: Key) -> String? {
         if let value = try? decodeIfPresent(String.self, forKey: key) {
             return value

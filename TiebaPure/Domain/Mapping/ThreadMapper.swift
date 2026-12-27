@@ -2,10 +2,11 @@ import Foundation
 
 enum ThreadMapper {
     static func fromThreadInfo(_ proto: Tieba_ThreadInfo, usersByID: [Int64: Tieba_User]) -> ThreadSummary {
+        let authorID = proto.author.id != 0 ? proto.author.id : proto.authorID
         let author = UserMapper.fromUser(
-            proto.hasAuthor ? proto.author : Tieba_User(),
-            fallbackID: proto.authorID,
-            fallback: usersByID[proto.authorID]
+            proto.author,
+            fallbackID: authorID,
+            fallback: authorID == 0 ? nil : usersByID[authorID]
         )
         var blocks = PostMapper.blocks(from: proto.firstPostContent)
         blocks = PostMapper.appendingUniqueVoices(from: proto.voiceInfo, to: blocks)

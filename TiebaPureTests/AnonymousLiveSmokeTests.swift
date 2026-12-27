@@ -7,6 +7,21 @@ import XCTest
 /// CI deliberately skips this test because the deterministic fixture suite is the
 /// source of truth there. Run it explicitly with `RUN_ANONYMOUS_LIVE_SMOKE=1`.
 final class AnonymousLiveSmokeTests: XCTestCase {
+    func testAnonymousForumWithMixedMediaLoadsAuthors() async throws {
+        guard ProcessInfo.processInfo.environment["RUN_ANONYMOUS_LIVE_SMOKE"] == "1" else {
+            throw XCTSkip("仅在手动启用时读取公开吧页。")
+        }
+        let session = SecureRemoteURLSession.make(
+            configuration: Self.sessionConfiguration(),
+            redirectScope: .baiduHTTPS
+        )
+        defer { session.invalidateAndCancel() }
+        let threads = try await TiebaAPI(client: TiebaHTTPClient(session: session))
+            .forumThreads(account: nil, forumName: "三国志幻想大陆", page: 1)
+        XCTAssertFalse(threads.isEmpty)
+        XCTAssertTrue(threads.contains { $0.author.id > 0 && !$0.author.displayName.isEmpty })
+    }
+
     func testAnonymousDescendingRepliesStartFromLatestPage() async throws {
         guard ProcessInfo.processInfo.environment["RUN_ANONYMOUS_LIVE_SMOKE"] == "1" else {
             throw XCTSkip("发布前按需运行；日常与 CI 测试不访问贴吧线上服务。")
@@ -18,34 +33,29 @@ final class AnonymousLiveSmokeTests: XCTestCase {
         )
         defer { session.invalidateAndCancel() }
         let api = TiebaAPI(client: TiebaHTTPClient(session: session))
-        let threads = try await api.forumThreads(
-            account: nil,
-            forumName: "iphone",
-            page: 1,
-            category: .replyTime
-        )
-        let thread = try XCTUnwrap(
-            threads.first(where: { $0.replyCount >= 30 }),
-            "公开吧页应提供一个至少 30 条回复的帖子用于倒序契约验证"
-        )
+        // Reply counts include nested replies. A busy thread on the first
+        // forum page may still have only a single page of top-level posts.
+        // Use the known, multi-page public regression sample instead.
+        let threadID: Int64 = 9_734_562_888
         let ascending = try await api.threadPage(
             account: nil,
-            threadID: thread.id,
+            threadID: threadID,
             page: 1,
-            forumID: thread.forumID,
+            forumID: nil,
             postID: nil,
             seeLz: false,
             sortType: .ascending
         )
+        XCTAssertGreaterThan(ascending.totalPage, 1)
         let latestServerPage = ThreadDescendingPaginationPolicy.serverPage(
             logicalPage: 1,
             totalPage: ascending.totalPage
         )
         let latest = try await api.threadPage(
             account: nil,
-            threadID: thread.id,
+            threadID: threadID,
             page: latestServerPage,
-            forumID: thread.forumID,
+            forumID: ascending.forum.id,
             postID: nil,
             seeLz: false,
             sortType: .ascending
