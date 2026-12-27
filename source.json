@@ -1,0 +1,33 @@
+{
+  "name": "TiebaPure",
+  "identifier": "dev.infinityf4p.tiebapure.source",
+  "iconURL": "https://raw.githubusercontent.com/infinityf4p/TiebaPure-iOS/main/TiebaPure/Resources/Assets.xcassets/AppIcon.appiconset/AppIcon-1024.png",
+  "website": "https://github.com/infinityf4p/TiebaPure-iOS",
+  "tintColor": "1979F6",
+  "apps": [
+    {
+      "name": "TiebaPure",
+      "bundleIdentifier": "dev.infinityf4p.tiebapure",
+      "developerName": "infinityf4p",
+      "subtitle": "轻量的第三方百度贴吧客户端",
+      "localizedDescription": "无需登录即可浏览和搜索贴吧，查看图片、视频和楼中楼。支持本地屏蔽、阅读进度恢复和 iPad 双栏阅读。",
+      "iconURL": "https://raw.githubusercontent.com/infinityf4p/TiebaPure-iOS/main/TiebaPure/Resources/Assets.xcassets/AppIcon.appiconset/AppIcon-1024.png",
+      "appPermissions": {
+        "entitlements": [],
+        "privacy": {
+          "NSPhotoLibraryAddUsageDescription": "用于将您选择的贴吧原图保存到系统照片。"
+        }
+      },
+      "versions": [
+        {
+          "version": "1.4.15",
+          "date": "2026-10-10T06:07:37Z",
+          "downloadURL": "https://github.com/infinityf4p/TiebaPure-iOS/releases/download/v1.4.15/TiebaPure-v1.4.15-unsigned.ipa",
+          "size": 9347637,
+          "minOSVersion": "16.4"
+        }
+      ]
+    }
+  ],
+  "news": []
+}

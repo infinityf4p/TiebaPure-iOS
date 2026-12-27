@@ -48,6 +48,12 @@
 
 [Releases](https://github.com/infinityf4p/TiebaPure-iOS/releases/latest) 提供已发布版本的 **未签名** IPA，安装前需要使用自己的证书重新签名。
 
+### SideStore
+
+[应用源文件](source.json) 跟踪已发布的稳定版 IPA。合入主分支后，可将 [源地址](https://raw.githubusercontent.com/infinityf4p/TiebaPure-iOS/main/source.json) 复制到 SideStore 的应用源管理页，订阅版本更新。
+
+发布新的稳定版后，维护者可用 `python3 scripts/update-sidestore-source.py <对应的未签名 IPA 路径>` 更新源文件。脚本通过 `gh` 校对发布版本、下载地址、体积和 SHA-256，并从 IPA 提取最低系统版本和隐私声明。添加 `--check` 仅检查。格式参考 [SideStore 应用源](https://docs.sidestore.io/zh/docs/advanced/app-sources) 和 [AltStore 源格式](https://faq.altstore.io/developers/make-a-source)。
+
 ## 构建
 
 已验证的开发环境为 Xcode 26.6、iOS 16.4 与 iOS 26.5 模拟器和 XcodeGen 2.45.x；App 最低支持 iOS 16.4。
