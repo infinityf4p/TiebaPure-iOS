@@ -638,6 +638,40 @@ final class ContentMappingTests: XCTestCase {
         XCTAssertNil(PostMapper.subpostPage(from: response, requestedPage: 4).nextPage)
     }
 
+    func testOnlyPreviewDecorationIsRemovedBeforeTheReplyBody() throws {
+        func text(_ value: String) -> Tieba_PbContent {
+            var content = Tieba_PbContent()
+            content.type = 0
+            content.text = value
+            return content
+        }
+        func preview(_ content: [Tieba_PbContent]) throws -> Subpost {
+            var subpost = Tieba_SubPostList()
+            subpost.id = 99
+            subpost.content = content
+            var parent = Tieba_Post()
+            parent.id = 9
+            parent.subPostList.subPostList = [subpost]
+            return try XCTUnwrap(PostMapper.post(from: parent, usersByID: [:], threadID: 12).previewSubposts.first)
+        }
+        var target = Tieba_PbContent()
+        target.type = 4
+        target.uid = 37
+        target.text = "小明"
+        let separator = text(" : ")
+        let body = text(": 正文")
+        XCTAssertEqual(try preview([separator, body]).blocks, [.text(": 正文")])
+        XCTAssertEqual(try preview([text(" 回复 "), target, body]).blocks, [
+            .text("回复 "), .mention(userID: 37, text: "小明"), .text(": 正文")
+        ])
+        XCTAssertEqual(try preview([text(" : 用户输入")]).blocks, [.text(" : 用户输入")])
+        XCTAssertEqual(try preview([separator]).blocks, [.text(" : ")])
+        var detail = Tieba_SubPostList()
+        detail.id = 99
+        detail.content = [separator, body]
+        XCTAssertEqual(PostMapper.subpost(detail).blocks.compactMap(\.plainText).joined(), " : : 正文")
+    }
+
     func testMapsPreviewSubpostAuthorFromUserList() {
         var author = Tieba_User()
         author.id = 8

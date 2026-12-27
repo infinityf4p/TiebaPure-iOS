@@ -175,7 +175,7 @@ enum PostMapper {
             isLiked: proto.agree.hasAgree_p != 0,
             previewSubposts: proto.subPostList.subPostList
                 .filter(TiebaContentFilter.shouldKeep(subpost:))
-                .map { subpost($0, resolver: resolver) }
+                .map { subpost($0, resolver: resolver, isPreview: true) }
         )
     }
 
@@ -183,7 +183,25 @@ enum PostMapper {
         subpost(proto, resolver: ReplyTargetResolver(usersByID: usersByID))
     }
 
-    private static func subpost(_ proto: Tieba_SubPostList, resolver: ReplyTargetResolver) -> Subpost {
+    /// PBPage inserts a separate separator after the preview author.
+    /// PBFloor supplies the actual body and must preserve user-entered punctuation.
+    private static func previewBlocks(_ contents: [Tieba_PbContent]) -> [ContentBlock] {
+        guard contents.count > 1, contents[0].type == 0 else { return blocks(from: contents) }
+        switch contents[0].text {
+        case " : ":
+            return blocks(from: Array(contents.dropFirst()))
+        case " 回复 " where contents[1].type == 4:
+            return [.text("回复 ")] + blocks(from: Array(contents.dropFirst()))
+        default:
+            return blocks(from: contents)
+        }
+    }
+
+    private static func subpost(
+        _ proto: Tieba_SubPostList,
+        resolver: ReplyTargetResolver,
+        isPreview: Bool = false
+    ) -> Subpost {
         let author = UserMapper.fromUser(
             proto.hasAuthor ? proto.author : Tieba_User(),
             fallbackID: proto.authorID,
@@ -195,7 +213,7 @@ enum PostMapper {
             floor: Int(proto.floor),
             author: author,
             ipAddress: firstNonEmpty(author.ipAddress, proto.location.name),
-            blocks: resolver.resolve(in: blocks(from: proto.content)),
+            blocks: resolver.resolve(in: isPreview ? previewBlocks(proto.content) : blocks(from: proto.content)),
             createdAt: proto.time == 0 ? nil : Date(timeIntervalSince1970: TimeInterval(proto.time)),
             likeCount: Int(proto.agree.agreeNum),
             isLiked: proto.agree.hasAgree_p != 0
