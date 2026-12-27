@@ -11,7 +11,7 @@ struct HomeView: View {
     var refreshToken: Int = 0
 
     @ObservedObject private var blocklistStore = BlocklistStore.shared
-    @State private var activeSearch: SearchRoute?
+    @State private var showsSplitSearch = false
     @State private var threads: [ThreadSummary] = []
     @State private var page = 1
     @State private var hasMore = true
@@ -44,13 +44,8 @@ struct HomeView: View {
                 // Regular width routes global search into the detail column so
                 // the feed list stays visible and drivable next to it.
                 placeholder
-                    .navigationDestination(isPresented: splitSearchIsActive) {
-                        if let activeSearch {
-                            SearchResultsView(account: account, scope: .global, initialKeyword: activeSearch.keyword)
-                                .interactiveNavigationPopStateSync {
-                                    self.activeSearch = nil
-                                }
-                        }
+                    .navigationDestination(isPresented: $showsSplitSearch) {
+                        SearchResultsView(account: account, scope: .global, initialKeyword: "")
                     }
             }
         )
@@ -61,10 +56,10 @@ struct HomeView: View {
         .onChange(of: refreshToken) { _ in
             // Observe outside the feed's navigation destination so reselecting
             // Home also works while a detail or search view covers the list.
-            if navigationPath.isEmpty == false || activeSearch != nil
+            if navigationPath.isEmpty == false || showsSplitSearch
                 || splitDetailPath.isEmpty == false {
                 navigationPath = []
-                activeSearch = nil
+                showsSplitSearch = false
                 splitDetailPath = []
                 return
             }
@@ -127,7 +122,11 @@ struct HomeView: View {
             }
             ToolbarItem(placement: .topBarTrailing) {
                 Button {
-                    activeSearch = SearchRoute(keyword: "")
+                    if usesSplitDetailLayout {
+                        showsSplitSearch = true
+                    } else if navigationPath.last != .globalSearch {
+                        navigationPath.append(.globalSearch)
+                    }
                 } label: {
                     Image(systemName: "magnifyingglass")
                 }
@@ -137,16 +136,10 @@ struct HomeView: View {
                 .accessibilityIdentifier("home-search-button")
             }
         }
-        .navigationDestination(isPresented: searchIsActive) {
-            if let activeSearch {
-                SearchResultsView(account: account, scope: .global, initialKeyword: activeSearch.keyword)
-                    .interactiveNavigationPopStateSync {
-                        self.activeSearch = nil
-                    }
-            }
-        }
         .navigationDestination(for: HomeNavigationRoute.self) { route in
             switch route {
+            case .globalSearch:
+                SearchResultsView(account: account, scope: .global, initialKeyword: "")
             case let .thread(threadRoute):
                 ThreadDetailView(
                     account: account,
@@ -219,6 +212,7 @@ struct HomeView: View {
             paginationRequestScheduled = false
             errorMessage = nil
             navigationPath = []
+            showsSplitSearch = false
             splitDetailPath = []
             Task { await reload() }
         }
@@ -248,30 +242,6 @@ struct HomeView: View {
 
     private var usesSplitDetailLayout: Bool {
         readerLayoutClass == .regular
-    }
-
-    // Search presents in exactly one column per layout: the feed stack when
-    // compact, the detail column when the split layout is active.
-    private var searchIsActive: Binding<Bool> {
-        Binding(
-            get: { usesSplitDetailLayout == false && activeSearch != nil },
-            set: { isActive in
-                if isActive == false {
-                    activeSearch = nil
-                }
-            }
-        )
-    }
-
-    private var splitSearchIsActive: Binding<Bool> {
-        Binding(
-            get: { usesSplitDetailLayout && activeSearch != nil },
-            set: { isActive in
-                if isActive == false {
-                    activeSearch = nil
-                }
-            }
-        )
     }
 
     private func removeNavigationRouteIfCurrent(_ route: HomeNavigationRoute) {
@@ -304,7 +274,7 @@ struct HomeView: View {
     private func openThreadInSplitDetail(_ route: ReaderSplitThreadRoute) {
         // A newly selected thread owns the whole detail column; a search page
         // pushed there would otherwise keep covering the new selection.
-        activeSearch = nil
+        showsSplitSearch = false
         splitDetailPath = [route]
     }
 
@@ -344,9 +314,11 @@ struct HomeView: View {
         let bridged = HomeSplitDetailBridgePolicy.state(
             changingTo: sizeClass,
             navigationPath: navigationPath,
-            splitDetail: splitDetailPath.last
+            splitDetail: splitDetailPath.last,
+            showsSplitSearch: showsSplitSearch
         )
         navigationPath = bridged.navigationPath
+        showsSplitSearch = bridged.showsSplitSearch
         splitDetailPath = bridged.splitDetail.map { [$0] } ?? []
     }
 
@@ -783,6 +755,7 @@ enum HomeMediaActionPolicy {
 }
 
 enum HomeNavigationRoute: Hashable {
+    case globalSearch
     case thread(ReaderSplitThreadRoute)
     case forum(id: Int64, name: String, displayName: String, avatarURL: URL?)
     case user(user: UserSummary, sourceThreadID: Int64?)
@@ -817,42 +790,45 @@ enum HomeNavigationPathPolicy {
 struct HomeSplitDetailBridgeState: Equatable {
     var navigationPath: [HomeNavigationRoute]
     var splitDetail: ReaderSplitThreadRoute?
+    var showsSplitSearch = false
 }
 
 enum HomeSplitDetailBridgePolicy {
     static func state(
         changingTo sizeClass: UserInterfaceSizeClass?,
         navigationPath: [HomeNavigationRoute],
-        splitDetail: ReaderSplitThreadRoute?
+        splitDetail: ReaderSplitThreadRoute?,
+        showsSplitSearch: Bool = false
     ) -> HomeSplitDetailBridgeState {
+        var state = HomeSplitDetailBridgeState(
+            navigationPath: navigationPath,
+            splitDetail: splitDetail,
+            showsSplitSearch: showsSplitSearch
+        )
+        // In compact layout search belongs to the same typed path as the other destinations.
+        // Transfer the visible page only when the layout changes, preserving the thread beneath.
         switch sizeClass {
         case .compact:
-            guard let splitDetail else {
-                return HomeSplitDetailBridgeState(
-                    navigationPath: navigationPath,
-                    splitDetail: nil
-                )
+            if let splitDetail {
+                state.navigationPath.append(.thread(splitDetail))
+                state.splitDetail = nil
             }
-            return HomeSplitDetailBridgeState(
-                navigationPath: navigationPath + [.thread(splitDetail)],
-                splitDetail: nil
-            )
+            if showsSplitSearch {
+                state.navigationPath.append(.globalSearch)
+                state.showsSplitSearch = false
+            }
         case .regular:
-            guard case let .thread(compactDetail)? = navigationPath.last else {
-                return HomeSplitDetailBridgeState(
-                    navigationPath: navigationPath,
-                    splitDetail: splitDetail
-                )
+            if state.navigationPath.last == .globalSearch {
+                state.navigationPath.removeLast()
+                state.showsSplitSearch = true
             }
-            return HomeSplitDetailBridgeState(
-                navigationPath: Array(navigationPath.dropLast()),
-                splitDetail: compactDetail
-            )
+            if case let .thread(compactDetail)? = state.navigationPath.last {
+                state.navigationPath.removeLast()
+                state.splitDetail = compactDetail
+            }
         default:
-            return HomeSplitDetailBridgeState(
-                navigationPath: navigationPath,
-                splitDetail: splitDetail
-            )
+            break
         }
+        return state
     }
 }
