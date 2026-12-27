@@ -2756,12 +2756,6 @@ private struct SubpostListSheet: View {
     @Environment(\.readingPreferences) private var readingPreferences
     @ObservedObject private var blocklistStore = BlocklistStore.shared
 
-    // pb/floor carries no client page-size field; the server pages replies
-    // ten at a time. A short or empty page therefore ends pagination, while
-    // the snapshot subpostCount would freeze out replies posted after the
-    // thread page loaded.
-    private static let subpostsPageSize = 10
-
     let account: Account?
     let thread: ThreadSummary
     let forum: Forum
@@ -2777,7 +2771,7 @@ private struct SubpostListSheet: View {
     @State private var didLoad = false
     @State private var errorMessage: String?
     @State private var requestGeneration = 0
-    @State private var loadTask: Task<[Subpost], Error>?
+    @State private var loadTask: Task<SubpostPage, Error>?
     @State private var selectedUser: UserSummary?
     @State private var userResolutionTask: Task<Void, Never>?
     @State private var userResolutionGeneration = 0
@@ -3232,13 +3226,11 @@ private struct SubpostListSheet: View {
             loadTask = task
             let loaded = try await task.value
             guard generation == requestGeneration else { return }
-            let visibleSubposts = loaded.filter(TiebaContentFilter.shouldKeep(subpost:))
+            let visibleSubposts = loaded.items.filter(TiebaContentFilter.shouldKeep(subpost:))
             let inserted = subposts.mergePage(visibleSubposts, replacing: requestedPage == 1)
             if requestedPage == 1 { pendingSubmittedSubpostID = nil }
-            // The API deliberately returns an unfiltered page so local
-            // blocking cannot shorten the apparent server page.
-            hasMore = loaded.count == Self.subpostsPageSize
-            nextPage = requestedPage + 1
+            hasMore = loaded.nextPage != nil
+            if let next = loaded.nextPage { nextPage = next }
             continuation = LocallyFilteredPaginationPolicy.decision(
                 visibleItemCount: inserted.count,
                 serverHasMore: hasMore,

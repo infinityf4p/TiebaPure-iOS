@@ -569,7 +569,7 @@ extension TiebaAPI {
         forumID: Int64,
         page: Int,
         subpostID: UInt64 = 0
-    ) async throws -> [Subpost] {
+    ) async throws -> SubpostPage {
         let requestPage = try TiebaRequestValuePolicy.signedPage(page)
         let requestPostID = try TiebaRequestValuePolicy.signedIdentifier(postID)
         let requestSubpostID = try TiebaRequestValuePolicy.signedIdentifier(subpostID)
@@ -598,7 +598,7 @@ extension TiebaAPI {
         )
         try validateTiebaError(response.error)
         guard response.hasData else { throw TiebaAPIError.emptyResponse }
-        return PostMapper.subposts(from: response)
+        return PostMapper.subpostPage(from: response, requestedPage: page)
     }
 
     static func shouldFallbackFromForumProtobuf(_ error: Error) -> Bool {

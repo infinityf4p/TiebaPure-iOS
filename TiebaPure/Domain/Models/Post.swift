@@ -162,6 +162,11 @@ struct Post: Identifiable, Equatable, Codable, Sendable {
     }
 }
 
+struct SubpostPage: Equatable, Sendable {
+    var items: [Subpost]
+    var nextPage: Int?
+}
+
 struct Subpost: Identifiable, Equatable, Codable, Sendable {
     var id: UInt64
     var floor: Int

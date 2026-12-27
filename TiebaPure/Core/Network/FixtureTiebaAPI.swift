@@ -397,9 +397,9 @@ struct FixtureTiebaAPI: TiebaAPIService {
         forumID: Int64,
         page: Int,
         subpostID: UInt64
-    ) async throws -> [Subpost] {
+    ) async throws -> SubpostPage {
         try await prepare(page: page)
-        guard page == 1 else { return [] }
+        guard page == 1 else { return SubpostPage(items: [], nextPage: nil) }
         let fixtureSubposts: [Subpost]
         switch scenario {
         case .longContent:
@@ -412,7 +412,7 @@ struct FixtureTiebaAPI: TiebaAPIService {
             fixtureSubposts = Self.subpostFixtures
         }
         let submittedSubposts = await state.submittedSubposts(parentPostID: postID)
-        return fixtureSubposts + submittedSubposts
+        return SubpostPage(items: fixtureSubposts + submittedSubposts, nextPage: nil)
     }
 
     func userProfile(account: Account?, user: UserSummary) async throws -> UserProfile {

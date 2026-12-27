@@ -202,6 +202,31 @@ enum PostMapper {
         )
     }
 
+    static func subpostPage(
+        from response: Tieba_PbFloor_PbFloorResponse,
+        requestedPage: Int
+    ) -> SubpostPage {
+        let items = subposts(from: response)
+        let page = response.data.page
+        let current = max(requestedPage, Int(page.currentPage))
+        // The service can send 29 visible replies on a 30-row page and
+        // has_more = 0 even when total_page explicitly announces page two.
+        let more: Bool
+        if page.totalPage > 0 {
+            more = current < Int(page.totalPage)
+        } else if page.hasMore_p != 0 {
+            more = true
+        } else {
+            // Older payloads omitted page information and used batches of ten.
+            let size = page.pageSize > 0 ? Int(page.pageSize) : 10
+            more = items.count >= size
+        }
+        let next = more ? TiebaPaginationPolicy.nextPage(
+            requestedPage: requestedPage, responseCurrentPage: current
+        ) : nil
+        return SubpostPage(items: items, nextPage: next)
+    }
+
     static func subposts(from response: Tieba_PbFloor_PbFloorResponse) -> [Subpost] {
         let protos = response.data.subpostList
         var usersByID: [Int64: Tieba_User] = [:]
@@ -213,9 +238,7 @@ enum PostMapper {
            response.data.post.author.id > 0 {
             usersByID[response.data.post.author.id] = response.data.post.author
         }
-        // Keep the service page cardinality intact. The presentation layer
-        // applies the current blocklist after using this raw count to decide
-        // whether the next page may exist.
+        // Apply local blocklists only after determining the server page boundary.
         let resolver = ReplyTargetResolver(usersByID: usersByID)
         return protos.map { subpost($0, resolver: resolver) }
     }

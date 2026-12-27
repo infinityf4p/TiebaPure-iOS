@@ -154,7 +154,6 @@ enum SavedThreadPolicy {
     static let maximumSavedThreads = 100
     static let maximumThreadPages = 10_000
     static let maximumSubpostPages = 10_000
-    static let subpostPageSize = 10
     static let maximumStorageByteCount = 128 * 1_024 * 1_024
     static let maximumMediaBytesPerThread = 512 * 1_024 * 1_024
     // FileDocument materializes package contents while handing them to the
@@ -797,8 +796,8 @@ struct SavedThreadCaptureService {
                 subpostID: 0
             )
             let previousCount = result.count
-            appendUnique(loaded, to: &result, knownIDs: &knownIDs)
-            if loaded.count < SavedThreadPolicy.subpostPageSize {
+            appendUnique(loaded.items, to: &result, knownIDs: &knownIDs)
+            if loaded.nextPage == nil {
                 guard result.count >= max(post.subpostCount, post.previewSubposts.count) else {
                     throw SavedThreadError.incompleteThread
                 }
@@ -807,7 +806,7 @@ struct SavedThreadCaptureService {
                     return $0.floor < $1.floor
                 }
             }
-            guard result.count > previousCount else {
+            guard loaded.nextPage == page + 1, result.count > previousCount else {
                 throw SavedThreadError.inconsistentPagination
             }
         }

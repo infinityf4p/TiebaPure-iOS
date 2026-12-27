@@ -126,7 +126,7 @@ struct SessionMonitoringTiebaAPI: TiebaAPIService {
         forumID: Int64,
         page: Int,
         subpostID: UInt64
-    ) async throws -> [Subpost] {
+    ) async throws -> SubpostPage {
         try await monitored(account: account) {
             try await base.subposts(
                 account: account,

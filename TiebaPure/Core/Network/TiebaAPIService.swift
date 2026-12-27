@@ -35,7 +35,7 @@ protocol TiebaAPIService {
         forumID: Int64,
         page: Int,
         subpostID: UInt64
-    ) async throws -> [Subpost]
+    ) async throws -> SubpostPage
     func userProfile(account: Account?, user: UserSummary) async throws -> UserProfile
     func userThreads(account: Account?, userID: Int64, page: Int) async throws -> UserThreadsPage
     func updateOwnProfile(account: Account, request: UserProfileEditRequest) async throws
@@ -166,7 +166,7 @@ extension TiebaAPIService {
         forumID: Int64,
         page: Int,
         subpostID: UInt64 = 0
-    ) async throws -> [Subpost] {
+    ) async throws -> SubpostPage {
         try await subposts(
             account: account,
             threadID: threadID,

@@ -561,6 +561,42 @@ final class ContentMappingTests: XCTestCase {
         XCTAssertEqual(page.mainPost?.ipAddress, "河南")
     }
 
+    func testSubpostPaginationFollowsServerPagesEvenWithShortOrLocallyHiddenRows() {
+        var response = Tieba_PbFloor_PbFloorResponse()
+        response.data.page.currentPage = 1
+        response.data.page.pageSize = 30
+        response.data.page.totalPage = 2
+        response.data.subpostList = (1...29).map { id in
+            var reply = Tieba_SubPostList()
+            reply.id = UInt64(id)
+            return reply
+        }
+        let first = PostMapper.subpostPage(from: response, requestedPage: 1)
+        XCTAssertEqual(first.items.count, 29)
+        XCTAssertEqual(first.nextPage, 2)
+
+        response.data.subpostList = []
+        XCTAssertEqual(PostMapper.subpostPage(from: response, requestedPage: 1).nextPage, 2)
+        response.data.page.currentPage = 2
+        response.data.subpostList = Array(repeating: Tieba_SubPostList(), count: 10)
+        XCTAssertNil(PostMapper.subpostPage(from: response, requestedPage: 2).nextPage)
+        // A targeted reply can start on a later server page.
+        response.data.page.totalPage = 5
+        XCTAssertEqual(PostMapper.subpostPage(from: response, requestedPage: 1).nextPage, 3)
+    }
+
+    func testSubpostPaginationRespectsLegacyAndPartialPageMetadata() {
+        var response = Tieba_PbFloor_PbFloorResponse()
+        response.data.subpostList = Array(repeating: Tieba_SubPostList(), count: 10)
+        XCTAssertEqual(PostMapper.subpostPage(from: response, requestedPage: 4).nextPage, 5)
+        response.data.page.pageSize = 30
+        XCTAssertNil(PostMapper.subpostPage(from: response, requestedPage: 4).nextPage)
+        response.data.page.hasMore_p = 1
+        XCTAssertEqual(PostMapper.subpostPage(from: response, requestedPage: 4).nextPage, 5)
+        response.data.page.currentPage = .max
+        XCTAssertNil(PostMapper.subpostPage(from: response, requestedPage: 4).nextPage)
+    }
+
     func testMapsPreviewSubpostAuthorFromUserList() {
         var author = Tieba_User()
         author.id = 8

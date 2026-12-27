@@ -22,6 +22,42 @@ final class AnonymousLiveSmokeTests: XCTestCase {
         XCTAssertTrue(threads.contains { $0.author.id > 0 && !$0.author.displayName.isEmpty })
     }
 
+    func testAnonymousTargetedFloorAndAllNestedPages() async throws {
+        guard ProcessInfo.processInfo.environment["RUN_ANONYMOUS_LIVE_SMOKE"] == "1" else {
+            throw XCTSkip("仅在手动启用时读取公开楼层。")
+        }
+        let session = SecureRemoteURLSession.make(
+            configuration: Self.sessionConfiguration(),
+            redirectScope: .baiduHTTPS
+        )
+        defer { session.invalidateAndCancel() }
+        let api = TiebaAPI(client: TiebaHTTPClient(session: session))
+        let threadID: Int64 = 9_734_562_888
+        let postID: UInt64 = 152_136_707_565
+        let page = try await api.threadPage(
+            account: nil, threadID: threadID, page: 1, forumID: nil,
+            postID: postID, seeLz: false, sortType: .ascending
+        )
+        let post = try XCTUnwrap(page.posts.first { $0.id == postID })
+        XCTAssertEqual(post.floor, 9)
+        XCTAssertEqual(post.author.id, page.thread.author.id)
+        var ids = Set<UInt64>()
+        var sizes: [Int] = []
+        var next: Int? = 1
+        while let number = next, sizes.count < 10 {
+            let loaded = try await api.subposts(
+                account: nil, threadID: threadID, postID: postID, forumID: page.forum.id, page: number
+            )
+            sizes.append(loaded.items.count)
+            ids.formUnion(loaded.items.map(\.id))
+            next = loaded.nextPage
+        }
+        print("Public nested reply page sizes \(sizes), unique \(ids.count), expected \(post.subpostCount)")
+        XCTAssertNil(next)
+        XCTAssertGreaterThan(sizes.count, 1)
+        XCTAssertGreaterThanOrEqual(ids.count, post.subpostCount)
+    }
+
     func testAnonymousDescendingRepliesStartFromLatestPage() async throws {
         guard ProcessInfo.processInfo.environment["RUN_ANONYMOUS_LIVE_SMOKE"] == "1" else {
             throw XCTSkip("发布前按需运行；日常与 CI 测试不访问贴吧线上服务。")
