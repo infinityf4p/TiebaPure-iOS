@@ -599,6 +599,49 @@ final class SavedThreadTests: XCTestCase {
         )))
     }
 
+    func testMediaPlanDoesNotRetryTheSameURLWhenOriginalAndThumbnailMatch() async throws {
+        var snapshot = try await capturedSnapshot()
+        let url = try XCTUnwrap(URL(string: "https://tiebapic.baidu.com/forum/pic/item/a.jpg"))
+        snapshot.thread.blocks = [image(original: url, thumbnail: url)]
+        snapshot.posts = []
+        let plan = try SavedThreadMediaStore.captureRequests(snapshot: snapshot, mode: .images)
+        let request = try XCTUnwrap(plan.first { $0.kind == .image })
+        XCTAssertEqual(request.candidates, [url])
+        XCTAssertEqual(request.sourceIdentities, [url.absoluteString])
+    }
+
+    func testMediaPlanMergesBridgedAliasesAndPreservesLaterEntriesAndFallbackOrder() async throws {
+        var snapshot = try await capturedSnapshot()
+        let urls = try (0...6).map {
+            try XCTUnwrap(URL(string: "https://tiebapic.baidu.com/forum/pic/item/\($0).jpg"))
+        }
+        snapshot.thread.blocks = [
+            image(original: urls[0], thumbnail: urls[1]),
+            image(original: urls[2], thumbnail: urls[3]),
+            image(original: urls[4], thumbnail: urls[5]),
+            image(original: urls[1], thumbnail: urls[2]),
+            image(original: urls[5], thumbnail: urls[6]),
+            image(original: urls[3], thumbnail: urls[0])
+        ]
+        snapshot.posts = []
+        let requests = try SavedThreadMediaStore.captureRequests(snapshot: snapshot, mode: .images)
+            .filter { $0.kind == .image }
+        XCTAssertEqual(requests.map(\.candidates), [Array(urls[0...3]), Array(urls[4...6])])
+        XCTAssertEqual(requests.flatMap(\.sourceIdentities), urls.map(\.absoluteString))
+    }
+
+    func testMediaPlanRejectsUnusableRequiredImageButAllowsTextOnly() async throws {
+        var snapshot = try await capturedSnapshot()
+        snapshot.thread.blocks = [image(original: nil, thumbnail: nil)]
+        XCTAssertThrowsError(try SavedThreadMediaStore.captureRequests(snapshot: snapshot, mode: .images))
+        XCTAssertTrue(try SavedThreadMediaStore.captureRequests(snapshot: snapshot, mode: .textOnly).isEmpty)
+    }
+
+    private func image(original: URL?, thumbnail: URL?) -> ContentBlock {
+        .image(ImageContent(thumbnailURL: thumbnail, originalURL: original,
+                            width: 100, height: 100, showOriginalButton: false))
+    }
+
     private func capturedSnapshot() async throws -> SavedThreadSnapshot {
         try await SavedThreadCaptureService(api: FixtureTiebaAPI()).capture(
             account: nil,
