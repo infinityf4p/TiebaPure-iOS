@@ -401,7 +401,7 @@ struct HomeView: View {
                                     sourceFrame: sourceFrame,
                                     sourceImage: sourceImage,
                                     sourceAnchor: sourceAnchor,
-                                    prefetchesAdjacentPages: readingPreferences.mediaLoading != .manual
+                                    mediaLoading: readingPreferences.mediaLoading
                                 )
                                 if ImagePreviewCoordinator.shared.present(session) {
                                     previewOrigin = (session.id, thread.id)

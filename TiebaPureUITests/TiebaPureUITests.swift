@@ -4238,6 +4238,32 @@ final class TiebaPureUITests: XCTestCase {
         attachScreenshot(named: "fixture-subpost-returned-to-thread")
     }
 
+    func testOriginalOnOpenLoadsOnlyAfterOpeningGalleryAndFollowsPaging() {
+        let app = launchApp(
+            scenario: "imageGesture",
+            additionalArguments: ["UITEST_READING_MEDIA_ORIGINAL_ON_OPEN"]
+        )
+        let source = app.buttons["media-item-image-1001-1"]
+        XCTAssertTrue(waitForHittable(source, expected: true, timeout: 8))
+        source.tap()
+        let original = app.buttons["view-original-image"]
+        let indicator = app.staticTexts["image-page-indicator"]
+        for index in 0...1 {
+            let page = XCTNSPredicateExpectation(
+                predicate: NSPredicate(format: "label == %@", "第\(index + 1)张，共4张"), object: indicator
+            )
+            XCTAssertEqual(XCTWaiter.wait(for: [page], timeout: 6), .completed)
+            let loaded = XCTNSPredicateExpectation(
+                predicate: NSPredicate(format: "label == %@", "原图已加载"), object: original
+            )
+            XCTAssertEqual(XCTWaiter.wait(for: [loaded], timeout: 8), .completed)
+            if index == 0 { app.images["full-screen-image-zoom-surface-0"].swipeLeft() }
+        }
+        attachScreenshot(named: "automatic-original")
+        dismissFullScreenImageBySingleTap(in: app)
+        XCTAssertTrue(waitForHittable(source, expected: true, timeout: 5))
+    }
+
     func testFullScreenImageOffersDownloadAndTapReturnsToSource() {
         let app = launchApp(additionalArguments: [
             "UITEST_IMAGE_VIEWER",

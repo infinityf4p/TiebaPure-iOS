@@ -440,6 +440,8 @@ final class CrossVersionStateRegressionTests: XCTestCase,
 
         store.select(lineSpacing: .relaxed)
         store.select(defaultReplySort: .descending)
+        store.select(mediaLoading: .originalOnOpen)
+        XCTAssertEqual(ReadingPreferencesStore(defaults: defaults, keys: keys).preferences.mediaLoading, .originalOnOpen)
         store.select(mediaLoading: .manual)
         XCTAssertEqual(
             ReadingPreferencesStore(defaults: defaults, keys: keys).preferences,
@@ -682,6 +684,7 @@ final class CrossVersionStateRegressionTests: XCTestCase,
     }
 
     func testReaderMediaRequestPolicyControlsAutomaticAndFallbackRequests() {
+        XCTAssertEqual(ReaderMediaRequestPolicy.resolve(.originalOnOpen), ReaderMediaRequestPolicy.resolve(.automatic))
         XCTAssertEqual(
             ReaderMediaRequestPolicy.resolve(.automatic),
             ReaderMediaRequestPolicy(loadsAutomatically: true, allowsFallback: true)

@@ -1577,6 +1577,28 @@ final class TiebaPureSmokeTests: XCTestCase {
         ))
     }
 
+    func testOriginalOnOpenOnlyRequestsTheCurrentPageAndResetsEvictedBitmaps() {
+        func requests(_ policy: ReaderMediaLoadingPolicy, index: Int = 2,
+                      presented: Bool = true, state: FullScreenOriginalImageLoadState = .available) -> Bool {
+            FullScreenImageResolutionUpgradePolicy.requestsOriginalOnOpen(
+                policy: policy, pageIndex: index, currentIndex: 2,
+                didFinishPresentation: presented, state: state
+            )
+        }
+        for policy in ReaderMediaLoadingPolicy.allCases {
+            XCTAssertEqual(requests(policy), policy == .originalOnOpen)
+        }
+        XCTAssertFalse(requests(.originalOnOpen, index: 1))
+        XCTAssertFalse(requests(.originalOnOpen, presented: false))
+        for state in [FullScreenOriginalImageLoadState.unavailable, .loading, .loaded, .failed] {
+            XCTAssertFalse(requests(.originalOnOpen, state: state))
+        }
+        XCTAssertEqual(FullScreenOriginalImageLoadState.loaded.afterPageEviction, .available)
+        XCTAssertEqual(FullScreenOriginalImageLoadState.loading.afterPageEviction, .available)
+        XCTAssertEqual(FullScreenOriginalImageLoadState.unavailable.afterPageEviction, .unavailable)
+        XCTAssertEqual(FullScreenOriginalImageLoadState.failed.afterPageEviction, .failed)
+    }
+
     func testOriginalImageOnlyLoadsFromAnExplicitAvailableOrRetryState() {
         XCTAssertTrue(FullScreenOriginalImageLoadState.available.canRequest)
         XCTAssertTrue(FullScreenOriginalImageLoadState.failed.canRequest)

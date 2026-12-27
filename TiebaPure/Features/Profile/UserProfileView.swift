@@ -357,7 +357,7 @@ struct UserProfileView: View {
                                     sourceFrame: sourceFrame,
                                     sourceImage: sourceImage,
                                     sourceAnchor: sourceAnchor,
-                                    prefetchesAdjacentPages: readingPreferences.mediaLoading != .manual
+                                    mediaLoading: readingPreferences.mediaLoading
                                 )
                                 )
                             case let .playVideo(video):
