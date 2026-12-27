@@ -41,6 +41,26 @@ enum TiebaCountText {
 /// deduped by thread id, ordered by the service's own 热度 value, which every
 /// category listing already arrives sorted by.
 enum HotFeedMerge {
+    /// Limit simultaneous requests even if the server adds many tabs. Restore
+    /// server order for equal-ranked duplicates regardless of completion order.
+    static func loadCategories(
+        _ codes: [String],
+        fetch: @escaping @Sendable (String) async -> HotFeed?
+    ) async -> [HotFeed] {
+        await withTaskGroup(of: (Int, HotFeed?).self) { group in
+            var results = [HotFeed?](repeating: nil, count: codes.count)
+            for (index, code) in codes.enumerated() {
+                if index >= 4, let (finished, feed) = await group.next() {
+                    results[finished] = feed
+                }
+                guard !Task.isCancelled else { break }
+                group.addTask { (index, await fetch(code)) }
+            }
+            for await (index, feed) in group { results[index] = feed }
+            return results.compactMap { $0 }
+        }
+    }
+
     static func threads(from feeds: [HotFeed]) -> [ThreadSummary] {
         var best: [Int64: ThreadSummary] = [:]
         for feed in feeds {

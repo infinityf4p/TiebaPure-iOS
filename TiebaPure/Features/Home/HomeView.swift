@@ -277,6 +277,7 @@ struct HomeView: View {
             .opacity(feedSegment == .hot ? 1 : 0)
             .allowsHitTesting(feedSegment == .hot)
             .accessibilityHidden(feedSegment != .hot)
+            .accessibilityElement(children: .contain)
             .accessibilityIdentifier("home-hot-feed")
         }
     }

@@ -53,6 +53,30 @@ struct FixtureTiebaAPI: TiebaAPIService {
         return Self.account
     }
 
+    func hotThreads(account: Account?, tabCode: String) async throws -> HotFeed {
+        try await prepare()
+        return HotFeed(
+            tabs: [.all],
+            topics: [HotTopic(id: 7, name: "分页验证", discussCount: 20)],
+            threads: Self.threads
+        )
+    }
+
+    func topicThreads(
+        account: Account?, topicID: Int64, topicName: String,
+        cursor: String, page: Int, pageSize: Int
+    ) async throws -> TopicThreadPage {
+        try await prepare(page: page)
+        let first = Self.threads[0]
+        // Repeated rows within and across pages, followed by a stale cursor.
+        return TopicThreadPage(
+            info: nil,
+            threads: cursor.isEmpty ? [first, first] : [first, Self.threads[2]],
+            hasMore: true,
+            nextCursor: "next"
+        )
+    }
+
     func personalizedThreads(account: Account?, page: Int, loadType: Int) async throws -> [ThreadSummary] {
         try await prepare(page: page)
         guard scenario != .empty else { return [] }

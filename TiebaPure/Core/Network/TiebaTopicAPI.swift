@@ -225,10 +225,7 @@ enum TopicMapper {
     /// The cursor for the next page: the last row's feed id, as the service
     /// expects it back in `last_id`.
     static func cursor(from data: TopicDetailResponseDTO.DataDTO) -> String? {
-        let ids = (data.relateThread?.threadList ?? [])
-            .map(\.feedID)
-            .filter { $0.isEmpty == false }
-        return ids.last
+        data.relateThread?.threadList.last(where: { !$0.feedID.isEmpty })?.feedID
     }
 
     private static func thread(from info: TopicDetailResponseDTO.ThreadInfoDTO) -> ThreadSummary? {
@@ -322,18 +319,18 @@ extension TiebaAPI {
         guard let data = response.data else { throw TiebaAPIError.emptyResponse }
 
         let threads = TopicMapper.threads(from: data)
-        let nextCursor = TopicMapper.cursor(from: data) ?? cursor
+        let nextCursor = TopicMapper.cursor(from: data) ?? ""
         await AppLog.shared.record(
             .info,
             "话题",
-            "话题\(topicID) 第\(resolvedPage)页 原始\(data.relateThread?.threadList.count ?? 0)条 "
+            "第\(resolvedPage)页 原始\(data.relateThread?.threadList.count ?? 0)条 "
                 + "保留\(threads.count)条 has_more=\(data.hasMore) "
                 + "下一游标=\(nextCursor.isEmpty ? "(无)" : "有")"
         )
         return TopicThreadPage(
             info: TopicMapper.info(from: data.topicInfo),
             threads: threads,
-            hasMore: data.hasMore,
+            hasMore: data.hasMore && !nextCursor.isEmpty && nextCursor != cursor,
             nextCursor: nextCursor
         )
     }

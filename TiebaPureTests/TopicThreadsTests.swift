@@ -132,6 +132,39 @@ final class TopicThreadsTests: XCTestCase {
         XCTAssertEqual(TopicMapper.cursor(from: try data()), "11068684304")
     }
 
+    func testTopicFeedDeduplicatesFiltersAndStopsOnCursorCycles() throws {
+        let previous = TiebaContentFilter.blocklist
+        defer { TiebaContentFilter.updateBlocklist(previous) }
+        let rows = TopicMapper.threads(from: try data())
+        let first = try XCTUnwrap(rows.first)
+        let last = try XCTUnwrap(rows.last)
+        var feed = TopicFeed()
+        TiebaContentFilter.updateBlocklist(BlocklistSnapshot(forumIDs: [7046]))
+        let initial = TopicThreadPage(info: nil, threads: rows + rows, hasMore: true, nextCursor: "a")
+        feed.accept(initial, replacing: true)
+        XCTAssertEqual(feed.threads.map(\.id), [last.id])
+        XCTAssertTrue(feed.addedRows)
+        var next = initial
+        next.nextCursor = "b"
+        feed.accept(next, replacing: false)
+        XCTAssertFalse(feed.addedRows)
+        XCTAssertTrue(feed.hasMore)
+        TiebaContentFilter.updateBlocklist(BlocklistSnapshot(keywords: [last.title]))
+        feed.applyBlocklist()
+        XCTAssertTrue(feed.threads.isEmpty)
+        feed.accept(initial, replacing: false)
+        XCTAssertEqual(feed.threads.map(\.id), [first.id])
+        XCTAssertFalse(feed.hasMore)
+        feed.accept(initial, replacing: true)
+        XCTAssertTrue(feed.hasMore)
+        XCTAssertEqual(feed.page, 1)
+        feed.accept(initial, replacing: false)
+        XCTAssertFalse(feed.hasMore)
+        next.nextCursor = "  "
+        feed.accept(next, replacing: true)
+        XCTAssertFalse(feed.hasMore)
+    }
+
     func testEmptyThreadListStillProducesACursorlessPage() throws {
         let json = #"{"no":0,"error":"success","data":{"has_more":false}}"#
         let response = try JSONDecoder().decode(TopicDetailResponseDTO.self, from: Data(json.utf8))

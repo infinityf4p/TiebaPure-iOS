@@ -18,13 +18,11 @@ struct TopicDetailView: View {
     let openUser: (UserSummary) -> Void
 
     @State private var info: TopicInfo?
-    @State private var threads: [ThreadSummary] = []
-    @State private var nextCursor = ""
-    @State private var page = 1
-    @State private var hasMore = false
+    @State private var feed = TopicFeed()
     @State private var isLoading = false
     @State private var didLoad = false
     @State private var errorMessage: String?
+    @State private var failedRefresh = false
     @State private var requestGeneration = 0
     @State private var loadTask: Task<TopicThreadPage, Error>?
 
@@ -35,7 +33,7 @@ struct TopicDetailView: View {
                     header(info)
                 }
 
-                ForEach(threads) { thread in
+                ForEach(feed.threads) { thread in
                     ForumThreadRow(
                         thread: thread,
                         presentation: .homeFeed,
@@ -58,18 +56,23 @@ struct TopicDetailView: View {
                     .accessibilityIdentifier("topic-thread-row")
                 }
 
-                if hasMore, errorMessage == nil {
-                    Color.clear
-                        .frame(height: 1)
-                        .onAppear {
+                if !feed.threads.isEmpty {
+                    if isLoading {
+                        ProgressView()
+                    } else if let errorMessage {
+                        InlineLoadErrorView(message: errorMessage) {
+                            Task { await retry() }
+                        }
+                    } else if feed.hasMore {
+                        Button("加载更多") {
                             Task { await loadMore() }
                         }
-                        .accessibilityHidden(true)
-                }
-
-                if let errorMessage {
-                    InlineLoadErrorView(message: errorMessage) {
-                        Task { await loadMore() }
+                        .id(feed.page)
+                        .onAppear {
+                            // A duplicate-only page must not start an endless
+                            // chain of automatic loads while the footer is visible.
+                            if feed.addedRows { Task { await loadMore() } }
+                        }
                     }
                 }
 
@@ -83,16 +86,18 @@ struct TopicDetailView: View {
         }
         .accessibilityIdentifier("topic-thread-scroll-view")
         .overlay {
-            if threads.isEmpty, isLoading {
+            if feed.threads.isEmpty, isLoading {
                 ReaderStateView.loading("正在加载话题")
-            } else if threads.isEmpty, let errorMessage {
+            } else if feed.threads.isEmpty, let errorMessage {
                 ReaderStateView.error(message: errorMessage) {
-                    Task { await refresh() }
+                    Task { await retry() }
                 }
-            } else if threads.isEmpty, didLoad {
+            } else if feed.threads.isEmpty, didLoad {
                 ReaderStateView.empty(
                     title: "这个话题还没有帖子",
-                    message: "下拉即可刷新。"
+                    message: feed.hasMore ? "本页没有可显示的帖子。" : "下拉即可刷新。",
+                    actionTitle: feed.hasMore ? "继续加载" : nil,
+                    action: feed.hasMore ? { Task { await loadMore() } } : nil
                 )
             }
         }
@@ -114,13 +119,14 @@ struct TopicDetailView: View {
             requestGeneration += 1
             loadTask?.cancel()
             info = nil
-            threads = []
-            nextCursor = ""
-            page = 1
-            hasMore = false
+            feed = TopicFeed()
             errorMessage = nil
             didLoad = false
             isLoading = false
+            Task { await refresh() }
+        }
+        .onChange(of: blocklistStore.entries) { _ in
+            feed.applyBlocklist()
         }
         .onDisappear {
             loadTask?.cancel()
@@ -169,9 +175,13 @@ struct TopicDetailView: View {
         await load(cursor: "", page: 1, replacing: true)
     }
 
+    private func retry() async {
+        if failedRefresh { await refresh() } else { await loadMore() }
+    }
+
     private func loadMore() async {
-        guard hasMore, isLoading == false, didLoad, nextCursor.isEmpty == false else { return }
-        await load(cursor: nextCursor, page: page + 1, replacing: false)
+        guard feed.hasMore, !isLoading, didLoad else { return }
+        await load(cursor: feed.nextCursor, page: feed.page + 1, replacing: false)
     }
 
     private func load(cursor: String, page requestedPage: Int, replacing: Bool) async {
@@ -200,17 +210,7 @@ struct TopicDetailView: View {
             if let header = pageResult.info {
                 info = header
             }
-            if replacing {
-                threads = pageResult.threads
-            } else {
-                // A cursor page can repeat a row the previous page already
-                // showed, and duplicate identities break list diffing.
-                let existing = Set(threads.map(\.id))
-                threads.append(contentsOf: pageResult.threads.filter { existing.contains($0.id) == false })
-            }
-            hasMore = pageResult.hasMore
-            nextCursor = pageResult.nextCursor
-            page = requestedPage
+            feed.accept(pageResult, replacing: replacing)
         } catch is CancellationError {
             guard generation == requestGeneration else { return }
             loadTask = nil
@@ -219,6 +219,7 @@ struct TopicDetailView: View {
         } catch {
             guard generation == requestGeneration,
                   requestedSession == account?.sessionIdentity else { return }
+            failedRefresh = replacing
             errorMessage = ReaderErrorMessage.message(for: error)
         }
 

@@ -286,6 +286,49 @@ final class HotThreadListTests: XCTestCase {
         )
     }
 
+    func testRepeatedOrWhitespaceOnlyCategoriesAndTopicsDoNotProduceDuplicateIdentities() {
+        var data = Tieba_HotThreadList_HotThreadListResponseData()
+        var tab = Tieba_HotThreadList_FrsTabInfo()
+        tab.tabCode = " hot_pic "
+        tab.tabName = " "
+        data.hotThreadTabInfo = [tab]
+        tab.tabName = "图片"
+        data.hotThreadTabInfo.append(tab)
+        tab.tabCode = "hot_pic"
+        data.hotThreadTabInfo.append(tab)
+        var topic = Tieba_HotThreadList_RecomTopicList()
+        topic.topicID = 123
+        topic.topicName = " "
+        data.topicList = [topic]
+        topic.topicName = "分页验证"
+        data.topicList.append(contentsOf: [topic, topic])
+
+        let feed = HotFeedMapper.makeFeed(from: data)
+        XCTAssertEqual(feed.tabs.map(\.code), [HotTab.allCode, "hot_pic"])
+        XCTAssertEqual(feed.topics.map(\.id), [123])
+    }
+
+    func testCategoryLoadsLimitConcurrencyAndRetainServiceOrderAfterPartialFailure() async {
+        actor Requests {
+            private var active = 0
+            private(set) var peak = 0
+            func fetch(_ code: String) async -> HotFeed? {
+                active += 1
+                peak = max(peak, active)
+                defer { active -= 1 }
+                try? await Task.sleep(nanoseconds: code == "1" ? 30_000_000 : 2_000_000)
+                if code == "3" { return nil }
+                return HotFeed(tabs: [.init(code: code, name: code)])
+            }
+        }
+        let requests = Requests()
+        let codes = (1...10).map(String.init)
+        let feeds = await HotFeedMerge.loadCategories(codes) { await requests.fetch($0) }
+        let peak = await requests.peak
+        XCTAssertLessThanOrEqual(peak, 4)
+        XCTAssertEqual(feeds.flatMap(\.tabs).map(\.code), codes.filter { $0 != "3" })
+    }
+
     func testRepeatedThreadsAreDedupedByID() {
         var responseData = Tieba_HotThreadList_HotThreadListResponseData()
 

@@ -28,17 +28,17 @@ enum HotFeedMapper {
     static func makeFeed(
         from data: Tieba_HotThreadList_HotThreadListResponseData
     ) -> HotFeed {
-        let reported = data.hotThreadTabInfo.compactMap { tab -> HotTab? in
-            // A tab without a code cannot be requested, and a tab without a
-            // name has nothing to show on the tab bar.
-            guard tab.tabCode.isEmpty == false, tab.tabName.isEmpty == false else { return nil }
-            return HotTab(code: tab.tabCode, name: tab.tabName)
+        var seenCodes = Set<String>()
+        var tabs = data.hotThreadTabInfo.compactMap { tab -> HotTab? in
+            let code = tab.tabCode.trimmingCharacters(in: .whitespacesAndNewlines)
+            let name = tab.tabName.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !code.isEmpty, !name.isEmpty, seenCodes.insert(code).inserted else { return nil }
+            return HotTab(code: code, name: name)
         }
-        var tabs = reported
         // The service lists only its category sub-tabs, so without this chip
         // the bar would have no way back to the whole list after a category is
         // picked. A category already called "all" would then duplicate it.
-        if tabs.contains(where: { $0.code == HotTab.allCode }) == false {
+        if !seenCodes.contains(HotTab.allCode) {
             tabs.insert(HotTab.all, at: 0)
         }
         return HotFeed(
@@ -57,11 +57,14 @@ enum HotFeedMapper {
     private static func topics(
         in data: Tieba_HotThreadList_HotThreadListResponseData
     ) -> [HotTopic] {
-        data.topicList.compactMap { topic -> HotTopic? in
-            guard topic.topicID > 0, topic.topicName.isEmpty == false else { return nil }
+        var seenIDs = Set<Int64>()
+        return data.topicList.compactMap { topic -> HotTopic? in
+            let name = topic.topicName.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard let id = Int64(exactly: topic.topicID), id > 0,
+                  !name.isEmpty, seenIDs.insert(id).inserted else { return nil }
             return HotTopic(
-                id: Int64(clamping: topic.topicID),
-                name: topic.topicName,
+                id: id,
+                name: name,
                 discussCount: Int(clamping: topic.discussNum)
             )
         }
@@ -96,37 +99,20 @@ extension TiebaAPI {
         let categoryCodes = base.tabs.map(\.code).filter { $0 != HotTab.allCode }
         guard categoryCodes.isEmpty == false else { return base }
 
-        // The categories are independent reads, so they run at once: the 全部
-        // listing is the first thing the tab shows.
-        let feeds = await withTaskGroup(of: HotFeed?.self) { group in
-            for code in categoryCodes {
-                group.addTask {
-                    do {
-                        return try await hotThreadsListing(account: account, tabCode: code)
-                    } catch is CancellationError {
-                        // The user switched tabs; a cancelled read is not a
-                        // category failure and must not be logged as one.
-                        return nil
-                    } catch {
-                        if Task.isCancelled || (error as? URLError)?.code == .cancelled {
-                            return nil
-                        }
-                        // One category failing still leaves a usable 全部 listing,
-                        // but it must not disappear without a trace.
-                        await AppLog.shared.recordError(
-                            "首页热点",
-                            "分类拉取失败，本次只用其余分类",
-                            error: error
-                        )
-                        return nil
-                    }
-                }
+        let feeds = await HotFeedMerge.loadCategories(categoryCodes) { code in
+            do {
+                return try await hotThreadsListing(account: account, tabCode: code)
+            } catch is CancellationError {
+                return nil
+            } catch {
+                if Task.isCancelled || (error as? URLError)?.code == .cancelled { return nil }
+                await AppLog.shared.recordError(
+                    "首页热点",
+                    "分类拉取失败，本次只用其余分类",
+                    error: error
+                )
+                return nil
             }
-            var collected: [HotFeed] = []
-            for await feed in group {
-                if let feed { collected.append(feed) }
-            }
-            return collected
         }
         // A superseded load (another tab was tapped) must not report itself as a
         // successful, smaller 全部 merge.

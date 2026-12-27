@@ -1815,6 +1815,32 @@ final class TiebaPureUITests: XCTestCase {
         }
     }
 
+    func testHotTopicDeduplicatesPagesAndRemovesBlockedForums() {
+        let app = launchApp()
+        let hot = app.segmentedControls.buttons["热点"]
+        XCTAssertTrue(hot.waitForExistence(timeout: 15))
+        hot.tap()
+        let topic = app.buttons["hot-topic-row-7"]
+        XCTAssertTrue(topic.waitForExistence(timeout: 8))
+        topic.tap()
+        let list = app.scrollViews["topic-thread-scroll-view"]
+        XCTAssertTrue(list.waitForExistence(timeout: 8))
+        let first = list.buttons["确定性主帖：回复筛选与媒体布局"]
+        let second = list.buttons["单张超宽图片布局"]
+        XCTAssertTrue(first.waitForExistence(timeout: 5))
+        XCTAssertTrue(second.waitForExistence(timeout: 5))
+        XCTAssertEqual(list.buttons.matching(identifier: "确定性主帖：回复筛选与媒体布局").count, 1)
+        XCTAssertFalse(list.buttons["加载更多"].exists)
+        list.buttons["thread-forum-menu-1001"].tap()
+        app.buttons["屏蔽测试吧"].tap()
+        XCTAssertTrue(first.waitForNonExistence(timeout: 5))
+        XCTAssertTrue(second.waitForNonExistence(timeout: 5))
+        app.navigationBars.buttons.firstMatch.tap()
+        XCTAssertTrue(topic.waitForExistence(timeout: 5))
+        XCTAssertFalse(app.buttons["确定性主帖：回复筛选与媒体布局"].exists)
+        XCTAssertTrue(app.buttons["超长昵称、深色模式和辅助功能字号"].exists)
+    }
+
     func testHomeTabReselectWithNormalAnimations() {
         let app = launchApp(scenario: "refreshUpdate", disableAnimations: false)
         let scrollView = app.scrollViews["home-feed-scroll-view"]

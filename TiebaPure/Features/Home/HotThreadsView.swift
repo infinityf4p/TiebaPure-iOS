@@ -174,6 +174,9 @@ struct HotThreadsView: View {
             ) else { return }
             Task { await load(tabCode: selectedTabCode) }
         }
+        .onChange(of: blocklistStore.entries) { _ in
+            threads.removeAll { !TiebaContentFilter.shouldKeep(thread: $0) }
+        }
         .onChange(of: account?.sessionIdentity) { _ in
             requestGeneration += 1
             loadTask?.cancel()
@@ -244,7 +247,7 @@ struct HotThreadsView: View {
                 .buttonStyle(.plain)
                 .accessibilityLabel("第\(index + 1)名 \(topic.name)，\(topic.discussCountText)讨论")
                 .accessibilityHint("查看该话题的帖子")
-                .accessibilityIdentifier("hot-topic-row")
+                .accessibilityIdentifier("hot-topic-row-\(topic.id)")
             }
         }
         .padding(TiebaPureTheme.Spacing.md)
@@ -253,6 +256,7 @@ struct HotThreadsView: View {
             RoundedRectangle(cornerRadius: TiebaPureTheme.Radius.card, style: .continuous)
                 .fill(TiebaPureTheme.ColorToken.readerSecondarySurface)
         )
+        .accessibilityElement(children: .contain)
         .accessibilityIdentifier("hot-topic-section")
     }
 
@@ -280,8 +284,8 @@ struct HotThreadsView: View {
                 .font(.caption2.weight(.semibold))
                 .foregroundStyle(.tertiary)
         }
+        .frame(minHeight: 44)
         .contentShape(Rectangle())
-        .frame(minHeight: 32)
     }
 
     /// The first three ranks carry the service's own red/orange/yellow accents.
@@ -308,7 +312,7 @@ struct HotThreadsView: View {
                     Task { await reload() }
                 }
             }
-        } else if threads.isEmpty {
+        } else if threads.isEmpty && topics.isEmpty {
             ReaderStateScrollView(refresh: { await reload() }) {
                 ReaderStateView.empty(
                     title: "暂无热点",

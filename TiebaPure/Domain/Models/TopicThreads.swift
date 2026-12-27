@@ -33,3 +33,32 @@ struct TopicThreadPage: Equatable, Sendable {
 enum TopicPagePolicy {
     static let pageSize = 20
 }
+
+/// A cursor which has already been consumed is an end marker, even if the
+/// server still claims has_more. Empty filtered pages offer manual continuation.
+struct TopicFeed {
+    private(set) var threads: [ThreadSummary] = []
+    private(set) var nextCursor = ""
+    private(set) var page = 0
+    private(set) var addedRows = false
+    private var visitedCursors: Set<String> = []
+    var hasMore: Bool { !nextCursor.isEmpty }
+
+    mutating func accept(_ result: TopicThreadPage, replacing: Bool) {
+        if replacing { self = TopicFeed() }
+        var seen = Set(threads.map(\.id))
+        let startCount = threads.count
+        for row in result.threads where row.id > 0 && seen.insert(row.id).inserted {
+            if TiebaContentFilter.shouldKeep(thread: row) { threads.append(row) }
+        }
+        addedRows = threads.count > startCount
+        let cursor = result.nextCursor.trimmingCharacters(in: .whitespacesAndNewlines)
+        nextCursor = result.hasMore && !cursor.isEmpty && visitedCursors.insert(cursor).inserted
+            ? cursor : ""
+        page += 1
+    }
+
+    mutating func applyBlocklist() {
+        threads.removeAll { !TiebaContentFilter.shouldKeep(thread: $0) }
+    }
+}
