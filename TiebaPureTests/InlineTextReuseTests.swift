@@ -60,6 +60,41 @@ final class InlineTextReuseTests: XCTestCase {
     }
 
     @MainActor
+    func testLateEmoticonKeepsSurroundingFontAndParagraphSpacing() throws {
+        let content = InlineContentText(
+            blocks: [.emoticon(code: "滑稽"), .text("换行前后的正文应保留设置的行距。"), .emoticon(code: "滑稽")],
+            style: .reply,
+            readerLineSpacing: .relaxed,
+            emoticonImageProvider: { _ in UIImage(systemName: "face.smiling") }
+        ).attributedString()
+        let font = try XCTUnwrap(content.attribute(.font, at: 1, effectiveRange: nil) as? UIFont)
+        let paragraph = try XCTUnwrap(content.attribute(.paragraphStyle, at: 1, effectiveRange: nil) as? NSParagraphStyle)
+        for index in [0, content.length - 1] {
+            XCTAssertNotNil(content.attribute(.attachment, at: index, effectiveRange: nil))
+            XCTAssertEqual(content.attribute(.font, at: index, effectiveRange: nil) as? UIFont, font)
+            XCTAssertEqual(content.attribute(.paragraphStyle, at: index, effectiveRange: nil) as? NSParagraphStyle, paragraph)
+        }
+    }
+
+    @MainActor
+    func testMeasuringPreviousRunReappliesItAfterInterveningArtworkChange() {
+        let view = InlineContentTextView()
+        let fallback = paragraph("表情[滑稽]出现在末尾")
+        let size = view.fittingSize(
+            width: 180, attributedText: fallback, renderID: 1,
+            maximumNumberOfLines: 0, lineBreakMode: .byWordWrapping
+        )
+        view.apply(attributedText: paragraph("另一段内容"), renderID: 2,
+                   maximumNumberOfLines: 0, lineBreakMode: .byWordWrapping)
+        let restored = view.fittingSize(
+            width: 180, attributedText: fallback, renderID: 1,
+            maximumNumberOfLines: 0, lineBreakMode: .byWordWrapping
+        )
+        XCTAssertEqual(restored, size)
+        XCTAssertEqual(view.textStorage.string, fallback.string)
+    }
+
+    @MainActor
     func testWidthChangeIsMeasuredSeparately() {
         let text = paragraph("换宽度必须重新测量。")
         let view = InlineContentTextView()

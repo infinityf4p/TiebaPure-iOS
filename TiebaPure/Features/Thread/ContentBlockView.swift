@@ -672,6 +672,10 @@ final class InlineContentTextView: UITextView {
             needsLayoutInvalidation = true
         }
         if needsLayoutInvalidation {
+            // A late artwork update may apply a new run between SwiftUI's
+            // fitting passes. A size hit must never leave that other run live.
+            cachedFittingText = nil
+            cachedFittingRenderID = nil
             invalidateLiveLayout()
         }
     }
@@ -1175,6 +1179,8 @@ struct InlineContentText: UIViewRepresentable {
                     maximumNumberOfLines: ThreadContentDisplayPolicy.maximumNumberOfLines(for: lineLimit),
                     lineBreakMode: ThreadContentDisplayPolicy.lineBreakMode(for: lineLimit)
                 )
+                // The placeholder and the image can wrap onto different lines.
+                textView.invalidateIntrinsicContentSize()
             }
         )
     }
@@ -1513,7 +1519,11 @@ struct InlineContentText: UIViewRepresentable {
         let size = min(style.emoticonSize, font.lineHeight)
         let baselineY = font.descender + max((font.lineHeight - size) / 2, 0)
         attachment.bounds = CGRect(x: 0, y: baselineY, width: size, height: size)
-        return NSAttributedString(attachment: attachment)
+        // Keep the paragraph style even when the attachment starts a line.
+        // A bare attachment can make TextKit use default spacing for that run.
+        var artworkAttributes = attributes
+        artworkAttributes[.attachment] = attachment
+        return NSAttributedString(string: "\u{FFFC}", attributes: artworkAttributes)
     }
 
     private var legacyPrefixParts: [PrefixPart] {
