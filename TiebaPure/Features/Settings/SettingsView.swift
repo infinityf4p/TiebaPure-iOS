@@ -7,6 +7,7 @@ struct SettingsView: View {
     @EnvironmentObject private var forumSignSettingsStore: ForumSignSettingsStore
     @EnvironmentObject private var forumSignCoordinator: ForumSignCoordinator
     @Environment(\.colorScheme) private var effectiveColorScheme
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     let account: Account?
 
     @State private var confirmsLogout = false
@@ -22,9 +23,17 @@ struct SettingsView: View {
             Section {
                 Picker("显示模式", selection: appearanceSelection) {
                     ForEach(AppAppearance.allCases) { appearance in
-                        Label(appearance.title, systemImage: appearance.systemImage)
-                            .tag(appearance)
-                            .accessibilityIdentifier("appearance-option-\(appearance.rawValue)")
+                        Group {
+                            if dynamicTypeSize.isAccessibilitySize {
+                                // Leave space for the inline picker's checkmark
+                                // without shrinking the selected system font.
+                                Text(appearance.title)
+                            } else {
+                                Label(appearance.title, systemImage: appearance.systemImage)
+                            }
+                        }
+                        .tag(appearance)
+                        .accessibilityIdentifier("appearance-option-\(appearance.rawValue)")
                     }
                 }
                 .pickerStyle(.inline)
@@ -39,7 +48,6 @@ struct SettingsView: View {
                     Spacer(minLength: TiebaPureTheme.Spacing.sm)
 
                     Text(effectiveAppearanceTitle)
-                        .foregroundStyle(.secondary)
                         .lineLimit(1)
                         .layoutPriority(1)
                         .accessibilityLabel("当前显示为\(effectiveAppearanceTitle)")
@@ -47,7 +55,7 @@ struct SettingsView: View {
                 }
                 .frame(maxWidth: .infinity)
             } footer: {
-                Text("选择后会立即应用；跟随系统会随 iPhone 的外观设置自动切换。")
+                Text("选择后立即生效。「跟随系统」会随设备外观自动切换。")
             }
 
             Section {
@@ -110,7 +118,7 @@ struct SettingsView: View {
                 } label: {
                     Label("诊断日志", systemImage: "doc.text.magnifyingglass")
                 }
-                .accessibilityHint("查看并导出首页推荐、热点和进吧等级的接口返回记录")
+                .accessibilityHint("查看或导出首页、话题、进吧和签到等操作的诊断摘要")
                 .accessibilityIdentifier("settings-diagnostics-entry")
             } header: {
                 Text("诊断")
@@ -248,8 +256,8 @@ struct SettingsView: View {
 
     private var diagnosticLogFooterText: String {
         if isDiagnosticLogEnabled {
-            return "记录接口返回和耗时，用于排查「内容不对」「等级不显示」「签到慢」这类问题。"
-                + "只保存在本机内存，退出应用或关闭记录即清空。"
+            return "记录请求结果、条目数、错误类型和耗时，帮助排查加载或签到问题。"
+                + "记录只保存在内存中，关闭记录即清空。分享前请检查导出内容。"
         }
         return "默认关闭。需要排查问题时，可临时开启并复现问题。"
     }

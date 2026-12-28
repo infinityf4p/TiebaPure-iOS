@@ -815,6 +815,7 @@ struct ThreadDetailView: View {
                 } label: {
                     Label("开启回帖", systemImage: "bubble.left")
                 }
+                .accessibilityIdentifier("thread-menu-enable-replies")
             }
             Button(action: copyThreadLink) {
                 Label("复制链接", systemImage: "doc.on.doc")
