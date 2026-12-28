@@ -67,12 +67,12 @@ struct UserRelationshipsView: View {
 
     var body: some View {
         Group {
-            if isLoading, didLoad == false {
+            if isLoading, users.isEmpty {
                 ReaderStateView.loading(loadingText)
             } else if let errorMessage, users.isEmpty {
                 ReaderStateScrollView(refresh: { await reload() }) {
                     ReaderStateView.error(message: errorMessage) {
-                        Task { await reload() }
+                        Task { await loadMore() }
                     }
                 }
             } else if users.isEmpty {
@@ -86,7 +86,7 @@ struct UserRelationshipsView: View {
                 }
             } else {
                 List {
-                    ForEach(users, id: \.self) { relationshipUser in
+                    ForEach(users.indexedRows, id: \.element) { index, relationshipUser in
                         Button {
                             openUser(relationshipUser)
                         } label: {
@@ -95,7 +95,7 @@ struct UserRelationshipsView: View {
                         .buttonStyle(.plain)
                         .accessibilityIdentifier(rowIdentifier(relationshipUser))
                         .onAppear {
-                            guard let index = users.firstIndex(of: relationshipUser),
+                            guard errorMessage == nil,
                                   PaginationPrefetchPolicy.shouldLoadMore(
                                     currentIndex: index,
                                     totalCount: users.count
@@ -219,7 +219,9 @@ struct UserRelationshipsView: View {
     }
 
     private func loadMore() async {
-        await loadMore(generation: requestGeneration, replacing: false)
+        // Only a new refresh resets the cursor. A retry after an empty or
+        // blocked page resumes the failed request without replaying page 1.
+        await loadMore(generation: requestGeneration, replacing: nextPage == 1)
     }
 
     private func loadMore(
@@ -276,16 +278,16 @@ struct UserRelationshipsView: View {
                 reconciledUsers = page.users
             }
             let visibleUsers = reconciledUsers.filter(TiebaContentFilter.shouldKeep(user:))
-            if replacing {
-                users = deduplicated(visibleUsers)
-            } else {
-                users = deduplicated(users + visibleUsers)
-            }
+            let previousCount = replacing ? 0 : users.count
+            users = deduplicated(replacing ? visibleUsers : users + visibleUsers)
             totalCount = page.totalCount
-            hasMore = page.hasMore
-            nextPage = max(page.currentPage, requestedPage) + 1
+            let next = TiebaPaginationPolicy.nextPage(
+                requestedPage: requestedPage, responseCurrentPage: page.currentPage
+            )
+            hasMore = page.hasMore && next != nil
+            nextPage = next ?? requestedPage
             continuation = LocallyFilteredPaginationPolicy.decision(
-                visibleItemCount: visibleUsers.count,
+                visibleItemCount: users.count - previousCount,
                 serverHasMore: hasMore,
                 consecutiveHiddenPageCount: consecutiveHiddenPageCount
             )

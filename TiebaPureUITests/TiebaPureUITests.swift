@@ -416,6 +416,63 @@ final class TiebaPureUITests: XCTestCase {
         XCTAssertFalse(app.buttons["me-user-profile-button"].exists)
     }
 
+    func testMessagesRetryOnlyTheFailedPageAfterAnEmptyPage() {
+        verifyAccountPageRetry(entry: "me-messages-entry", row: "message-row-reply-1001-2002")
+    }
+
+    func testRelationshipsRetryOnlyTheFailedPageAfterAnEmptyPage() {
+        verifyAccountPageRetry(entry: "followed-users-entry", row: "followed-user-row-1")
+    }
+
+    private func verifyAccountPageRetry(entry: String, row: String) {
+        let app = launchApp(scenario: "accountPaginationFailure", account: "loggedIn")
+        rootTab("我的", in: app).tap()
+        let button = app.buttons[entry]
+        XCTAssertTrue(waitForHittable(button, expected: true, timeout: 8))
+        button.tap()
+        let retry = app.buttons["重试"]
+        XCTAssertTrue(waitForHittable(retry, expected: true, timeout: 8))
+        retry.tap()
+        XCTAssertTrue(app.buttons[row].waitForExistence(timeout: 5))
+        XCTAssertFalse(retry.exists)
+    }
+
+    func testBlocklistSettingsAddCancelAndClearOnlyKeywords() {
+        let app = launchApp()
+        rootTab("我的", in: app).tap()
+        for id in ["app-settings-entry", "settings-blocklist-entry"] {
+            let entry = app.descendants(matching: .any)[id]
+            XCTAssertTrue(revealBySwipingUp(entry, in: app, maxSwipes: 6))
+            entry.tap()
+        }
+        for (kind, text) in [("keyword", "audit"), ("user", "alice")] {
+            let field = app.textFields["blocklist-\(kind)-field"]
+            XCTAssertTrue(waitForHittable(field, expected: true, timeout: 6))
+            field.tap()
+            field.typeText(text + "\n")
+            XCTAssertTrue(app.buttons["blocklist-\(kind)-clear"].waitForExistence(timeout: 5))
+        }
+        let clear = app.buttons["blocklist-keyword-clear"]
+        clear.tap()
+        let dialog = app.sheets.firstMatch
+        XCTAssertTrue(dialog.waitForExistence(timeout: 5))
+        if dialog.buttons["取消"].exists {
+            dialog.buttons["取消"].tap()
+        } else {
+            // Some systems present an anchored popover with no Cancel action.
+            app.coordinate(withNormalizedOffset: CGVector(dx: 0.04, dy: 0.55)).tap()
+        }
+        XCTAssertTrue(dialog.waitForNonExistence(timeout: 5))
+        XCTAssertTrue(waitForHittable(clear, expected: true, timeout: 5))
+        clear.tap()
+        let confirm = dialog.buttons["清空"]
+        XCTAssertTrue(confirm.waitForExistence(timeout: 5))
+        confirm.tap()
+        XCTAssertTrue(app.staticTexts["blocklist-keyword-empty"].waitForExistence(timeout: 5))
+        XCTAssertFalse(clear.exists)
+        XCTAssertTrue(app.buttons["blocklist-user-clear"].exists)
+    }
+
     func testMessagesGuestPromptAndLoggedInFixtureJourney() {
         var app = launchApp()
         rootTab("我的", in: app).tap()

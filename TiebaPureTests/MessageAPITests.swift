@@ -142,6 +142,13 @@ final class MessageAPITests: XCTestCase {
         )
     }
 
+    func testMessagePaginationStopsAtThePageNumberLimit() {
+        let page = MessagesPage(items: [], currentPage: Int(Int32.max), hasMore: true)
+        let result = MessagePaginationPolicy.state(after: page, requestedPage: 3)
+        XCTAssertFalse(result.hasMore)
+        XCTAssertEqual(result.nextPage, 3)
+    }
+
     func testMessagesTreatsMissingSelectedListFieldAsEmpty() async throws {
         let api = makeAPI { _ in
             Data(#"{"error_code":0,"error_msg":"success","at_list":[]}"#.utf8)
