@@ -2756,8 +2756,6 @@ private final class FullScreenZoomImageController: UIViewController,
     private let resolvedImageView = UIImageView()
     private let activityIndicator = UIActivityIndicatorView(style: .large)
     private let retryButton = UIButton(type: .system)
-    private let zoomDiagnosticsProxy = UIView()
-    private let renderProbeDiagnosticsProxy = UIView()
     private let primaryURL: URL?
     private let fallbackURL: URL?
     private let originalURL: URL?
@@ -2784,6 +2782,9 @@ private final class FullScreenZoomImageController: UIViewController,
     private var didResolveAutomaticPreview = false
     private var lastReportedZoomed = false
     private var lastAccessibilityPercentage = 100
+    #if DEBUG
+    private lazy var zoomDiagnosticsProxy = UIView()
+    private lazy var renderProbeDiagnosticsProxy = UIView()
     private var zoomGestureStartTime: CFTimeInterval?
     private var firstZoomCallbackMilliseconds: Double?
     private var previousZoomCallbackTime: CFTimeInterval?
@@ -2799,6 +2800,7 @@ private final class FullScreenZoomImageController: UIViewController,
     private var renderProbeFrameCount = 0
     private var isRunningRenderProbe = false
     private var didScheduleAutomaticRenderProbe = false
+    #endif
     private lazy var dismissPanGestureRecognizer = MediaPreviewDismissPanGestureRecognizer(
         target: self,
         action: #selector(handleDismissPan(_:))
@@ -2969,6 +2971,7 @@ private final class FullScreenZoomImageController: UIViewController,
             retryButton.heightAnchor.constraint(greaterThanOrEqualToConstant: 44)
         ])
 
+        #if DEBUG
         if ProcessInfo.processInfo.arguments.contains("UITEST_ZOOM_DIAGNOSTICS") {
             zoomDiagnosticsProxy.frame = CGRect(x: 0, y: 0, width: 1, height: 1)
             zoomDiagnosticsProxy.backgroundColor = .clear
@@ -2989,6 +2992,7 @@ private final class FullScreenZoomImageController: UIViewController,
             renderProbeDiagnosticsProxy.accessibilityValue = "等待测试"
             rootView.addSubview(renderProbeDiagnosticsProxy)
         }
+        #endif
 
         configureAccessibility()
 
@@ -3036,6 +3040,7 @@ private final class FullScreenZoomImageController: UIViewController,
         reportResolvedImageLayoutIfPossible()
     }
 
+    #if DEBUG
     override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
         guard zoomDiagnosticsProxy.superview != nil,
@@ -3046,6 +3051,7 @@ private final class FullScreenZoomImageController: UIViewController,
             self.startRenderProbe()
         }
     }
+    #endif
 
     func viewForZooming(in scrollView: UIScrollView) -> UIView? {
         zoomContentView
@@ -3059,6 +3065,7 @@ private final class FullScreenZoomImageController: UIViewController,
         if coordinatesWithParentPager {
             scrollView.panGestureRecognizer.isEnabled = true
         }
+        #if DEBUG
         if zoomDiagnosticsProxy.superview != nil {
             zoomGestureStartTime = CACurrentMediaTime()
             firstZoomCallbackMilliseconds = nil
@@ -3067,12 +3074,15 @@ private final class FullScreenZoomImageController: UIViewController,
             zoomCallbackCount = 0
             updateZoomDiagnosticsValue()
         }
+        #endif
     }
 
     func scrollViewDidZoom(_ scrollView: UIScrollView) {
+        #if DEBUG
         if isRunningRenderProbe == false {
             recordZoomCallback()
         }
+        #endif
         updateZoomState(updatesAccessibility: UIAccessibility.isVoiceOverRunning)
     }
 
@@ -3101,10 +3111,12 @@ private final class FullScreenZoomImageController: UIViewController,
     func updateAccessibility(imageIndex: Int) {
         self.imageIndex = imageIndex
         configureAccessibility()
+        #if DEBUG
         if zoomDiagnosticsProxy.superview != nil {
             updateZoomDiagnosticsValue()
             renderProbeDiagnosticsProxy.accessibilityIdentifier = "full-screen-image-render-probe-result-\(imageIndex)"
         }
+        #endif
     }
 
     func reportResolvedImageLayoutIfPossible() {
@@ -3127,8 +3139,10 @@ private final class FullScreenZoomImageController: UIViewController,
     }
 
     func prepareForRemoval() {
+        #if DEBUG
         renderProbeDisplayLink?.invalidate()
         renderProbeDisplayLink = nil
+        #endif
         loadTask?.cancel()
         loadTask = nil
         highResolutionLoadTask?.cancel()
@@ -3142,6 +3156,7 @@ private final class FullScreenZoomImageController: UIViewController,
         currentIndexCancellable = nil
     }
 
+    #if DEBUG
     private func startRenderProbe() {
         guard isRunningRenderProbe == false else { return }
         renderProbeDisplayLink?.invalidate()
@@ -3220,6 +3235,7 @@ private final class FullScreenZoomImageController: UIViewController,
             "maxWork=\(Int(renderProbeMaximumWorkMilliseconds.rounded()))"
         ].joined(separator: ";")
     }
+    #endif
 
     @objc private func retryLoading() {
         startLoading(force: true)
@@ -3650,8 +3666,10 @@ private final class FullScreenZoomImageController: UIViewController,
     }
 
     private func performDoubleTapZoom(centeredAt requestedLocation: CGPoint? = nil) {
+        #if DEBUG
         doubleTapCount += 1
         updateZoomDiagnosticsValue()
+        #endif
         let targetScale = FullScreenImageZoomPolicy.doubleTapTarget(
             currentScale: scrollView.zoomScale
         )
@@ -3784,6 +3802,7 @@ private final class FullScreenZoomImageController: UIViewController,
             : "双指捏合或双击放大，轻点、首图右划或上下拖动返回来源页面"
     }
 
+    #if DEBUG
     private func recordZoomCallback() {
         guard zoomDiagnosticsProxy.superview != nil else { return }
         let now = CACurrentMediaTime()
@@ -3814,6 +3833,7 @@ private final class FullScreenZoomImageController: UIViewController,
             "doubleTaps=\(doubleTapCount)"
         ].joined(separator: ";")
     }
+    #endif
 }
 
 /// Keep the image canvas edge-to-edge when the window has a sidebar on one

@@ -110,6 +110,7 @@ if ! /usr/libexec/PlistBuddy -c "Print :CFBundleIconFiles" "$BUNDLE/Info.plist" 
     -c "Add :CFBundleIconFiles:0 string AppIcon60x60" "$BUNDLE/Info.plist"
 fi
 /usr/bin/plutil -lint "$BUNDLE/Info.plist" >/dev/null
+python3 -B "$ROOT/scripts/verify_release_contents.py" "$BUNDLE"
 
 (cd "$PACKAGE_ROOT" && /usr/bin/zip -qry "$OUTPUT" Payload)
 
