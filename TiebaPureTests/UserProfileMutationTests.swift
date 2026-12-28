@@ -6,17 +6,20 @@ import os
 final class UserProfileMutationTests: XCTestCase {
     func testLiveReadExactThreadDetail() async throws {
         let environment = ProcessInfo.processInfo.environment
-        guard environment["TIEBAPURE_RUN_LIVE_ACCOUNT_DELETE"] == "1" else {
+        // A read must never require enabling the destructive test suite.
+        let preflight = environment["TIEBAPURE_RUN_LIVE_ACCOUNT_DELETE"] == "1"
+        guard environment["TIEBAPURE_RUN_LIVE_ACCOUNT_READ"] == "1" || preflight else {
             throw XCTSkip("真实账号帖子详情预检仅在显式启用时运行。")
         }
-        guard let threadIDText = environment["TIEBAPURE_LIVE_DELETE_THREAD_ID"],
+        let threadKey = preflight ? "TIEBAPURE_LIVE_DELETE_THREAD_ID" : "TIEBAPURE_LIVE_READ_THREAD_ID"
+        guard let threadIDText = environment[threadKey],
               let threadID = Int64(threadIDText),
               threadID > 0 else {
             XCTFail("真实账号帖子详情预检缺少精确主题 ID。")
             return
         }
-        let forumID = environment["TIEBAPURE_LIVE_DELETE_FORUM_ID"]
-            .flatMap(Int64.init)
+        let forumKey = preflight ? "TIEBAPURE_LIVE_DELETE_FORUM_ID" : "TIEBAPURE_LIVE_READ_FORUM_ID"
+        let forumID = environment[forumKey].flatMap(Int64.init)
 
         let accountStore = AccountStore(service: KeychainAccountStoreService())
         let loadedAccount = try await accountStore.load()
@@ -32,16 +35,20 @@ final class UserProfileMutationTests: XCTestCase {
             )
             XCTAssertEqual(page.thread.id, threadID)
         } catch {
-            XCTFail("精确帖子详情读取失败：\(String(reflecting: error))")
+            XCTFail("精确帖子详情读取失败：\(type(of: error))")
         }
     }
 
     func testLiveReadExactOwnThreadVisibility() async throws {
         let environment = ProcessInfo.processInfo.environment
-        guard environment["TIEBAPURE_RUN_LIVE_ACCOUNT_DELETE"] == "1" else {
-            throw XCTSkip("真实账号删除预检仅在显式启用时运行。")
+        let preflight = environment["TIEBAPURE_RUN_LIVE_ACCOUNT_DELETE"] == "1"
+        let readOwnPost = environment["TIEBAPURE_RUN_LIVE_ACCOUNT_READ"] == "1"
+            && environment["TIEBAPURE_LIVE_READ_OWN_THREAD_ID"] != nil
+        guard preflight || readOwnPost else {
+            throw XCTSkip("仅在指定本账号的测试帖后检查可见性。")
         }
-        guard let threadIDText = environment["TIEBAPURE_LIVE_DELETE_THREAD_ID"],
+        let threadKey = preflight ? "TIEBAPURE_LIVE_DELETE_THREAD_ID" : "TIEBAPURE_LIVE_READ_OWN_THREAD_ID"
+        guard let threadIDText = environment[threadKey],
               let threadID = Int64(threadIDText),
               threadID > 0 else {
             XCTFail("真实账号删除预检缺少精确主题 ID。")

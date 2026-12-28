@@ -29,7 +29,6 @@ final class TiebaPostingBootstrapTests: XCTestCase {
         let account = try XCTUnwrap(loadedAccount)
         let bdussBytes = account.bduss.utf8.count
         let stokenBytes = account.stoken.utf8.count
-        print("TIEBAPURE_LIVE_CREDENTIAL_SHAPE bduss_bytes=\(bdussBytes) stoken_bytes=\(stokenBytes)")
         XCTAssertEqual(bdussBytes, 192, "发布协议要求 192 字节的传统 BDUSS。")
         XCTAssertEqual(stokenBytes, 64, "发布协议要求 64 字节的 STOKEN。")
     }
@@ -53,7 +52,6 @@ final class TiebaPostingBootstrapTests: XCTestCase {
         )))
 
         let tbs = try await api.strictlyRefreshedPostingTBS(for: account)
-        print("TIEBAPURE_LIVE_POSTING_TBS tbs_bytes=\(tbs.utf8.count)")
         XCTAssertFalse(tbs.isEmpty)
     }
 

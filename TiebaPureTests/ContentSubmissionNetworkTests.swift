@@ -491,7 +491,8 @@ final class ContentSubmissionNetworkIntegrationTests: XCTestCase {
     func testStrictPostingTBSRefreshUsesSignedClientLoginInsteadOfWebEndpoint() async throws {
         for payload in [
             #"{"error_code":"0","anti":{"tbs":" fresh-tbs "}}"#,
-            #"{"error_code":0,"anti":{"tbs":"fresh-tbs"}}"#
+            #"{"error_code":0,"anti":{"tbs":"fresh-tbs"}}"#,
+            #"{"error_code":0,"user":{"id":42},"anti":{"tbs":"fresh-tbs"}}"#
         ] {
             let harness = makeAPI(mode: .tbsResponse(Data(payload.utf8)))
             defer { SubmissionURLProtocol.remove(id: harness.id) }
@@ -535,6 +536,23 @@ final class ContentSubmissionNetworkIntegrationTests: XCTestCase {
                 XCTAssertEqual(error, .sessionExpired)
             } catch {
                 XCTFail("Unexpected error: \(error)")
+            }
+            XCTAssertEqual(SubmissionURLProtocol.paths(id: harness.id), ["/c/s/login"])
+        }
+    }
+
+    func testPostingPreflightRejectsInvalidOrDifferentIdentityBeforeSending() async {
+        for uid in ["0", "invalid", "43"] {
+            let payload = Data(#"{"error_code":0,"user":{"id":"\#(uid)"},"anti":{"tbs":"new"}}"#.utf8)
+            let harness = makeAPI(mode: .tbsResponse(payload))
+            defer { SubmissionURLProtocol.remove(id: harness.id) }
+            do {
+                _ = try await harness.api.submitContent(account: Self.account, request: Self.textReply)
+                XCTFail("A different user's preflight must stop the submission")
+            } catch let error as ContentSubmissionError {
+                XCTAssertEqual(error, .sessionExpired)
+            } catch {
+                XCTFail("Unexpected error: \(type(of: error))")
             }
             XCTAssertEqual(SubmissionURLProtocol.paths(id: harness.id), ["/c/s/login"])
         }

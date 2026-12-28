@@ -1248,8 +1248,14 @@ final class TiebaPureUITests: XCTestCase {
         }
 
         let mode = environment["TIEBAPURE_LIVE_ACCOUNT_MODE"] ?? "read"
-        let forumName = environment["TIEBAPURE_LIVE_FORUM"]
-            ?? "洗个头脱了四五百根怎么了"
+        guard ["read", "write", "resume", "resumeSubpost", "cleanup"].contains(mode) else {
+            return XCTFail("未知的真实账号测试模式。")
+        }
+        let forumName = environment["TIEBAPURE_LIVE_FORUM"]?
+            .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        guard mode != "write" || !forumName.isEmpty else {
+            return XCTFail("发布测试必须显式指定测试吧。")
+        }
         let token = environment["TIEBAPURE_LIVE_TEST_TOKEN"]
             ?? String(UUID().uuidString.prefix(8))
         let title = environment["TIEBAPURE_LIVE_THREAD_TITLE"]
@@ -1307,10 +1313,24 @@ final class TiebaPureUITests: XCTestCase {
             XCTAssertTrue(followedForums.waitForExistence(timeout: 10))
             followedForums.tap()
 
+            if mode == "read" {
+                let row = forumName.isEmpty
+                    ? app.buttons.matching(identifier: "followed-forum-row").firstMatch
+                    : app.buttons.matching(NSPredicate(format: "label CONTAINS %@", forumName)).firstMatch
+                guard row.waitForExistence(timeout: 20) else {
+                    return XCTFail("未找到可查看的关注吧。")
+                }
+                row.tap()
+                // Posting is off by default. Do not enable it just to test navigation.
+                XCTAssertTrue(app.buttons["forum-more-menu"].waitForExistence(timeout: 15))
+                XCTAssertTrue(app.buttons["forum-follow-button"].exists)
+                return
+            }
+
             let targetForum = app.buttons.matching(
                 NSPredicate(format: "label CONTAINS %@", forumName)
             ).firstMatch
-            XCTAssertTrue(targetForum.waitForExistence(timeout: 20), "未找到真实账号测试吧：\(forumName)")
+            XCTAssertTrue(targetForum.waitForExistence(timeout: 20), "未找到指定的测试吧。")
             targetForum.tap()
 
             let resolvedForumNavigationBar = app.navigationBars.matching(
