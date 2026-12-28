@@ -5675,21 +5675,28 @@ final class TiebaPureUITests: XCTestCase {
         guard UIAccessibility.isReduceMotionEnabled else {
             throw XCTSkip("仅在已启用 Reduce Motion 的设备矩阵中运行。")
         }
+        // Leave animation enabled in the app so the system preference is the
+        // only reason for the indicator to stop rotating.
         let app = launchApp(
-            additionalArguments: ["UITEST_EXTENDED_REFRESH_ANIMATION"]
+            scenario: "refreshUpdate",
+            additionalArguments: ["UITEST_EXTENDED_REFRESH_ANIMATION"],
+            disableAnimations: false
         )
         let firstRow = threadRows(in: app).firstMatch
         XCTAssertTrue(firstRow.waitForExistence(timeout: 8))
-
-        let start = firstRow.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.15))
-        let end = firstRow.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 1.35))
-        start.press(forDuration: 0.1, thenDragTo: end)
+        XCTAssertTrue(waitForHittable(app.buttons["home-search-button"], expected: true, timeout: 5))
+        // Drag in the app's stable coordinate space. A target beyond the
+        // bottom of a moving row depends on both its height and its offset.
+        let start = app.coordinate(withNormalizedOffset: .zero).withOffset(
+            CGVector(dx: app.frame.width / 2, dy: firstRow.frame.minY - app.frame.minY + 36)
+        )
+        start.press(forDuration: 0.1, thenDragTo: start.withOffset(CGVector(dx: 0, dy: 144)))
 
         let indicator = app.descendants(matching: .any)["home-refresh-animation"]
-        XCTAssertTrue(
-            indicator.waitForExistence(timeout: 2),
-            "Reduce Motion 下仍应显示与下拉阶段相同的灰色加载符号"
-        )
+        guard indicator.waitForExistence(timeout: 2) else {
+            XCTFail("减弱动态效果开启时仍应显示灰色加载符号")
+            return
+        }
         let initialFrame = indicator.frame
         let initialImage = indicator.screenshot().image
         RunLoop.current.run(until: Date().addingTimeInterval(0.35))
