@@ -1162,6 +1162,32 @@ final class TiebaPureUITests: XCTestCase {
         XCTAssertFalse(app.textViews["正文内容"].exists)
     }
 
+    func testGuestCanFindReplySettingFromThreadMenuAndStillNeedsLogin() {
+        let app = launchApp()
+        openFirstThread(in: app)
+        let entry = app.buttons["thread-compose-reply-button"]
+        XCTAssertFalse(entry.exists)
+        app.swipeUp()
+        let more = app.buttons["更多"]
+        // iOS 18 can mark the menu wrapper as non-hittable. Exercise the
+        // actual toolbar action and require its menu to become interactive.
+        XCTAssertTrue(more.waitForExistence(timeout: 5))
+        more.tap()
+        XCTAssertTrue(app.buttons["复制链接"].waitForExistence(timeout: 5))
+        let enable = app.buttons["thread-menu-enable-replies"]
+        XCTAssertTrue(enable.waitForExistence(timeout: 5))
+        attachScreenshot(named: "fixture-reply-menu")
+        enable.tap()
+        let consent = app.alerts["开启回帖？"]
+        XCTAssertTrue(consent.waitForExistence(timeout: 5))
+        consent.buttons["开启回帖"].tap()
+        XCTAssertTrue(waitForHittable(entry, expected: true, timeout: 5))
+        entry.tap()
+        let message = app.alerts["提示"].staticTexts["登录后才能回复帖子。"]
+        XCTAssertTrue(message.waitForExistence(timeout: 5))
+        XCTAssertFalse(app.textViews["正文内容"].exists)
+    }
+
     func testEnabledReplySettingShowsHittableThreadEntry() {
         let app = launchApp(
             account: "loggedIn",
@@ -4688,7 +4714,10 @@ final class TiebaPureUITests: XCTestCase {
         source.tap()
         let original = app.buttons["view-original-image"]
         let indicator = app.staticTexts["image-page-indicator"]
-        for index in 0...1 {
+        // Cross the three-controller residency window and return to both
+        // evicted pages. Their original-image state must become usable again.
+        let path = [0, 1, 2, 3, 2, 1, 0]
+        for (step, index) in path.enumerated() {
             let page = XCTNSPredicateExpectation(
                 predicate: NSPredicate(format: "label == %@", "第\(index + 1)张，共4张"), object: indicator
             )
@@ -4697,7 +4726,16 @@ final class TiebaPureUITests: XCTestCase {
                 predicate: NSPredicate(format: "label == %@", "原图已加载"), object: original
             )
             XCTAssertEqual(XCTWaiter.wait(for: [loaded], timeout: 8), .completed)
-            if index == 0 { app.images["full-screen-image-zoom-surface-0"].swipeLeft() }
+            let surface = app.images["full-screen-image-zoom-surface-\(index)"]
+            XCTAssertTrue(surface.waitForExistence(timeout: 5))
+            XCTAssertEqual(surface.frame.midX, app.frame.midX, accuracy: 1)
+            if step + 1 < path.count {
+                if path[step + 1] > index {
+                    surface.swipeLeft()
+                } else {
+                    surface.swipeRight()
+                }
+            }
         }
         attachScreenshot(named: "automatic-original")
         dismissFullScreenImageBySingleTap(in: app)
@@ -5080,9 +5118,13 @@ final class TiebaPureUITests: XCTestCase {
             "UITEST_IMAGE_VIEWER",
             "UITEST_IMAGE_VIEWER_MULTIPLE"
         ])
-        XCTAssertTrue(
-            app.staticTexts["image-page-indicator"].waitForExistence(timeout: 8)
-        )
+        let reopened = app.staticTexts["image-page-indicator"]
+        guard reopened.waitForExistence(timeout: 8) else {
+            attachScreenshot(named: "fixture-gallery-relaunch-incomplete")
+            return XCTFail("重新启动后第一次点击缩略图没有打开图库")
+        }
+        XCTAssertEqual(reopened.label, "第1张，共2张")
+        XCTAssertTrue(app.images["full-screen-image-zoom-surface-0"].waitForExistence(timeout: 5))
         let verticalStart = app.coordinate(
             withNormalizedOffset: CGVector(dx: 0.5, dy: 0.3)
         )
@@ -5238,10 +5280,14 @@ final class TiebaPureUITests: XCTestCase {
         )
     }
 
-    private func startFixtureMovie(_ name: String) throws -> XCUIApplication {
+    private func startFixtureMovie(
+        _ name: String,
+        waitForForeground: Bool = false
+    ) throws -> XCUIApplication {
         let url = try XCTUnwrap(Bundle(for: Self.self).url(forResource: "reader-" + name, withExtension: "mp4"))
         let app = launchApp(
-            additionalArguments: ["UITEST_READER_MEDIA_POLICY", "UITEST_VIDEO_PREVIEW_HERO"],
+            additionalArguments: ["UITEST_READER_MEDIA_POLICY", "UITEST_VIDEO_PREVIEW_HERO"]
+                + (waitForForeground ? ["UITEST_VIDEO_WAIT_FOR_FOREGROUND"] : []),
             additionalEnvironment: ["TIEBAPURE_FIXTURE_MOVIE": try Data(contentsOf: url).base64EncodedString()],
             disableAnimations: false
         )
@@ -5253,6 +5299,13 @@ final class TiebaPureUITests: XCTestCase {
         cover.tap()
         let player = app.descendants(matching: .any)["full-screen-video-player"]
         XCTAssertTrue(player.waitForExistence(timeout: 8))
+        if waitForForeground {
+            XCTAssertTrue(app.buttons["video-unavailable-close"].waitForExistence(timeout: 5))
+            XCUIDevice.shared.press(.home)
+            XCTAssertTrue(app.wait(for: .runningBackground, timeout: 8))
+            app.activate()
+            XCTAssertTrue(app.wait(for: .runningForeground, timeout: 8))
+        }
         XCTAssertTrue(app.descendants(matching: .any)["video-loading-indicator"].waitForNonExistence(timeout: 8))
         XCTAssertFalse(app.descendants(matching: .any)["video-playback-failure"].exists)
         return app
@@ -5274,6 +5327,23 @@ final class TiebaPureUITests: XCTestCase {
         XCTAssertFalse(app.buttons["video-unavailable-close"].exists)
     }
 
+    func testBackgroundingDuringVideoPreparationCancelsAutoplay() throws {
+        let app = try startFixtureMovie("wide", waitForForeground: true)
+        let player = app.descendants(matching: .any)["full-screen-video-player"]
+        let play = playerButton(["Play", "播放"], in: app)
+        let pause = playerButton(["Pause", "暂停"], in: app)
+        XCTAssertTrue(app.buttons["video-unavailable-close"].waitForNonExistence(timeout: 6))
+        if !play.exists && !pause.exists {
+            player.coordinate(withNormalizedOffset: CGVector(dx: 0.52, dy: 0.32)).tap()
+        }
+        XCTAssertFalse(pause.exists, "下载期间切到后台，返回后不应自动播放")
+        guard waitForHittable(play, expected: true, timeout: 5) else {
+            return XCTFail("下载完成后应由用户手动开始播放")
+        }
+        play.tap()
+        XCTAssertTrue(pause.waitForExistence(timeout: 4))
+    }
+
     func testWideMovieControlsAndRotation() throws {
         let app = try startFixtureMovie("wide")
         pauseFixture(app)
@@ -5283,8 +5353,10 @@ final class TiebaPureUITests: XCTestCase {
         let play = playerButton(["Play", "播放"], in: app)
         guard waitForHittable(play, expected: true, timeout: 5) else { return XCTFail("旋转后暂停状态丢失") }
         let player = app.descendants(matching: .any)["full-screen-video-player"]
-        guard let rotated = waitForStableFrame(of: player) else { return XCTFail("播放器旋转后没有稳定") }
-        XCTAssertGreaterThan(rotated.width, rotated.height)
+        guard let rotated = waitForStableFrame(of: player, matching: { $0.width > $0.height }) else {
+            attachScreenshot(named: "fixture-video-rotation-incomplete")
+            return XCTFail("播放器没有完成横屏布局")
+        }
         XCTAssertEqual(play.frame.midX, rotated.midX, accuracy: 4)
         attachScreenshot(named: "fixture-video-wide-landscape")
         let advance = playerButton(["go forward 10 seconds", "快进10秒", "快进 10 秒", "前进10秒"], in: app)
@@ -5307,10 +5379,15 @@ final class TiebaPureUITests: XCTestCase {
         let player = app.descendants(matching: .any)["full-screen-video-player"]
         let frame = player.frame
         let start = player.coordinate(withNormalizedOffset: CGVector(dx: 0.42, dy: 0.32))
-        start.press(forDuration: 0.15, thenDragTo: start.withOffset(CGVector(dx: 45, dy: 0)), withVelocity: .slow, thenHoldForDuration: 0.2)
-        guard let restored = waitForStableFrame(of: player) else { return XCTFail("短拖动后播放器没有复位") }
-        XCTAssertEqual(restored.midX, frame.midX, accuracy: 1)
-        XCTAssertEqual(restored.midY, frame.midY, accuracy: 1)
+        for offset in [CGVector(dx: 45, dy: 0), CGVector(dx: 0, dy: 90)] {
+            start.press(
+                forDuration: 0.15, thenDragTo: start.withOffset(offset),
+                withVelocity: .slow, thenHoldForDuration: 0.2
+            )
+            guard let restored = waitForStableFrame(of: player) else { return XCTFail("短拖动后播放器没有复位") }
+            XCTAssertEqual(restored.midX, frame.midX, accuracy: 1)
+            XCTAssertEqual(restored.midY, frame.midY, accuracy: 1)
+        }
         player.swipeDown(velocity: .slow)
         XCTAssertTrue(waitForHittable(app.buttons["播放视频"], expected: true, timeout: 5))
     }
@@ -5329,12 +5406,18 @@ final class TiebaPureUITests: XCTestCase {
         retry.tap()
         addTeardownBlock { XCUIDevice.shared.orientation = .portrait }
         XCUIDevice.shared.orientation = .landscapeRight
-        XCTAssertTrue(waitForHittable(retry, expected: true, timeout: 6))
-        XCTAssertTrue(close.isHittable)
-        assertMinimumTapTarget(close)
-        assertMinimumTapTarget(retry)
-        XCTAssertFalse(close.frame.intersects(retry.frame))
+        let player = app.descendants(matching: .any)["full-screen-video-player"]
+        guard let rotated = waitForStableFrame(of: player, matching: { $0.width > $0.height }) else {
+            attachScreenshot(named: "fixture-video-retry-rotation-incomplete")
+            return XCTFail("视频失败页没有完成横屏布局")
+        }
         attachScreenshot(named: "fixture-video-retry-ax")
+        for button in [retry, close] {
+            XCTAssertTrue(waitForHittable(button, expected: true, timeout: 6))
+            assertMinimumTapTarget(button)
+            XCTAssertTrue(rotated.insetBy(dx: -1, dy: -1).contains(button.frame))
+        }
+        XCTAssertFalse(close.frame.intersects(retry.frame))
         close.tap()
         XCTAssertTrue(app.descendants(matching: .any)["full-screen-video-player"].waitForNonExistence(timeout: 8))
     }
@@ -5351,7 +5434,8 @@ final class TiebaPureUITests: XCTestCase {
             return XCTFail("视频封面初始布局没有稳定")
         }
 
-        for cycle in 1...2 {
+        let cycles = UIDevice.current.userInterfaceIdiom == .pad ? 5 : 2
+        for cycle in 1...cycles {
             video.tap()
             let player = app.descendants(matching: .any)["full-screen-video-player"]
             XCTAssertTrue(
@@ -5371,10 +5455,10 @@ final class TiebaPureUITests: XCTestCase {
                 attachScreenshot(named: "fixture-video-failure")
             }
             player.swipeDown(velocity: .slow)
-            XCTAssertTrue(
-                waitForHittable(video, expected: true, timeout: 5),
-                "第\(cycle)次关闭后视频封面没有恢复交互"
-            )
+            guard waitForHittable(video, expected: true, timeout: 5) else {
+                attachScreenshot(named: "fixture-video-dismiss-incomplete-\(cycle)")
+                return XCTFail("第\(cycle)次关闭后视频封面没有恢复交互")
+            }
             guard let restoredFrame = waitForStableFrame(of: video) else {
                 return XCTFail("第\(cycle)次关闭后视频封面布局没有稳定")
             }
@@ -5495,7 +5579,10 @@ final class TiebaPureUITests: XCTestCase {
         let pager = app.descendants(matching: .any)["full-screen-image-pager"]
         XCTAssertTrue(pager.waitForExistence(timeout: 8))
         XCUIDevice.shared.orientation = .landscapeLeft
-        XCTAssertTrue(pager.exists)
+        guard waitForStableFrame(of: pager, matching: { $0.width > $0.height }) != nil else {
+            attachScreenshot(named: "fixture-gallery-rotation-incomplete")
+            return XCTFail("图片预览没有完成横屏布局")
+        }
         attachScreenshot(named: "landscape-gallery")
         dismissFullScreenImageBySingleTap(in: app)
         attachScreenshot(named: "landscape-home-after-image")
@@ -5512,6 +5599,10 @@ final class TiebaPureUITests: XCTestCase {
 
         XCTAssertTrue(threadRows(in: app).firstMatch.waitForExistence(timeout: 8))
         XCTAssertTrue(waitForHittable(rootTab("首页", in: app), expected: true, timeout: 5))
+        guard waitForStableFrame(of: app, matching: { $0.width > $0.height }) != nil else {
+            attachScreenshot(named: "fixture-home-rotation-incomplete")
+            return XCTFail("首页没有完成横屏布局")
+        }
         attachScreenshot(named: "fixture-landscape-home")
 
         let searchField = openGlobalSearch(in: app)
@@ -5619,6 +5710,20 @@ final class TiebaPureUITests: XCTestCase {
 
         assertAppearanceHeaderLayout(in: app)
         attachScreenshot(named: "fixture-settings-appearance-header-axxxl")
+        let system = appearanceOption("跟随系统", in: app)
+        let light = appearanceOption("浅色", in: app)
+        let dark = appearanceOption("深色", in: app)
+        XCTAssertTrue(light.waitForExistence(timeout: 5))
+        XCTAssertTrue(dark.waitForExistence(timeout: 5))
+        for option in [system, light, dark] {
+            assertMinimumTapTarget(option)
+            XCTAssertEqual(option.frame.height, light.frame.height, accuracy: 3)
+        }
+        dark.tap()
+        XCTAssertTrue(waitForAppearance("深色", in: app))
+        XCTAssertTrue(dark.isSelected)
+        XCTAssertEqual(system.frame.height, dark.frame.height, accuracy: 3)
+        attachScreenshot(named: "fixture-settings-dark-axxxl")
     }
 
     func testReadingSettingsPersistAndApplyToNewThreadAndManualMedia() {
@@ -6193,11 +6298,11 @@ final class TiebaPureUITests: XCTestCase {
         for control in [latestMenu, featured] {
             XCTAssertTrue(control.waitForExistence(timeout: 5))
             XCTAssertTrue(waitForHittable(control, expected: true, timeout: 5))
-            XCTAssertGreaterThanOrEqual(control.frame.height, 44)
+            assertMinimumTapTarget(control)
         }
         let categoryPicker = app.otherElements["forum-category-picker"]
         XCTAssertTrue(categoryPicker.waitForExistence(timeout: 5))
-        XCTAssertGreaterThanOrEqual(categoryPicker.frame.height, 44)
+        assertMinimumTapTarget(categoryPicker)
         XCTAssertLessThanOrEqual(
             categoryPicker.frame.height,
             46,
@@ -6447,7 +6552,11 @@ final class TiebaPureUITests: XCTestCase {
             throw XCTSkip("仅在 iPad 设备矩阵中运行。")
         }
         let app = launchApp()
-        rootTab("进吧", in: app).tap()
+        // The top tab strip can appear while the split view is still being installed.
+        XCTAssertTrue(threadRows(in: app).firstMatch.waitForExistence(timeout: 8))
+        let forums = rootTab("进吧", in: app)
+        XCTAssertTrue(waitForHittable(forums, expected: true, timeout: 5))
+        forums.tap()
 
         let forumField = app.textFields["输入吧名"]
         XCTAssertTrue(forumField.waitForExistence(timeout: 8))
@@ -6530,6 +6639,8 @@ final class TiebaPureUITests: XCTestCase {
         if additionalArguments.contains("UITEST_IMAGE_VIEWER") {
             // Present from an interactive window, just as a reader does.
             let source = app.buttons["image-viewer-source-image"]
+            XCTAssertTrue(app.wait(for: .runningForeground, timeout: 8))
+            XCTAssertNotNil(waitForStableFrame(of: source))
             XCTAssertTrue(waitForHittable(source, expected: true, timeout: 8))
             if additionalArguments.contains("UICTContentSizeCategoryAccessibilityXXXL") {
                 let capture = XCUIScreen.main.screenshot()
@@ -6602,7 +6713,8 @@ final class TiebaPureUITests: XCTestCase {
         of element: XCUIElement,
         timeout: TimeInterval = 10,
         consecutiveSamples: Int = 5,
-        tolerance: CGFloat = 0.5
+        tolerance: CGFloat = 0.5,
+        matching matches: (CGRect) -> Bool = { _ in true }
     ) -> CGRect? {
         // A frame read may take 0.5–0.75 seconds on a busy GitHub runner because
         // it requires an accessibility snapshot. Keep the requested timeout as
@@ -6625,9 +6737,11 @@ final class TiebaPureUITests: XCTestCase {
             // snapshots per sample. A non-renderable frame is sufficient to
             // detect a temporarily missing/replaced element with one snapshot.
             let frame = element.frame
+            // A stable portrait frame can still be reported while rotation is pending.
             guard frame.isNull == false,
                   frame.isInfinite == false,
-                  frame.isEmpty == false else {
+                  frame.isEmpty == false,
+                  matches(frame) else {
                 previousFrame = nil
                 stableSamples = 0
                 RunLoop.current.run(until: Date().addingTimeInterval(0.05))
@@ -6860,8 +6974,19 @@ final class TiebaPureUITests: XCTestCase {
         maxSwipes: Int = 8
     ) -> Bool {
         guard element.waitForExistence(timeout: 2), scrollView.exists else { return false }
-        for _ in 0..<maxSwipes where element.isHittable == false {
-            scrollView.swipeUp()
+        for _ in 0..<maxSwipes {
+            if element.isHittable { return true }
+            // A fling can skip an entire short row. Drag at most a third of
+            // the viewport and reverse direction if the row is now above it.
+            let target = element.frame
+            let movesDown = !target.isEmpty && target.midY < scrollView.frame.midY
+            let start = scrollView.coordinate(
+                withNormalizedOffset: CGVector(dx: 0.5, dy: movesDown ? 0.34 : 0.66)
+            )
+            let end = scrollView.coordinate(
+                withNormalizedOffset: CGVector(dx: 0.5, dy: movesDown ? 0.66 : 0.34)
+            )
+            start.press(forDuration: 0.05, thenDragTo: end, withVelocity: 650, thenHoldForDuration: 0.2)
         }
         return element.isHittable
     }

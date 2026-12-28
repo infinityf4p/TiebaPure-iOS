@@ -1434,6 +1434,59 @@ final class TiebaPureSmokeTests: XCTestCase {
         )
     }
 
+    @MainActor
+    func testGalleryPagesUseTheWholeWindowWithUnequalSideInsets() async throws {
+        let item = ImageContent(
+            thumbnailURL: nil, originalURL: nil,
+            width: 400, height: 300, showOriginalButton: false
+        )
+        let gallery = FullScreenImageView(images: Array(repeating: item, count: 3), initialIndex: 1)
+        let host = UIHostingController(rootView: gallery)
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 890, height: 610))
+        window.rootViewController = host
+        window.isHidden = false
+        defer {
+            window.isHidden = true
+            window.rootViewController = nil
+        }
+
+        func surfaces(in view: UIView) -> [UIView] {
+            if view.accessibilityIdentifier?.hasPrefix("full-screen-image-zoom-surface-") == true {
+                return [view]
+            }
+            return view.subviews.flatMap { surfaces(in: $0) }
+        }
+
+        for left in [true, false] {
+            host.additionalSafeAreaInsets = UIEdgeInsets(
+                top: 0, left: left ? 76 : 0, bottom: 0, right: left ? 0 : 76
+            )
+            host.view.setNeedsLayout()
+            for _ in 0..<30 {
+                window.layoutIfNeeded()
+                let sides = host.view.safeAreaInsets
+                if (left ? sides.left : sides.right) > 40,
+                   surfaces(in: host.view).contains(where: { !$0.bounds.isEmpty }) { break }
+                try await Task.sleep(nanoseconds: 30_000_000)
+            }
+            let bounds = host.view.bounds
+            let insets = host.view.safeAreaInsets
+            let delta = insets.left - insets.right
+            XCTAssertGreaterThan(left ? delta : -delta, 40)
+            let pages = surfaces(in: host.view)
+            let current = try XCTUnwrap(pages.first { $0.accessibilityIdentifier == "full-screen-image-zoom-surface-1" })
+            let frame = current.convert(current.bounds, to: host.view)
+            XCTAssertEqual(frame.midX, bounds.midX, accuracy: 1)
+            XCTAssertEqual(frame.width, bounds.width, accuracy: 1)
+            XCTAssertEqual(frame.midY, bounds.midY, accuracy: 1)
+            XCTAssertEqual(frame.height, bounds.height, accuracy: 1)
+            for page in pages where page !== current {
+                let overlap = page.convert(page.bounds, to: host.view).intersection(bounds)
+                XCTAssertLessThanOrEqual(overlap.width, 1, "相邻图片不能露在当前页边上")
+            }
+        }
+    }
+
     func testFullScreenImageSourcePolicySeparatesPreviewOriginalAndDownload() throws {
         let thumbnail = try XCTUnwrap(URL(
             string: "https://tiebapic.baidu.com/forum/pic/item/photo-thumbnail.jpg"
@@ -1804,69 +1857,69 @@ final class TiebaPureSmokeTests: XCTestCase {
 
     func testFullScreenImageDismissGestureOnlyClaimsSupportedDirectionsAtRest() {
         XCTAssertEqual(
-            FullScreenImageDismissGesturePolicy.axis(
+            MediaPreviewDismissGesturePolicy.axis(
                 velocity: CGPoint(x: 900, y: 20),
-                isFirstImage: true,
+                allowsRightSwipe: true,
                 isZoomed: false
             ),
             .horizontalRight
         )
-        XCTAssertNil(FullScreenImageDismissGesturePolicy.axis(
+        XCTAssertNil(MediaPreviewDismissGesturePolicy.axis(
             velocity: CGPoint(x: 900, y: 20),
-            isFirstImage: false,
+            allowsRightSwipe: false,
             isZoomed: false
         ))
-        XCTAssertNil(FullScreenImageDismissGesturePolicy.axis(
+        XCTAssertNil(MediaPreviewDismissGesturePolicy.axis(
             velocity: CGPoint(x: -900, y: 20),
-            isFirstImage: true,
+            allowsRightSwipe: true,
             isZoomed: false
         ))
         XCTAssertEqual(
-            FullScreenImageDismissGesturePolicy.axis(
+            MediaPreviewDismissGesturePolicy.axis(
                 velocity: CGPoint(x: 20, y: -900),
-                isFirstImage: false,
+                allowsRightSwipe: false,
                 isZoomed: false
             ),
             .vertical
         )
-        XCTAssertNil(FullScreenImageDismissGesturePolicy.axis(
+        XCTAssertNil(MediaPreviewDismissGesturePolicy.axis(
             velocity: CGPoint(x: 20, y: 900),
-            isFirstImage: true,
+            allowsRightSwipe: true,
             isZoomed: true
         ))
         XCTAssertEqual(
-            FullScreenImageDismissGesturePolicy.axis(
+            MediaPreviewDismissGesturePolicy.axis(
                 velocity: CGPoint(x: 900, y: 800),
-                isFirstImage: false,
+                allowsRightSwipe: false,
                 isZoomed: false
             ),
             .vertical,
             "斜向手势必须由退出手势接管，不能落入方向死区"
         )
-        XCTAssertNil(FullScreenImageDismissGesturePolicy.axis(
+        XCTAssertNil(MediaPreviewDismissGesturePolicy.axis(
             velocity: .zero,
-            isFirstImage: true,
+            allowsRightSwipe: true,
             isZoomed: false
         ))
     }
 
     func testFullScreenImageDismissMovementPreservesDiagonalTranslation() {
         XCTAssertEqual(
-            FullScreenImageDismissGesturePolicy.adjustedTranslation(
+            MediaPreviewDismissGesturePolicy.adjustedTranslation(
                 CGPoint(x: 48, y: 96),
                 for: .vertical
             ),
             CGPoint(x: 48, y: 96)
         )
         XCTAssertEqual(
-            FullScreenImageDismissGesturePolicy.adjustedTranslation(
+            MediaPreviewDismissGesturePolicy.adjustedTranslation(
                 CGPoint(x: 96, y: 48),
                 for: .horizontalRight
             ),
             CGPoint(x: 96, y: 48)
         )
         XCTAssertEqual(
-            FullScreenImageDismissGesturePolicy.adjustedTranslation(
+            MediaPreviewDismissGesturePolicy.adjustedTranslation(
                 CGPoint(x: -24, y: 48),
                 for: .horizontalRight
             ),
@@ -1877,31 +1930,31 @@ final class TiebaPureSmokeTests: XCTestCase {
 
     func testFullScreenImageDismissThresholdRequiresDistanceOrIntentionalFlick() {
         let viewport = CGSize(width: 390, height: 844)
-        XCTAssertFalse(FullScreenImageDismissGesturePolicy.shouldDismiss(
+        XCTAssertFalse(MediaPreviewDismissGesturePolicy.shouldDismiss(
             translation: CGPoint(x: 60, y: 0),
             velocity: CGPoint(x: 400, y: 0),
             axis: .horizontalRight,
             viewportSize: viewport
         ))
-        XCTAssertTrue(FullScreenImageDismissGesturePolicy.shouldDismiss(
+        XCTAssertTrue(MediaPreviewDismissGesturePolicy.shouldDismiss(
             translation: CGPoint(x: 100, y: 0),
             velocity: CGPoint(x: 400, y: 0),
             axis: .horizontalRight,
             viewportSize: viewport
         ))
-        XCTAssertFalse(FullScreenImageDismissGesturePolicy.shouldDismiss(
+        XCTAssertFalse(MediaPreviewDismissGesturePolicy.shouldDismiss(
             translation: CGPoint(x: 0, y: 100),
             velocity: CGPoint(x: 0, y: 400),
             axis: .vertical,
             viewportSize: viewport
         ))
-        XCTAssertTrue(FullScreenImageDismissGesturePolicy.shouldDismiss(
+        XCTAssertTrue(MediaPreviewDismissGesturePolicy.shouldDismiss(
             translation: CGPoint(x: 0, y: -160),
             velocity: CGPoint(x: 0, y: -400),
             axis: .vertical,
             viewportSize: viewport
         ))
-        XCTAssertTrue(FullScreenImageDismissGesturePolicy.shouldDismiss(
+        XCTAssertTrue(MediaPreviewDismissGesturePolicy.shouldDismiss(
             translation: CGPoint(x: 0, y: 65),
             velocity: CGPoint(x: 0, y: 1_100),
             axis: .vertical,

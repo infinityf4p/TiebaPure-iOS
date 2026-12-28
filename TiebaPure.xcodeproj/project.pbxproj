@@ -61,6 +61,7 @@
 		4121F3AF9F06FDC97D3C39C1 /* Media.pb.swift in Sources */ = {isa = PBXBuildFile; fileRef = FD087D4F0E7FA8246D26D8CB /* Media.pb.swift */; };
 		41274F99F33CBB936296671F /* SafariActionPayload.swift in Sources */ = {isa = PBXBuildFile; fileRef = 872607E2663432D3116C5BB6 /* SafariActionPayload.swift */; };
 		41A327F3241D4342AE1D1D45 /* SubpostPreviewView.swift in Sources */ = {isa = PBXBuildFile; fileRef = FF76DC72E50AAADA883B8D85 /* SubpostPreviewView.swift */; };
+		421104BCE6050FD035038B3E /* MediaPreviewDismissGesture.swift in Sources */ = {isa = PBXBuildFile; fileRef = 314764D47BCEE898BA828E15 /* MediaPreviewDismissGesture.swift */; };
 		42DE9B83B9572D1EA986C997 /* AppPersistence.swift in Sources */ = {isa = PBXBuildFile; fileRef = C4B3F485FB45C4828FD7C5C6 /* AppPersistence.swift */; };
 		4336E79CF69F763DE348DB22 /* ImageViewer.swift in Sources */ = {isa = PBXBuildFile; fileRef = AF02A66EF1B9089518F9ED99 /* ImageViewer.swift */; };
 		437B6FDDA2747BECF4DB14FD /* HomeView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6B9769DFBF55471E036C585C /* HomeView.swift */; };
@@ -330,6 +331,7 @@
 		2E5B4C5570D72B5D840721B1 /* SocialMutationCoordinator.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SocialMutationCoordinator.swift; sourceTree = "<group>"; };
 		2EEC46053EBCA8CC54720306 /* TiebaPure.app */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.application; path = TiebaPure.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		2F8B5E81584991818D0E2DA6 /* PbPage_PbPageRequest.pb.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PbPage_PbPageRequest.pb.swift; sourceTree = "<group>"; };
+		314764D47BCEE898BA828E15 /* MediaPreviewDismissGesture.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MediaPreviewDismissGesture.swift; sourceTree = "<group>"; };
 		328F6E71F4E2BC1211B413DF /* VideoAudioSessionController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VideoAudioSessionController.swift; sourceTree = "<group>"; };
 		333F591DE0CE0B528CDEFA2F /* SearchResultsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SearchResultsView.swift; sourceTree = "<group>"; };
 		33822A8A48EC0393DD592DDA /* TiebaEndpoint.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TiebaEndpoint.swift; sourceTree = "<group>"; };
@@ -895,6 +897,7 @@
 			children = (
 				35CD0BAA4D26A1DBC8367F53 /* ImageDownloadService.swift */,
 				AF02A66EF1B9089518F9ED99 /* ImageViewer.swift */,
+				314764D47BCEE898BA828E15 /* MediaPreviewDismissGesture.swift */,
 				034D76B7DA1D80733B718828 /* MediaPreviewHeroAnimator.swift */,
 				87A89193F661C5F61F3470AC /* MediaPreviewPresentationArbiter.swift */,
 				328F6E71F4E2BC1211B413DF /* VideoAudioSessionController.swift */,
@@ -1296,6 +1299,7 @@
 				3350633EF8736792C66DA2B4 /* MeView.swift in Sources */,
 				4121F3AF9F06FDC97D3C39C1 /* Media.pb.swift in Sources */,
 				DB2E0B012007D19C5D4F3B9D /* MediaGridView.swift in Sources */,
+				421104BCE6050FD035038B3E /* MediaPreviewDismissGesture.swift in Sources */,
 				DFDB57457FFB61942BC48E4E /* MediaPreviewHeroAnimator.swift in Sources */,
 				6A3F2F36CE6C23941BD07F7E /* MediaPreviewPresentationArbiter.swift in Sources */,
 				F60F13E9F3CF7AA790EE1C4A /* MessagesView.swift in Sources */,

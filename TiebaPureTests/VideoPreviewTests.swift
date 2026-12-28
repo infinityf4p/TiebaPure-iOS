@@ -7,22 +7,35 @@ final class VideoPreviewTests: XCTestCase {
         XCTAssertFalse(VideoPreviewPlaybackPolicy.shouldPlay(
             presentationFinished: false,
             dismissalStarted: false,
-            applicationIsActive: true
+            applicationIsActive: true,
+            autoplayRequested: true
         ))
         XCTAssertTrue(VideoPreviewPlaybackPolicy.shouldPlay(
             presentationFinished: true,
             dismissalStarted: false,
-            applicationIsActive: true
+            applicationIsActive: true,
+            autoplayRequested: true
         ))
         XCTAssertFalse(VideoPreviewPlaybackPolicy.shouldPlay(
             presentationFinished: true,
             dismissalStarted: true,
-            applicationIsActive: true
+            applicationIsActive: true,
+            autoplayRequested: true
         ))
         XCTAssertFalse(VideoPreviewPlaybackPolicy.shouldPlay(
             presentationFinished: true,
             dismissalStarted: false,
-            applicationIsActive: false
+            applicationIsActive: false,
+            autoplayRequested: true
+        ))
+    }
+
+    func testForegroundAndReadyDoNotOverrideCancelledAutoplay() {
+        XCTAssertFalse(VideoPreviewPlaybackPolicy.shouldPlay(
+            presentationFinished: true,
+            dismissalStarted: false,
+            applicationIsActive: true,
+            autoplayRequested: false
         ))
     }
 
@@ -70,64 +83,64 @@ final class VideoPreviewTests: XCTestCase {
 
     func testDismissGestureClaimsOnlyRightwardHorizontalAndVerticalIntent() {
         XCTAssertEqual(
-            VideoPreviewDismissGesturePolicy.axis(
+            MediaPreviewDismissGesturePolicy.axis(
                 velocity: CGPoint(x: 900, y: 40)
             ),
             .horizontalRight
         )
-        XCTAssertNil(VideoPreviewDismissGesturePolicy.axis(
+        XCTAssertNil(MediaPreviewDismissGesturePolicy.axis(
             velocity: CGPoint(x: -900, y: 40)
         ))
         XCTAssertEqual(
-            VideoPreviewDismissGesturePolicy.axis(
+            MediaPreviewDismissGesturePolicy.axis(
                 velocity: CGPoint(x: 80, y: -900)
             ),
             .vertical
         )
         XCTAssertEqual(
-            VideoPreviewDismissGesturePolicy.axis(
+            MediaPreviewDismissGesturePolicy.axis(
                 velocity: CGPoint(x: 80, y: 900)
             ),
             .vertical
         )
-        XCTAssertNil(VideoPreviewDismissGesturePolicy.axis(velocity: .zero))
+        XCTAssertNil(MediaPreviewDismissGesturePolicy.axis(velocity: .zero))
     }
 
     func testDismissGestureUsesDistanceOrIntentionalFlickAndNeverMovesLeft() {
         let viewport = CGSize(width: 390, height: 844)
 
         XCTAssertEqual(
-            VideoPreviewDismissGesturePolicy.adjustedTranslation(
+            MediaPreviewDismissGesturePolicy.adjustedTranslation(
                 CGPoint(x: -40, y: 24),
                 for: .horizontalRight
             ),
             CGPoint(x: 0, y: 24)
         )
-        XCTAssertFalse(VideoPreviewDismissGesturePolicy.shouldDismiss(
+        XCTAssertFalse(MediaPreviewDismissGesturePolicy.shouldDismiss(
             translation: CGPoint(x: 60, y: 0),
             velocity: CGPoint(x: 400, y: 0),
             axis: .horizontalRight,
             viewportSize: viewport
         ))
-        XCTAssertTrue(VideoPreviewDismissGesturePolicy.shouldDismiss(
+        XCTAssertTrue(MediaPreviewDismissGesturePolicy.shouldDismiss(
             translation: CGPoint(x: 100, y: 0),
             velocity: CGPoint(x: 400, y: 0),
             axis: .horizontalRight,
             viewportSize: viewport
         ))
-        XCTAssertFalse(VideoPreviewDismissGesturePolicy.shouldDismiss(
+        XCTAssertFalse(MediaPreviewDismissGesturePolicy.shouldDismiss(
             translation: CGPoint(x: 0, y: 100),
             velocity: CGPoint(x: 0, y: 400),
             axis: .vertical,
             viewportSize: viewport
         ))
-        XCTAssertTrue(VideoPreviewDismissGesturePolicy.shouldDismiss(
+        XCTAssertTrue(MediaPreviewDismissGesturePolicy.shouldDismiss(
             translation: CGPoint(x: 0, y: -160),
             velocity: CGPoint(x: 0, y: -400),
             axis: .vertical,
             viewportSize: viewport
         ))
-        XCTAssertTrue(VideoPreviewDismissGesturePolicy.shouldDismiss(
+        XCTAssertTrue(MediaPreviewDismissGesturePolicy.shouldDismiss(
             translation: CGPoint(x: 0, y: 65),
             velocity: CGPoint(x: 0, y: 1_100),
             axis: .vertical,
@@ -135,17 +148,37 @@ final class VideoPreviewTests: XCTestCase {
         ))
     }
 
+    func testTabletPreviewDismissesForOrdinarySwipesButNotShortOrReversedDrags() {
+        let iPad = CGSize(width: 820, height: 1180)
+        func vertical(_ distance: CGFloat, speed: CGFloat) -> Bool {
+            MediaPreviewDismissGesturePolicy.shouldDismiss(
+                translation: CGPoint(x: 0, y: distance), velocity: CGPoint(x: 0, y: speed),
+                axis: .vertical, viewportSize: iPad
+            )
+        }
+        XCTAssertTrue(vertical(159, speed: 672))
+        XCTAssertTrue(vertical(-159, speed: -672))
+        XCTAssertFalse(vertical(95, speed: 672))
+        XCTAssertFalse(vertical(70, speed: -1200))
+        XCTAssertFalse(vertical(-70, speed: 1200))
+        XCTAssertTrue(vertical(-70, speed: -1200))
+        XCTAssertTrue(MediaPreviewDismissGesturePolicy.shouldDismiss(
+            translation: CGPoint(x: 159, y: 0), velocity: CGPoint(x: 672, y: 0),
+            axis: .horizontalRight, viewportSize: iPad
+        ))
+    }
+
     func testDismissGestureBackgroundOpacityIsBoundedAndDistanceSensitive() {
         let viewport = CGSize(width: 390, height: 844)
-        let resting = VideoPreviewDismissGesturePolicy.backgroundOpacity(
+        let resting = MediaPreviewDismissGesturePolicy.backgroundOpacity(
             translation: .zero,
             viewportSize: viewport
         )
-        let dragged = VideoPreviewDismissGesturePolicy.backgroundOpacity(
+        let dragged = MediaPreviewDismissGesturePolicy.backgroundOpacity(
             translation: CGPoint(x: 0, y: 180),
             viewportSize: viewport
         )
-        let distant = VideoPreviewDismissGesturePolicy.backgroundOpacity(
+        let distant = MediaPreviewDismissGesturePolicy.backgroundOpacity(
             translation: CGPoint(x: 0, y: 1_000),
             viewportSize: viewport
         )

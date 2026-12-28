@@ -2568,9 +2568,7 @@ enum FullScreenImageMetadataSchedulingPolicy {
 }
 
 enum FullScreenImagePageResidencyPolicy {
-    /// UIKit may keep every page controller owned by the page-style TabView.
-    /// Bound decoded-image residency independently of that implementation
-    /// detail so long galleries retain only the visible page and its neighbors.
+    /// Keep decoded images and controllers for the same bounded set of pages.
     static func retainsPage(pageIndex: Int, currentIndex: Int) -> Bool {
         abs(pageIndex - currentIndex) <= 1
     }
@@ -2685,6 +2683,10 @@ private struct FullScreenZoomableRemoteImage: UIViewControllerRepresentable {
     let onInteractiveDismiss: () -> Void
 
     func makeUIViewController(context: Context) -> FullScreenZoomImageController {
+        makeController()
+    }
+
+    func makeController() -> FullScreenZoomImageController {
         FullScreenZoomImageController(
             primaryURL: primaryURL,
             fallbackURL: fallbackURL,
@@ -2709,6 +2711,10 @@ private struct FullScreenZoomableRemoteImage: UIViewControllerRepresentable {
         _ uiViewController: FullScreenZoomImageController,
         context: Context
     ) {
+        update(uiViewController)
+    }
+
+    func update(_ uiViewController: FullScreenZoomImageController) {
         uiViewController.onImageResolved = onImageResolved
         uiViewController.onOriginalLoadStateChange = onOriginalLoadStateChange
         uiViewController.onOriginalLoadProgressChange = onOriginalLoadProgressChange
@@ -2725,6 +2731,10 @@ private struct FullScreenZoomableRemoteImage: UIViewControllerRepresentable {
         _ uiViewController: FullScreenZoomImageController,
         coordinator: ()
     ) {
+        detach(uiViewController)
+    }
+
+    static func detach(_ uiViewController: FullScreenZoomImageController) {
         uiViewController.prepareForRemoval()
         uiViewController.onImageResolved = nil
         uiViewController.onOriginalLoadStateChange = nil
@@ -2756,7 +2766,7 @@ private final class FullScreenZoomImageController: UIViewController,
     private let transitionState: ImagePreviewPresentationState
     private let coordinatesWithParentPager: Bool
     private let mediaLoading: ReaderMediaLoadingPolicy
-    private var imageIndex: Int
+    private(set) var imageIndex: Int
     private var lastViewportSize: CGSize = .zero
     private var resolvedImage: UIImage?
     private var transitionImage: UIImage?
@@ -2789,11 +2799,11 @@ private final class FullScreenZoomImageController: UIViewController,
     private var renderProbeFrameCount = 0
     private var isRunningRenderProbe = false
     private var didScheduleAutomaticRenderProbe = false
-    private lazy var dismissPanGestureRecognizer = UIPanGestureRecognizer(
+    private lazy var dismissPanGestureRecognizer = MediaPreviewDismissPanGestureRecognizer(
         target: self,
         action: #selector(handleDismissPan(_:))
     )
-    private var activeDismissAxis: FullScreenImageDismissAxis?
+    private var activeDismissAxis: MediaPreviewDismissAxis?
     private var isCompletingDismissGesture = false
 
     var onImageResolved: ((UIImage, CGRect?) -> Void)?
@@ -3558,18 +3568,18 @@ private final class FullScreenZoomImageController: UIViewController,
             return false
         }
         let pan = dismissPanGestureRecognizer
-        activeDismissAxis = FullScreenImageDismissGesturePolicy.axis(
+        activeDismissAxis = MediaPreviewDismissGesturePolicy.axis(
             velocity: pan.velocity(in: view),
-            isFirstImage: imageIndex == 0,
+            allowsRightSwipe: imageIndex == 0,
             isZoomed: FullScreenImageZoomPolicy.isZoomed(scrollView.zoomScale)
         )
         return activeDismissAxis != nil
     }
 
-    @objc private func handleDismissPan(_ recognizer: UIPanGestureRecognizer) {
+    @objc private func handleDismissPan(_ recognizer: MediaPreviewDismissPanGestureRecognizer) {
         guard let axis = activeDismissAxis else { return }
-        let translation = FullScreenImageDismissGesturePolicy.adjustedTranslation(
-            recognizer.translation(in: view),
+        let translation = MediaPreviewDismissGesturePolicy.adjustedTranslation(
+            recognizer.previewTranslation,
             for: axis
         )
         switch recognizer.state {
@@ -3580,7 +3590,7 @@ private final class FullScreenZoomImageController: UIViewController,
             )
             reportResolvedImageLayoutIfPossible()
         case .ended:
-            let shouldDismiss = FullScreenImageDismissGesturePolicy.shouldDismiss(
+            let shouldDismiss = MediaPreviewDismissGesturePolicy.shouldDismiss(
                 translation: translation,
                 velocity: recognizer.velocity(in: view),
                 axis: axis,
@@ -3806,6 +3816,106 @@ private final class FullScreenZoomImageController: UIViewController,
     }
 }
 
+/// Keep the image canvas edge-to-edge when the window has a sidebar on one
+/// side. The SwiftUI page-style TabView can center a full-width page on the
+/// smaller safe area, revealing part of the preceding or following image.
+private struct FullScreenImagePager: UIViewControllerRepresentable {
+    let initialIndex: Int
+    let count: Int
+    let didSelect: (Int) -> Void
+    let didEvict: (Int) -> Void
+    let page: (Int) -> FullScreenZoomableRemoteImage
+
+    func makeCoordinator() -> Coordinator { Coordinator(self) }
+
+    func makeUIViewController(context: Context) -> UIPageViewController {
+        let controller = UIPageViewController(transitionStyle: .scroll, navigationOrientation: .horizontal)
+        let coordinator = context.coordinator
+        controller.dataSource = coordinator
+        controller.delegate = coordinator
+        controller.setViewControllers([coordinator.controller(at: initialIndex)], direction: .forward, animated: false)
+        return controller
+    }
+
+    func updateUIViewController(_ controller: UIPageViewController, context: Context) {
+        context.coordinator.update(self)
+    }
+
+    static func dismantleUIViewController(_ controller: UIPageViewController, coordinator: Coordinator) {
+        controller.dataSource = nil
+        controller.delegate = nil
+        coordinator.removePages()
+    }
+
+    @MainActor
+    final class Coordinator: NSObject, UIPageViewControllerDataSource, UIPageViewControllerDelegate {
+        private var gallery: FullScreenImagePager
+        private var resident: [Int: FullScreenZoomImageController] = [:]
+
+        init(_ gallery: FullScreenImagePager) {
+            self.gallery = gallery
+        }
+
+        func controller(at index: Int) -> FullScreenZoomImageController {
+            if let existing = resident[index] { return existing }
+            let page = gallery.page(index)
+            let controller = page.makeController()
+            resident[index] = controller
+            page.update(controller)
+            return controller
+        }
+
+        func update(_ gallery: FullScreenImagePager) {
+            self.gallery = gallery
+            for (index, controller) in resident {
+                gallery.page(index).update(controller)
+            }
+        }
+
+        func removePages(keepingNeighborsOf index: Int? = nil) {
+            for (key, page) in resident {
+                if let index, FullScreenImagePageResidencyPolicy.retainsPage(pageIndex: key, currentIndex: index) {
+                    continue
+                }
+                if index != nil { gallery.didEvict(key) }
+                FullScreenZoomableRemoteImage.detach(page)
+                resident[key] = nil
+            }
+        }
+
+        func pageViewController(
+            _ pageViewController: UIPageViewController,
+            viewControllerBefore viewController: UIViewController
+        ) -> UIViewController? {
+            guard let page = viewController as? FullScreenZoomImageController, page.imageIndex > 0 else { return nil }
+            return controller(at: page.imageIndex - 1)
+        }
+
+        func pageViewController(
+            _ pageViewController: UIPageViewController,
+            viewControllerAfter viewController: UIViewController
+        ) -> UIViewController? {
+            guard let page = viewController as? FullScreenZoomImageController, page.imageIndex + 1 < gallery.count else {
+                return nil
+            }
+            return controller(at: page.imageIndex + 1)
+        }
+
+        func pageViewController(
+            _ pageViewController: UIPageViewController,
+            didFinishAnimating finished: Bool,
+            previousViewControllers: [UIViewController],
+            transitionCompleted completed: Bool
+        ) {
+            guard let visible = pageViewController.viewControllers?.first as? FullScreenZoomImageController else { return }
+            // Notify the old controllers before detaching them so eviction
+            // can clear current progress and any stale 'original loaded' state.
+            if completed { gallery.didSelect(visible.imageIndex) }
+            removePages(keepingNeighborsOf: visible.imageIndex)
+        }
+    }
+}
+
 struct FullScreenImageView: View {
     private let items: [FullScreenImageItem]
     private let saveAction: (URL) async throws -> Void
@@ -3934,16 +4044,20 @@ struct FullScreenImageView: View {
             Group {
                 if items.count == 1, let item = items.first {
                     zoomableImage(item, index: 0)
+                        .contentShape(Rectangle())
                         .ignoresSafeArea()
                 } else {
-                    TabView(selection: $currentIndex) {
-                        ForEach(items.indexedRows, id: \.element.id) { index, item in
-                            zoomableImage(item, index: index)
-                                .ignoresSafeArea()
-                                .tag(index)
+                    FullScreenImagePager(
+                        initialIndex: currentIndex,
+                        count: items.count,
+                        didSelect: selectPage,
+                        didEvict: { index in
+                            transitionState.setZoomed(false, at: index)
+                            originalLoadRequests.removeValue(forKey: items[index].id)
                         }
+                    ) { index in
+                        zoomableImage(items[index], index: index)
                     }
-                    .tabViewStyle(.page(indexDisplayMode: .never))
                     .ignoresSafeArea()
                 }
             }
@@ -3975,10 +4089,13 @@ struct FullScreenImageView: View {
             transitionState.setCurrentIndex(currentIndex)
             onCurrentIndexChange?(currentIndex)
         }
-        .compatibleOnChange(of: currentIndex) { _, index in
-            transitionState.setCurrentIndex(index)
-            onCurrentIndexChange?(index)
-        }
+    }
+
+    private func selectPage(_ index: Int) {
+        guard index != currentIndex else { return }
+        currentIndex = index
+        transitionState.setCurrentIndex(index)
+        onCurrentIndexChange?(index)
     }
 
     private func close() {
@@ -3992,7 +4109,7 @@ struct FullScreenImageView: View {
     private func zoomableImage(
         _ item: FullScreenImageItem,
         index: Int
-    ) -> some View {
+    ) -> FullScreenZoomableRemoteImage {
         FullScreenZoomableRemoteImage(
             primaryURL: item.primaryURL,
             fallbackURL: item.fallbackURL,
@@ -4035,7 +4152,6 @@ struct FullScreenImageView: View {
                 close()
             }
         )
-        .contentShape(Rectangle())
     }
 
     private var bottomBar: some View {
@@ -4599,59 +4715,6 @@ enum FullScreenImageZoomPolicy {
 
     static func doubleTapTarget(currentScale: CGFloat) -> CGFloat {
         isZoomed(currentScale) ? minimumScale : doubleTapScale
-    }
-}
-
-enum FullScreenImageDismissAxis: Equatable {
-    case horizontalRight
-    case vertical
-}
-
-enum FullScreenImageDismissGesturePolicy {
-    private static let horizontalPagingDominance: CGFloat = 1.15
-
-    static func axis(
-        velocity: CGPoint,
-        isFirstImage: Bool,
-        isZoomed: Bool
-    ) -> FullScreenImageDismissAxis? {
-        guard isZoomed == false else { return nil }
-        let horizontalSpeed = abs(velocity.x)
-        let verticalSpeed = abs(velocity.y)
-        if horizontalSpeed > verticalSpeed * horizontalPagingDominance {
-            return isFirstImage && velocity.x > 0 ? .horizontalRight : nil
-        }
-        return verticalSpeed > 0 ? .vertical : nil
-    }
-
-    static func adjustedTranslation(
-        _ translation: CGPoint,
-        for axis: FullScreenImageDismissAxis
-    ) -> CGPoint {
-        switch axis {
-        case .horizontalRight:
-            return CGPoint(x: max(translation.x, 0), y: translation.y)
-        case .vertical:
-            return translation
-        }
-    }
-
-    static func shouldDismiss(
-        translation: CGPoint,
-        velocity: CGPoint,
-        axis: FullScreenImageDismissAxis,
-        viewportSize: CGSize
-    ) -> Bool {
-        switch axis {
-        case .horizontalRight:
-            let distanceThreshold = min(max(viewportSize.width * 0.24, 88), 160)
-            return translation.x >= distanceThreshold
-                || (translation.x >= 44 && velocity.x >= 900)
-        case .vertical:
-            let distanceThreshold = min(max(viewportSize.height * 0.18, 120), 180)
-            return abs(translation.y) >= distanceThreshold
-                || (abs(translation.y) >= 60 && abs(velocity.y) >= 1_000)
-        }
     }
 }
 
