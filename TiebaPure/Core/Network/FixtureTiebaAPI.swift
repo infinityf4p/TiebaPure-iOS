@@ -26,6 +26,7 @@ enum FixtureScenario: String {
     case forumIDOnly
     case forumCategories
     case forumCategoryRace
+    case hotCategories
     case voicePlayback
     case signFailure
     case signAlreadyDone
@@ -64,6 +65,30 @@ struct FixtureTiebaAPI: TiebaAPIService {
 
     func hotThreads(account: Account?, tabCode: String) async throws -> HotFeed {
         try await prepare()
+        if scenario == .hotCategories {
+            let tabs: [HotTab] = [
+                .all,
+                HotTab(code: "tech", name: "数码"),
+                HotTab(code: "gone", name: "已撤分类")
+            ]
+            switch tabCode {
+            case "tech":
+                if await state.isFirstTechRequest() { throw URLError(.timedOut) }
+                return HotFeed(tabs: tabs, threads: [Self.threads[2]])
+            case "gone":
+                return HotFeed(tabs: Array(tabs.prefix(2)), threads: [Self.threads[1]])
+            default:
+                return HotFeed(
+                    tabs: tabs,
+                    topics: [
+                        HotTopic(id: 7, name: "这是一条用于核对换行与讨论数对齐的长话题", discussCount: 1_234_500),
+                        HotTopic(id: 8, name: "横竖屏切换", discussCount: 90_500),
+                        HotTopic(id: 9, name: "阅读进度", discussCount: 20)
+                    ],
+                    threads: [Self.threads[0]]
+                )
+            }
+        }
         return HotFeed(
             tabs: [.all],
             topics: [HotTopic(id: 7, name: "分页验证", discussCount: 20)],
@@ -1354,6 +1379,13 @@ private actor FixtureRequestState {
     private var deletedThreadIDs = Set<Int64>()
     private var nextThreadID: Int64 = 9_001
     private var nextPostID: UInt64 = 19_001
+
+    private var hasRequestedTech = false
+
+    func isFirstTechRequest() -> Bool {
+        defer { hasRequestedTech = true }
+        return !hasRequestedTech
+    }
 
     private var hasAttemptedLogin = false
 

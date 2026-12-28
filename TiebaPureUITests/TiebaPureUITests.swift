@@ -1948,6 +1948,108 @@ final class TiebaPureUITests: XCTestCase {
         XCTAssertTrue(app.descendants(matching: .any)["diagnostics-empty"].firstMatch.exists)
     }
 
+    func testHotCategoryFailureRetryAndRetirementKeepRowsInSync() {
+        let app = launchApp(scenario: "hotCategories", disableAnimations: false)
+        let hot = app.segmentedControls.buttons["热点"]
+        guard hot.waitForExistence(timeout: 10) else { return XCTFail("缺少首页分页") }
+        hot.tap()
+        let allThread = app.buttons["确定性主帖：回复筛选与媒体布局"]
+        let techThread = app.buttons["单张超宽图片布局"]
+        let tech = app.buttons["hot-thread-tab-tech"]
+        guard allThread.waitForExistence(timeout: 8) else { return XCTFail("未显示热点") }
+        assertMinimumTapTarget(tech)
+        attachScreenshot(named: "fixture-hot-categories")
+        tech.tap()
+        let retry = app.buttons["重试"].firstMatch
+        guard retry.waitForExistence(timeout: 5) else { return XCTFail("未显示分类错误") }
+        XCTAssertTrue(tech.isSelected)
+        XCTAssertFalse(allThread.exists)
+        XCTAssertFalse(techThread.exists)
+        retry.tap()
+        XCTAssertTrue(techThread.waitForExistence(timeout: 8))
+        XCTAssertFalse(allThread.exists)
+        app.buttons["hot-thread-tab-gone"].tap()
+        XCTAssertTrue(allThread.waitForExistence(timeout: 8))
+        XCTAssertTrue(app.buttons["hot-thread-tab-all"].isSelected)
+        XCTAssertFalse(techThread.exists)
+        XCTAssertFalse(app.buttons["超长昵称、深色模式和辅助功能字号"].exists)
+    }
+
+    func testHotToolbarRefreshCanRecoverAFailedCategory() {
+        assertFailedHotCategoryRecovers { app in
+            app.buttons["home-refresh-button"].tap()
+        }
+    }
+
+    func testForegroundRefreshRecoversTheVisibleHotCategory() {
+        assertFailedHotCategoryRecovers { app in
+            XCUIDevice.shared.press(.home)
+            XCTAssertTrue(app.wait(for: .runningBackground, timeout: 8))
+            app.activate()
+        }
+    }
+
+    private func assertFailedHotCategoryRecovers(refresh: (XCUIApplication) -> Void) {
+        let app = launchApp(scenario: "hotCategories", disableAnimations: false)
+        let hot = app.segmentedControls.buttons["热点"]
+        guard hot.waitForExistence(timeout: 10) else { return XCTFail("缺少首页分页") }
+        hot.tap()
+        let tech = app.buttons["hot-thread-tab-tech"]
+        guard tech.waitForExistence(timeout: 8) else { return XCTFail("未显示分类") }
+        tech.tap()
+        let retry = app.buttons["重试"].firstMatch
+        guard retry.waitForExistence(timeout: 5) else { return XCTFail("未显示分类错误") }
+        refresh(app)
+        XCTAssertTrue(app.buttons["单张超宽图片布局"].waitForExistence(timeout: 8))
+        XCTAssertTrue(tech.isSelected)
+        XCTAssertFalse(retry.exists)
+    }
+
+    func testHotCategoryTargetsStayAlignedAtAccessibilityXXXL() {
+        let app = launchApp(scenario: "hotCategories", additionalArguments: [
+            "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"
+        ])
+        let hot = app.segmentedControls.buttons["热点"]
+        guard hot.waitForExistence(timeout: 10) else { return XCTFail("缺少首页分页") }
+        hot.tap()
+        let first = app.buttons["hot-topic-row-7"]
+        let second = app.buttons["hot-topic-row-8"]
+        guard first.waitForExistence(timeout: 8) else { return XCTFail("缺少话题行") }
+        XCTAssertTrue(first.isHittable)
+        assertMinimumTapTarget(first)
+        XCTAssertLessThanOrEqual(first.frame.maxX, app.frame.maxX)
+        XCTAssertEqual(first.frame.midX, second.frame.midX, accuracy: 1)
+        XCTAssertLessThanOrEqual(first.frame.maxY, second.frame.minY)
+        attachScreenshot(named: "fixture-hot-topics-ax")
+        first.tap()
+        XCTAssertTrue(app.scrollViews["topic-thread-scroll-view"].waitForExistence(timeout: 8))
+    }
+
+    func testHorizontalFeedSwipesRestoreTheVisibleSegmentAndKeepTheTabBarIndependent() {
+        let app = launchApp(scenario: "hotCategories", disableAnimations: false)
+        let recommended = app.scrollViews["home-feed-scroll-view"]
+        let hot = app.scrollViews["hot-thread-scroll-view"]
+        let topic = app.buttons["hot-topic-row-7"]
+        guard recommended.waitForExistence(timeout: 10) else { return XCTFail("缺少推荐列表") }
+        for _ in 0..<2 {
+            recommended.swipeLeft()
+            guard topic.waitForExistence(timeout: 8) else { return XCTFail("水平滑动没有切换到热点") }
+            // UIKit retains both scroll containers and their scroll bars.
+            // Hidden content must not receive taps or expose any actions.
+            XCTAssertTrue(waitForHittable(recommended, expected: false, timeout: 3))
+            XCTAssertEqual(recommended.buttons.count, 0)
+            XCTAssertFalse(app.buttons["超长昵称、深色模式和辅助功能字号"].exists)
+            app.scrollViews["hot-thread-tab-bar"].swipeLeft()
+            XCTAssertTrue(topic.isHittable)
+            hot.swipeRight()
+            XCTAssertTrue(waitForHittable(recommended, expected: true, timeout: 8))
+            XCTAssertTrue(topic.waitForNonExistence(timeout: 3))
+            XCTAssertTrue(waitForHittable(hot, expected: false, timeout: 3))
+            XCTAssertEqual(hot.buttons.count, 0)
+            XCTAssertTrue(app.segmentedControls.buttons["推荐"].isSelected)
+        }
+    }
+
     func testHotTopicDeduplicatesPagesAndRemovesBlockedForums() {
         let app = launchApp()
         let hot = app.segmentedControls.buttons["热点"]
@@ -2762,6 +2864,29 @@ final class TiebaPureUITests: XCTestCase {
         XCTAssertTrue(app.webViews.firstMatch.frame.contains(frame))
     }
 
+    func testQRLoginHeaderFitsAtAccessibilityXXXL() {
+        let app = launchApp(additionalArguments: [
+            "UITEST_LOGIN_REDIRECT_FIXTURE",
+            "-UIPreferredContentSizeCategoryName",
+            "UICTContentSizeCategoryAccessibilityXXXL"
+        ])
+        rootTab("我的", in: app).tap()
+        app.buttons["登录百度账号"].tap()
+        let scan = app.segmentedControls.buttons["扫码登录"]
+        guard scan.waitForExistence(timeout: 8) else { return XCTFail("缺少扫码登录选项") }
+        scan.tap()
+        let confirm = app.buttons["模拟扫码确认"]
+        guard confirm.waitForExistence(timeout: 8) else { return XCTFail("未打开扫码页") }
+        let refresh = app.buttons["刷新二维码"]
+        XCTAssertTrue(refresh.isHittable)
+        assertMinimumTapTarget(refresh)
+        XCTAssertLessThanOrEqual(refresh.frame.height, 48)
+        XCTAssertLessThanOrEqual(scan.frame.maxX, refresh.frame.minX)
+        XCTAssertEqual(scan.frame.midY, refresh.frame.midY, accuracy: 2)
+        assertScanTargetIsVisible(confirm, in: app)
+        attachScreenshot(named: "fixture-qr-header-ax")
+    }
+
     func testCompactQRLoginCanFallBackToAccountAfterValidationFailure() {
         let app = launchApp(
             scenario: "loginFailureOnce",
@@ -2772,8 +2897,8 @@ final class TiebaPureUITests: XCTestCase {
         let scan = app.segmentedControls.buttons["扫码登录"]
         guard scan.waitForExistence(timeout: 8) else { return XCTFail("缺少扫码选项") }
         scan.tap()
+        addTeardownBlock { XCUIDevice.shared.orientation = .portrait }
         XCUIDevice.shared.orientation = .landscapeLeft
-        defer { XCUIDevice.shared.orientation = .portrait }
         let refresh = app.buttons["刷新二维码"]
         guard refresh.waitForExistence(timeout: 8) else { return XCTFail("横屏下应能刷新") }
         refresh.tap()
@@ -5093,6 +5218,107 @@ final class TiebaPureUITests: XCTestCase {
         )
     }
 
+    private func startFixtureMovie(_ name: String) throws -> XCUIApplication {
+        let url = try XCTUnwrap(Bundle(for: Self.self).url(forResource: "reader-" + name, withExtension: "mp4"))
+        let app = launchApp(
+            additionalArguments: ["UITEST_READER_MEDIA_POLICY", "UITEST_VIDEO_PREVIEW_HERO"],
+            additionalEnvironment: ["TIEBAPURE_FIXTURE_MOVIE": try Data(contentsOf: url).base64EncodedString()],
+            disableAnimations: false
+        )
+        let cover = app.buttons["播放视频"]
+        guard waitForHittable(cover, expected: true, timeout: 10) else {
+            XCTFail("视频封面没有加载")
+            return app
+        }
+        cover.tap()
+        let player = app.descendants(matching: .any)["full-screen-video-player"]
+        XCTAssertTrue(player.waitForExistence(timeout: 8))
+        XCTAssertTrue(app.descendants(matching: .any)["video-loading-indicator"].waitForNonExistence(timeout: 8))
+        XCTAssertFalse(app.descendants(matching: .any)["video-playback-failure"].exists)
+        return app
+    }
+
+    private func playerButton(_ names: [String], in app: XCUIApplication) -> XCUIElement {
+        app.buttons.matching(NSPredicate(format: "label IN %@", names)).firstMatch
+    }
+
+    private func pauseFixture(_ app: XCUIApplication) {
+        let player = app.descendants(matching: .any)["full-screen-video-player"]
+        let pause = playerButton(["Pause", "暂停"], in: app)
+        if !pause.exists {
+            player.coordinate(withNormalizedOffset: CGVector(dx: 0.52, dy: 0.32)).tap()
+        }
+        guard pause.waitForExistence(timeout: 3) else { return XCTFail("未显示系统播放控制") }
+        pause.tap()
+        XCTAssertTrue(playerButton(["Play", "播放"], in: app).waitForExistence(timeout: 3))
+        XCTAssertFalse(app.buttons["video-unavailable-close"].exists)
+    }
+
+    func testWideMovieControlsAndRotation() throws {
+        let app = try startFixtureMovie("wide")
+        pauseFixture(app)
+        attachScreenshot(named: "fixture-video-wide")
+        addTeardownBlock { XCUIDevice.shared.orientation = .portrait }
+        XCUIDevice.shared.orientation = .landscapeLeft
+        let play = playerButton(["Play", "播放"], in: app)
+        guard waitForHittable(play, expected: true, timeout: 5) else { return XCTFail("旋转后暂停状态丢失") }
+        let player = app.descendants(matching: .any)["full-screen-video-player"]
+        guard let rotated = waitForStableFrame(of: player) else { return XCTFail("播放器旋转后没有稳定") }
+        XCTAssertGreaterThan(rotated.width, rotated.height)
+        XCTAssertEqual(play.frame.midX, rotated.midX, accuracy: 4)
+        attachScreenshot(named: "fixture-video-wide-landscape")
+        let advance = playerButton(["go forward 10 seconds", "快进10秒", "快进 10 秒", "前进10秒"], in: app)
+        guard advance.isHittable else { return XCTFail("未找到前进十秒") }
+        advance.tap()
+        XCTAssertTrue(play.isHittable)
+        play.tap()
+        let pause = playerButton(["Pause", "暂停"], in: app)
+        XCTAssertTrue(pause.waitForExistence(timeout: 3))
+        let close = playerButton(["Close", "关闭", "完成"], in: app)
+        guard close.isHittable else { return XCTFail("未显示关闭按钮") }
+        close.tap()
+        XCTAssertTrue(player.waitForNonExistence(timeout: 5))
+    }
+
+    func testTallMovieControlsAndDismissal() throws {
+        let app = try startFixtureMovie("tall")
+        pauseFixture(app)
+        attachScreenshot(named: "fixture-video-tall")
+        let player = app.descendants(matching: .any)["full-screen-video-player"]
+        let frame = player.frame
+        let start = player.coordinate(withNormalizedOffset: CGVector(dx: 0.42, dy: 0.32))
+        start.press(forDuration: 0.15, thenDragTo: start.withOffset(CGVector(dx: 45, dy: 0)), withVelocity: .slow, thenHoldForDuration: 0.2)
+        guard let restored = waitForStableFrame(of: player) else { return XCTFail("短拖动后播放器没有复位") }
+        XCTAssertEqual(restored.midX, frame.midX, accuracy: 1)
+        XCTAssertEqual(restored.midY, frame.midY, accuracy: 1)
+        player.swipeDown(velocity: .slow)
+        XCTAssertTrue(waitForHittable(app.buttons["播放视频"], expected: true, timeout: 5))
+    }
+
+    func testVideoFailureCanRetryAndCloseAtAccessibilityXXXL() {
+        let app = launchApp(additionalArguments: [
+            "UITEST_READER_MEDIA_POLICY", "UITEST_VIDEO_PREVIEW_HERO",
+            "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"
+        ])
+        let cover = app.buttons["播放视频"]
+        guard waitForHittable(cover, expected: true, timeout: 8) else { return XCTFail("视频入口不可用") }
+        cover.tap()
+        let retry = app.buttons["重试播放视频"]
+        let close = app.buttons["video-unavailable-close"]
+        guard waitForHittable(retry, expected: true, timeout: 6) else { return XCTFail("缺少重试入口") }
+        retry.tap()
+        addTeardownBlock { XCUIDevice.shared.orientation = .portrait }
+        XCUIDevice.shared.orientation = .landscapeRight
+        XCTAssertTrue(waitForHittable(retry, expected: true, timeout: 6))
+        XCTAssertTrue(close.isHittable)
+        assertMinimumTapTarget(close)
+        assertMinimumTapTarget(retry)
+        XCTAssertFalse(close.frame.intersects(retry.frame))
+        attachScreenshot(named: "fixture-video-retry-ax")
+        close.tap()
+        XCTAssertTrue(app.descendants(matching: .any)["full-screen-video-player"].waitForNonExistence(timeout: 8))
+    }
+
     func testVideoPreviewReturnsToItsCoverAndCanReopenImmediately() {
         let app = launchApp(additionalArguments: [
             "UITEST_READER_MEDIA_POLICY",
@@ -5121,6 +5347,9 @@ final class TiebaPureUITests: XCTestCase {
                 app.descendants(matching: .any)["video-loading-indicator"].exists,
                 "视频失败后加载指示器仍在显示"
             )
+            if cycle == 1 {
+                attachScreenshot(named: "fixture-video-failure")
+            }
             player.swipeDown(velocity: .slow)
             XCTAssertTrue(
                 waitForHittable(video, expected: true, timeout: 5),
@@ -6244,6 +6473,12 @@ final class TiebaPureUITests: XCTestCase {
         resetReadingPreferences: Bool = true,
         disableAnimations: Bool = true
     ) -> XCUIApplication {
+        // A previous interrupted rotation may leave the phone in landscape
+        // even after XCTest relaunches its runner. iPad scenarios choose their
+        // own initial orientation before reaching this helper.
+        if UIDevice.current.userInterfaceIdiom == .phone {
+            XCUIDevice.shared.orientation = .portrait
+        }
         let app = XCUIApplication()
         var launchArguments = [
             "UITEST_USE_FIXTURES",

@@ -462,8 +462,16 @@ struct SubpostSheetInteractiveDismissSurface<Content: View>: View {
         guard phase != .dismissing else { return }
         phase = .dismissing
 
-        let duration = reduceMotion ? 0.12 : 0.24
         let targetOffset = max(containerHeight + 32, 1)
+        // A short, fast full-height slide can be as disorienting as a long one.
+        // Keep the interactive drag, then finish without extra travel.
+        if reduceMotion {
+            cancelLegacyAnimationCompletion()
+            verticalOffset = targetOffset
+            onDismiss()
+            return
+        }
+        let duration = 0.24
         if #available(iOS 17.0, *) {
             cancelLegacyAnimationCompletion()
             withAnimation(
@@ -489,11 +497,18 @@ struct SubpostSheetInteractiveDismissSurface<Content: View>: View {
         phase = .restoring
         rejectedCurrentGesture = false
 
-        let duration = reduceMotion ? 0.10 : 0.22
+        if reduceMotion {
+            cancelLegacyAnimationCompletion()
+            verticalOffset = 0
+            activeDismissAxis = nil
+            phase = .idle
+            return
+        }
+        let duration = 0.22
         if #available(iOS 17.0, *) {
             cancelLegacyAnimationCompletion()
             withAnimation(
-                .spring(duration: duration, bounce: reduceMotion ? 0 : 0.08),
+                .spring(duration: duration, bounce: 0.08),
                 completionCriteria: .logicallyComplete
             ) {
                 verticalOffset = 0
@@ -505,7 +520,7 @@ struct SubpostSheetInteractiveDismissSurface<Content: View>: View {
         } else {
             beginLegacyAnimation(
                 target: 0,
-                animation: .spring(duration: duration, bounce: reduceMotion ? 0 : 0.08),
+                animation: .spring(duration: duration, bounce: 0.08),
                 completion: .restore
             )
         }

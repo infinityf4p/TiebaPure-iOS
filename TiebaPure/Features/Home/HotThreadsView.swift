@@ -67,15 +67,33 @@ extension View {
     /// to the scrolling feed, never to a horizontally scrollable bar, so the
     /// bar keeps owning its own drags.
     func homeFeedSwipeGesture(onSwipe: @escaping () -> Void) -> some View {
-        simultaneousGesture(
-            DragGesture(minimumDistance: HomeFeedSwipePolicy.gestureMinimumDistance)
-                .onEnded { value in
-                    guard HomeFeedSwipePolicy.isHorizontalSwipe(
-                        translation: value.translation
-                    ) else { return }
-                    onSwipe()
-                }
-        )
+        modifier(HomeFeedSwipeModifier(onSwipe: onSwipe))
+    }
+}
+
+private struct HomeFeedSwipeModifier: ViewModifier {
+    let onSwipe: () -> Void
+    @GestureState private var isSwiping = false
+
+    func body(content: Content) -> some View {
+        content
+            // A wide row button can still be under the finger at release.
+            // Cancel its press once the drag belongs to the segment switch.
+            .disabled(isSwiping)
+            .simultaneousGesture(
+                DragGesture(minimumDistance: HomeFeedSwipePolicy.gestureMinimumDistance)
+                    .updating($isSwiping) { value, swiping, _ in
+                        if HomeFeedSwipePolicy.isHorizontalSwipe(translation: value.translation) {
+                            swiping = true
+                        }
+                    }
+                    .onEnded { value in
+                        guard HomeFeedSwipePolicy.isHorizontalSwipe(
+                            translation: value.translation
+                        ) else { return }
+                        onSwipe()
+                    }
+            )
     }
 }
 
@@ -116,6 +134,8 @@ enum HomeFeedGestureTargetPolicy {
 struct HotThreadsView: View {
     @EnvironmentObject private var environment: AppEnvironment
     @Environment(\.readingPreferences) private var readingPreferences
+    @Environment(\.dynamicTypeSize) private var textSize
+    @Environment(\.colorScheme) private var colorScheme
     @ObservedObject private var blocklistStore = BlocklistStore.shared
 
     let account: Account?
@@ -160,13 +180,14 @@ struct HotThreadsView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(TiebaPureTheme.ColorToken.readerGroupedBackground)
         .task {
-            guard HotFeedLoadPolicy.shouldLoadOnActivation(
+            guard !isLoading, HotFeedLoadPolicy.shouldLoadOnActivation(
                 isActive: isActive,
                 didLoad: didLoad
             ) else { return }
             await load(tabCode: selectedTabCode)
         }
         .onChange(of: isActive) { active in
+            guard !isLoading else { return }
             // First switch to 热点 loads once; every later switch back reuses
             // the listing already on screen.
             guard HotFeedLoadPolicy.shouldLoadOnActivation(
@@ -209,16 +230,18 @@ struct HotThreadsView: View {
                 ForEach(tabs) { tab in
                     Button {
                         guard tab.code != selectedTabCode else { return }
-                        selectedTabCode = tab.code
+                        selectTab(tab.code)
                         Task { await load(tabCode: tab.code) }
                     } label: {
                         CapsuleLabel(
                             tab.name,
                             isSelected: tab.code == selectedTabCode
                         )
+                        .minTouchTarget()
+                        .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
-                    .minTouchTarget()
+                    .accessibilityAddTraits(tab.code == selectedTabCode ? .isSelected : [])
                     .accessibilityLabel(tab.name)
                     .accessibilityIdentifier("hot-thread-tab-\(tab.code)")
                 }
@@ -269,17 +292,27 @@ struct HotThreadsView: View {
                 .foregroundStyle(topicRankColor(rank))
                 .frame(minWidth: 18, alignment: .trailing)
 
-            Text(topic.name)
-                .font(.subheadline)
-                .foregroundStyle(.primary)
-                .multilineTextAlignment(.leading)
+            VStack(alignment: .leading, spacing: TiebaPureTheme.Spacing.xxs) {
+                Text(topic.name)
+                    .font(.subheadline)
+                    .foregroundStyle(.primary)
+                    .multilineTextAlignment(.leading)
+                    .fixedSize(horizontal: false, vertical: true)
+                if textSize.isAccessibilitySize {
+                    Text("\(topic.discussCountText) 讨论")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
 
-            Spacer(minLength: TiebaPureTheme.Spacing.xs)
-
-            Text(topic.discussCountText)
-                .font(.caption)
-                .monospacedDigit()
-                .foregroundStyle(.secondary)
+            if !textSize.isAccessibilitySize {
+                Text(topic.discussCountText)
+                    .font(.caption)
+                    .monospacedDigit()
+                    .foregroundStyle(.secondary)
+                    .fixedSize()
+            }
 
             Image(systemName: "chevron.right")
                 .font(.caption2.weight(.semibold))
@@ -293,11 +326,17 @@ struct HotThreadsView: View {
     private func topicRankColor(_ index: Int) -> Color {
         switch index {
         case 0:
-            return Color(red: 0.84, green: 0.0, blue: 0.0)
+            return colorScheme == .dark
+                ? Color(red: 1.0, green: 0.46, blue: 0.46)
+                : Color(red: 0.80, green: 0.06, blue: 0.09)
         case 1:
-            return Color(red: 1.0, green: 0.43, blue: 0.0)
+            return colorScheme == .dark
+                ? Color(red: 1.0, green: 0.63, blue: 0.32)
+                : Color(red: 0.71, green: 0.27, blue: 0.0)
         case 2:
-            return Color(red: 0.98, green: 0.75, blue: 0.18)
+            return colorScheme == .dark
+                ? Color(red: 0.98, green: 0.80, blue: 0.32)
+                : Color(red: 0.56, green: 0.39, blue: 0.0)
         default:
             return .secondary
         }
@@ -308,13 +347,13 @@ struct HotThreadsView: View {
         if isLoading && didLoad == false {
             ReaderStateView.loading("正在加载热点")
         } else if let errorMessage, threads.isEmpty {
-            ReaderStateScrollView(refresh: { await reload() }) {
+            ReaderStateScrollView(programmaticRefreshToken: refreshToken, refresh: { await reload() }) {
                 ReaderStateView.error(message: errorMessage) {
                     Task { await reload() }
                 }
             }
         } else if threads.isEmpty && topics.isEmpty {
-            ReaderStateScrollView(refresh: { await reload() }) {
+            ReaderStateScrollView(programmaticRefreshToken: refreshToken, refresh: { await reload() }) {
                 ReaderStateView.empty(
                     title: "暂无热点",
                     message: "下拉即可刷新热点帖子。"
@@ -428,7 +467,21 @@ struct HotThreadsView: View {
         await load(tabCode: selectedTabCode)
     }
 
+    private func selectTab(_ code: String) {
+        // A refresh keeps its own rows. A different category must never show
+        // those rows under its new label, even while offline or after a retry.
+        loadTask?.cancel()
+        requestGeneration += 1
+        selectedTabCode = code
+        threads = []
+        topics = []
+        errorMessage = nil
+        didLoad = false
+        isLoading = true
+    }
+
     private func load(tabCode: String) async {
+        guard selectedTabCode == tabCode else { return }
         loadTask?.cancel()
         requestGeneration += 1
         let generation = requestGeneration
@@ -445,15 +498,14 @@ struct HotThreadsView: View {
             guard generation == requestGeneration,
                   requestedSession == account?.sessionIdentity else { return }
             tabs = feed.tabs
+            if tabCode != HotTab.allCode && !tabs.contains(where: { $0.code == tabCode }) {
+                // A retired category is not the merged 全部 feed.
+                selectTab(HotTab.allCode)
+                await load(tabCode: HotTab.allCode)
+                return
+            }
             topics = feed.topics
             threads = feed.threads.filter(TiebaContentFilter.shouldKeep(thread:))
-            // A sub-tab the service stopped reporting must not leave the tab bar
-            // pointing at a listing that can no longer be requested. 全部 is
-            // always on the bar, so the selection falls back to it and the next
-            // refresh puts the highlighted chip and the list back in agreement.
-            if tabs.contains(where: { $0.code == tabCode }) == false {
-                selectedTabCode = HotTab.allCode
-            }
         } catch is CancellationError {
             guard generation == requestGeneration,
                   requestedSession == account?.sessionIdentity else { return }

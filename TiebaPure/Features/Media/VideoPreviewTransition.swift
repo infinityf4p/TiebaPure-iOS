@@ -473,6 +473,7 @@ private final class VideoPreviewController: UIViewController,
     private let audioSessionLifecycle: VideoAudioSessionLifecycle
     private let posterView = UIImageView()
     private let loadingIndicator = UIActivityIndicatorView(style: .medium)
+    private let unavailableCloseButton = UIButton(type: .system)
     private let failureView = UIView()
     private let failureLabel = UILabel()
     private let retryButton = UIButton(type: .system)
@@ -533,6 +534,7 @@ private final class VideoPreviewController: UIViewController,
         super.viewDidLoad()
         view.backgroundColor = .black
         view.isOpaque = false
+        view.accessibilityViewIsModal = true
 
         playerController.player = player
         playerController.showsPlaybackControls = true
@@ -550,7 +552,10 @@ private final class VideoPreviewController: UIViewController,
 
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
-        playerController.view.frame = view.bounds
+        // A dismiss drag can be in flight during rotation. Setting frame on a
+        // transformed view can displace it again after the drag is cancelled.
+        playerController.view.bounds.size = view.bounds.size
+        playerController.view.center = CGPoint(x: view.bounds.midX, y: view.bounds.midY)
     }
 
     override func viewDidAppear(_ animated: Bool) {
@@ -737,6 +742,15 @@ private final class VideoPreviewController: UIViewController,
         return true
     }
 
+    override func accessibilityPerformEscape() -> Bool {
+        requestDismissal()
+    }
+
+    @objc
+    private func closeUnavailableVideo() {
+        requestDismissal()
+    }
+
     @objc
     private func retryPlayback() {
         guard didReleasePlayer == false,
@@ -759,8 +773,21 @@ private final class VideoPreviewController: UIViewController,
         posterView.translatesAutoresizingMaskIntoConstraints = false
         overlay.addSubview(posterView)
 
-        failureView.backgroundColor = UIColor.black.withAlphaComponent(0.72)
-        failureView.layer.cornerRadius = 8
+        // AVKit supplies its own Close button only while content is playable.
+        // Keep an exit reachable during a slow download or a failed attempt.
+        unavailableCloseButton.setImage(UIImage(systemName: "xmark"), for: .normal)
+        unavailableCloseButton.tintColor = .white
+        unavailableCloseButton.backgroundColor = UIColor.black.withAlphaComponent(0.64)
+        unavailableCloseButton.layer.cornerRadius = 22
+        unavailableCloseButton.accessibilityIdentifier = "video-unavailable-close"
+        unavailableCloseButton.accessibilityLabel = "关闭视频"
+        unavailableCloseButton.addTarget(self, action: #selector(closeUnavailableVideo), for: .touchUpInside)
+        unavailableCloseButton.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(unavailableCloseButton)
+
+        failureView.backgroundColor = UIColor.black.withAlphaComponent(0.80)
+        failureView.layer.cornerCurve = .continuous
+        failureView.layer.cornerRadius = 16
         failureView.isHidden = true
         failureView.accessibilityIdentifier = "video-playback-failure"
         failureView.translatesAutoresizingMaskIntoConstraints = false
@@ -776,6 +803,7 @@ private final class VideoPreviewController: UIViewController,
 
         failureLabel.text = "视频加载失败\n请检查网络后重试"
         failureLabel.font = .preferredFont(forTextStyle: .body)
+        failureLabel.adjustsFontForContentSizeCategory = true
         failureLabel.textColor = .white
         failureLabel.textAlignment = .center
         failureLabel.numberOfLines = 0
@@ -794,6 +822,10 @@ private final class VideoPreviewController: UIViewController,
         failureView.addSubview(retryButton)
 
         NSLayoutConstraint.activate([
+            unavailableCloseButton.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: 8),
+            unavailableCloseButton.leadingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.leadingAnchor, constant: 16),
+            unavailableCloseButton.widthAnchor.constraint(equalToConstant: 44),
+            unavailableCloseButton.heightAnchor.constraint(equalToConstant: 44),
             posterView.leadingAnchor.constraint(equalTo: overlay.leadingAnchor),
             posterView.trailingAnchor.constraint(equalTo: overlay.trailingAnchor),
             posterView.topAnchor.constraint(equalTo: overlay.topAnchor),
@@ -803,11 +835,11 @@ private final class VideoPreviewController: UIViewController,
             failureView.centerXAnchor.constraint(equalTo: overlay.centerXAnchor),
             failureView.centerYAnchor.constraint(equalTo: overlay.centerYAnchor),
             failureView.leadingAnchor.constraint(
-                greaterThanOrEqualTo: overlay.leadingAnchor,
+                greaterThanOrEqualTo: overlay.safeAreaLayoutGuide.leadingAnchor,
                 constant: 24
             ),
             failureView.trailingAnchor.constraint(
-                lessThanOrEqualTo: overlay.trailingAnchor,
+                lessThanOrEqualTo: overlay.safeAreaLayoutGuide.trailingAnchor,
                 constant: -24
             ),
             failureLabel.leadingAnchor.constraint(equalTo: failureView.leadingAnchor, constant: 20),
@@ -815,6 +847,7 @@ private final class VideoPreviewController: UIViewController,
             failureLabel.topAnchor.constraint(equalTo: failureView.topAnchor, constant: 18),
             retryButton.topAnchor.constraint(equalTo: failureLabel.bottomAnchor, constant: 14),
             retryButton.centerXAnchor.constraint(equalTo: failureView.centerXAnchor),
+            retryButton.leadingAnchor.constraint(greaterThanOrEqualTo: failureView.leadingAnchor, constant: 20),
             retryButton.widthAnchor.constraint(greaterThanOrEqualToConstant: 88),
             retryButton.heightAnchor.constraint(greaterThanOrEqualToConstant: 44),
             retryButton.bottomAnchor.constraint(equalTo: failureView.bottomAnchor, constant: -18)
@@ -977,7 +1010,7 @@ private final class VideoPreviewController: UIViewController,
     }
 
     private func showPlaybackFailure(message: String? = nil) {
-        guard didReleasePlayer == false else { return }
+        guard !didReleasePlayer, !dismissalLifecycle.dismissalStarted else { return }
         player.pause()
         audioSessionLifecycle.deactivate()
         isPreparingVideo = false
@@ -990,7 +1023,8 @@ private final class VideoPreviewController: UIViewController,
     }
 
     private func receiveFirstFrameReady() {
-        guard didReleasePlayer == false else { return }
+        guard !didReleasePlayer, !hasPlaybackFailure,
+              !dismissalLifecycle.dismissalStarted, player.currentItem != nil else { return }
         firstFrameReady = true
         isPreparingVideo = false
         hasPlaybackFailure = false
@@ -1059,6 +1093,7 @@ private final class VideoPreviewController: UIViewController,
     }
 
     private func updateLoadingIndicator() {
+        unavailableCloseButton.isHidden = dismissalLifecycle.dismissalStarted || (!isPreparingVideo && !hasPlaybackFailure)
         if VideoPreviewLoadingIndicatorPolicy.shouldAnimate(
             isPreparing: isPreparingVideo,
             firstFrameReady: firstFrameReady,

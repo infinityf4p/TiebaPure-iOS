@@ -5,6 +5,7 @@ struct HomeView: View {
     @EnvironmentObject private var environment: AppEnvironment
     @EnvironmentObject private var contentSubmissionSettingsStore: ContentSubmissionSettingsStore
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.readerLayoutClass) private var readerLayoutClass
     @Environment(\.readingPreferences) private var readingPreferences
     let account: Account?
@@ -209,16 +210,19 @@ struct HomeView: View {
             threads.removeAll { TiebaContentFilter.shouldKeep(thread: $0) == false }
         }
         .onChange(of: scenePhase) { newPhase in
+            // Foreground transitions pass through .inactive. Keep the last
+            // stable phase so Control Center alone never causes a refresh.
+            guard newPhase != .inactive else { return }
             let previousPhase = lastScenePhase
             lastScenePhase = newPhase
             guard HomeOpenRefreshPolicy.shouldRefreshOnScenePhaseChange(
                 from: previousPhase,
                 to: newPhase,
-                didLoad: didLoad
+                didLoad: didLoad || feedSegment == .hot
             ) else {
                 return
             }
-            Task { await reload() }
+            requestRefreshForVisibleSegment()
         }
         .onDisappear {
             loadTask?.cancel()
@@ -275,6 +279,7 @@ struct HomeView: View {
             .accessibilityHidden(feedSegment != .hot)
             .zIndex(feedSegment == .hot ? 1 : 0)
         }
+        .animation(reduceMotion ? nil : .easeInOut(duration: 0.16), value: feedSegment)
     }
 
     /// A horizontal swipe moves to the other segment. Both feeds keep their own

@@ -67,6 +67,7 @@
 		450F423517B8D1DEFD51B15B /* TiebaURLTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9CE43843ABF0E6FE36F6A7BD /* TiebaURLTests.swift */; };
 		45FA5C71106C0E325C3D4798 /* CompatibleValueChange.swift in Sources */ = {isa = PBXBuildFile; fileRef = 40014AEAB18EA73BA47B8C64 /* CompatibleValueChange.swift */; };
 		470AA98A8CA5F65598F45AFF /* UserProfileView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 62D2754EBACAEEB97F2E3E7E /* UserProfileView.swift */; };
+		47D56E39756BE1CEC61B12D3 /* reader-tall.mp4 in Resources */ = {isa = PBXBuildFile; fileRef = 518411CD88E84BB286AEE663 /* reader-tall.mp4 */; };
 		48D079846A66652EED2BC55A /* LoginView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6E308EC64EE7E7737CA03AE5 /* LoginView.swift */; };
 		495A0B83D2525B63E0EF0799 /* VoicePlaybackCoordinator.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8C21E4C8027927C8D821B1B6 /* VoicePlaybackCoordinator.swift */; };
 		4979452A9C2D300494708927 /* Blocklist.swift in Sources */ = {isa = PBXBuildFile; fileRef = EF6740440D181E8F5AA32033 /* Blocklist.swift */; };
@@ -227,6 +228,7 @@
 		F24BAE224091125E43EAC298 /* ForumSignSettings.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7E4CFA3390403419B8C3E890 /* ForumSignSettings.swift */; };
 		F2FE7D83BA305985F7A5600D /* User.pb.swift in Sources */ = {isa = PBXBuildFile; fileRef = E7D98C38DD4DF0A6BBAEE14B /* User.pb.swift */; };
 		F3180D681797698B90677812 /* DiagnosticsLogView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A5A5E3C5C102B3E93BFF0EBB /* DiagnosticsLogView.swift */; };
+		F4A8D9A5CD184A5996C48829 /* reader-wide.mp4 in Resources */ = {isa = PBXBuildFile; fileRef = BC94747EBBA719AC4049C67B /* reader-wide.mp4 */; };
 		F5B1D066296990A96D69CC0C /* SavedThreadTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 460C7E1E4622409127D0F888 /* SavedThreadTests.swift */; };
 		F60F13E9F3CF7AA790EE1C4A /* MessagesView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7C6EE1B24CFBA1308B81FD41 /* MessagesView.swift */; };
 		F81A17ADFC8827935D28CB43 /* Forum.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5E92E90BB801373B85685DDD /* Forum.swift */; };
@@ -361,6 +363,7 @@
 		4AD788A408EE7E4022C73211 /* HotThreadListTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HotThreadListTests.swift; sourceTree = "<group>"; };
 		4EF25E73F880C6AD77740631 /* TiebaEmoticon.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TiebaEmoticon.swift; sourceTree = "<group>"; };
 		511250E8EAC9A3A1E00A990B /* PersistencePrimitives.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PersistencePrimitives.swift; sourceTree = "<group>"; };
+		518411CD88E84BB286AEE663 /* reader-tall.mp4 */ = {isa = PBXFileReference; path = "reader-tall.mp4"; sourceTree = "<group>"; };
 		522AA51FA729818AC890CD19 /* .gitkeep */ = {isa = PBXFileReference; path = .gitkeep; sourceTree = "<group>"; };
 		532EEE9965373A3008560F53 /* PbFloor_PbFloorRequest.pb.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PbFloor_PbFloorRequest.pb.swift; sourceTree = "<group>"; };
 		53A22DDA746D43724E44B7D2 /* TiebaPureSmokeTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TiebaPureSmokeTests.swift; sourceTree = "<group>"; };
@@ -459,6 +462,7 @@
 		B9A92826CC55F5EE91B72934 /* FileOrderedCollectionPersistence.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FileOrderedCollectionPersistence.swift; sourceTree = "<group>"; };
 		BA50FDF3AC3742333D5202EC /* Post.pb.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Post.pb.swift; sourceTree = "<group>"; };
 		BA707FB3466F64C9B7BB74F3 /* NavigationSourceLifecycleTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NavigationSourceLifecycleTests.swift; sourceTree = "<group>"; };
+		BC94747EBBA719AC4049C67B /* reader-wide.mp4 */ = {isa = PBXFileReference; path = "reader-wide.mp4"; sourceTree = "<group>"; };
 		BC9BED7F7A1BE8C617FE2F15 /* TiebaEmoticonRepository.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TiebaEmoticonRepository.swift; sourceTree = "<group>"; };
 		C017341C9C78B3832CB8A72F /* PbContent.pb.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PbContent.pb.swift; sourceTree = "<group>"; };
 		C18C7C93DD4135FB481FE96D /* TopicThreads.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TopicThreads.swift; sourceTree = "<group>"; };
@@ -916,6 +920,7 @@
 			children = (
 				FB433765723C53B6E8A6CA9B /* TiebaPureUITests.swift */,
 				368AC27310A17EE4C0B40D24 /* UserProfileManagementUITests.swift */,
+				BD2791A583AA71C30E3B6B6E /* Video */,
 			);
 			path = TiebaPureUITests;
 			sourceTree = "<group>";
@@ -964,6 +969,15 @@
 				7C6EE1B24CFBA1308B81FD41 /* MessagesView.swift */,
 			);
 			path = Messages;
+			sourceTree = "<group>";
+		};
+		BD2791A583AA71C30E3B6B6E /* Video */ = {
+			isa = PBXGroup;
+			children = (
+				518411CD88E84BB286AEE663 /* reader-tall.mp4 */,
+				BC94747EBBA719AC4049C67B /* reader-wide.mp4 */,
+			);
+			path = Video;
 			sourceTree = "<group>";
 		};
 		C1FC9133DCCA4B099E0A9997 /* Settings */ = {
@@ -1082,6 +1096,7 @@
 			buildConfigurationList = 2C53A4D496E5BEF8527E9910 /* Build configuration list for PBXNativeTarget "TiebaPureUITests" */;
 			buildPhases = (
 				CA6567E7DCC594E49454161A /* Sources */,
+				F53D14DAF7F1701B92CC148D /* Resources */,
 			);
 			buildRules = (
 			);
@@ -1193,6 +1208,15 @@
 				EFE9BC6B72BEA4E2F99D069D /* LICENSE in Resources */,
 				35DB68280B2FAF0F4C1493B9 /* PrivacyInfo.xcprivacy in Resources */,
 				D650566AC4F83CB216678D7B /* SwiftProtobuf-Apache-2.0.txt in Resources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		F53D14DAF7F1701B92CC148D /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				47D56E39756BE1CEC61B12D3 /* reader-tall.mp4 in Resources */,
+				F4A8D9A5CD184A5996C48829 /* reader-wide.mp4 in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

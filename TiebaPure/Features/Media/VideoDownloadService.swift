@@ -139,6 +139,14 @@ struct TiebaVideoDownloadClient: @unchecked Sendable {
         do {
 #if DEBUG
             if TiebaVideoRemotePolicy.isSyntheticFixtureURL(safeURL) {
+                // The UI test bundle owns two small, silent H.264 alignment charts.
+                // The empty file still exercises failure and retry by default.
+                if ProcessInfo.processInfo.arguments.contains("UITEST_READER_MEDIA_POLICY"),
+                   let encoded = ProcessInfo.processInfo.environment["TIEBAPURE_FIXTURE_MOVIE"],
+                   encoded.utf8.count <= 32_768, let data = Data(base64Encoded: encoded) {
+                    try data.write(to: destinationURL)
+                    try validateVideoFile(destinationURL)
+                }
                 return TiebaVideoFileLease(fileURL: destinationURL, fileManager: fileManager)
             }
 #endif

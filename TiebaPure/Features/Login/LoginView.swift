@@ -29,7 +29,10 @@ struct LoginView: View {
                     Button(action: restart) {
                         Label("刷新二维码", systemImage: "arrow.clockwise")
                             .labelStyle(.iconOnly)
+                            .font(.title3)
+                            .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
                             .frame(minWidth: 44, minHeight: 44)
+                            .contentShape(Rectangle())
                     }
                 }
             }

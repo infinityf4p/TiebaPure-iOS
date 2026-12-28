@@ -3645,9 +3645,21 @@ private final class FullScreenZoomImageController: UIViewController,
         let targetScale = FullScreenImageZoomPolicy.doubleTapTarget(
             currentScale: scrollView.zoomScale
         )
+        applyZoom(targetScale, centeredAt: requestedLocation)
+    }
+
+    // Give double taps and accessibility actions the same motion and focus behavior.
+    private func applyZoom(_ targetScale: CGFloat, centeredAt requestedLocation: CGPoint? = nil) {
+        let animated = ImagePreviewTransitionMotionPolicy.animationsEnabled
+        defer {
+            if animated {
+                scheduleAccessibilityRefreshAfterZoomAnimation()
+            } else {
+                updateZoomState(updatesAccessibility: true)
+            }
+        }
         if targetScale == FullScreenImageZoomPolicy.minimumScale {
-            scrollView.setZoomScale(targetScale, animated: true)
-            scheduleAccessibilityRefreshAfterZoomAnimation()
+            scrollView.setZoomScale(targetScale, animated: animated)
             return
         }
 
@@ -3659,8 +3671,7 @@ private final class FullScreenZoomImageController: UIViewController,
         let location = requestedLocation.flatMap { location in
             zoomContentView.bounds.contains(location) ? location : nil
         } ?? fallbackLocation
-        zoom(to: targetScale, centeredAt: location, animated: true)
-        scheduleAccessibilityRefreshAfterZoomAnimation()
+        zoom(to: targetScale, centeredAt: location, animated: animated)
     }
 
     private func scheduleAccessibilityRefreshAfterZoomAnimation() {
@@ -3738,20 +3749,12 @@ private final class FullScreenZoomImageController: UIViewController,
                     self.scrollView.zoomScale * 2,
                     FullScreenImageZoomPolicy.maximumScale
                 )
-                self.scrollView.panGestureRecognizer.isEnabled = true
-                let center = CGPoint(
-                    x: self.zoomContentView.bounds.midX,
-                    y: self.zoomContentView.bounds.midY
-                )
-                self.zoom(to: scale, centeredAt: center, animated: true)
+                self.applyZoom(scale)
                 return true
             },
             UIAccessibilityCustomAction(name: "缩小图片") { [weak self] _ in
                 guard let self else { return false }
-                self.scrollView.setZoomScale(
-                    FullScreenImageZoomPolicy.minimumScale,
-                    animated: true
-                )
+                self.applyZoom(FullScreenImageZoomPolicy.minimumScale)
                 return true
             }
         ]

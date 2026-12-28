@@ -30,6 +30,7 @@ struct ContentComposerView: View {
     @State private var showsUnsavedChangesConfirmation = false
     @StateObject private var dismissalGate = ContentComposerDismissalGate()
 
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @FocusState private var focusedField: ContentComposerField?
     @ScaledMetric(relativeTo: .body) private var editorMinimumHeight = 180
 
@@ -59,6 +60,10 @@ struct ContentComposerView: View {
             body: initialBody,
             images: initialAttachments
         ))
+    }
+
+    private var emoticonAnimation: Animation? {
+        reduceMotion ? nil : .easeInOut(duration: 0.2)
     }
 
     var body: some View {
@@ -113,7 +118,7 @@ struct ContentComposerView: View {
             }
             .compatibleOnChange(of: focusedField) { _, field in
                 guard field != nil, showsEmoticons else { return }
-                withAnimation(.easeInOut(duration: 0.2)) {
+                withAnimation(emoticonAnimation) {
                     showsEmoticons = false
                 }
             }
@@ -430,7 +435,7 @@ struct ContentComposerView: View {
 
     private var emoticonButton: some View {
         Button {
-            withAnimation(.easeInOut(duration: 0.2)) {
+            withAnimation(emoticonAnimation) {
                 if showsEmoticons {
                     showsEmoticons = false
                 } else {
