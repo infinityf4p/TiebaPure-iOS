@@ -6319,7 +6319,11 @@ final class TiebaPureUITests: XCTestCase {
 
         let forumScrollView = app.scrollViews["forum-threads-scroll-view"]
         XCTAssertTrue(forumScrollView.waitForExistence(timeout: 5))
-        forumScrollView.swipeUp()
+        // Drive the list through the same distance in both directions. A
+        // synthesized flick can stop while the category bar is still visible.
+        let lower = forumScrollView.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.66))
+        let upper = forumScrollView.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.34))
+        lower.press(forDuration: 0.05, thenDragTo: upper, withVelocity: 650, thenHoldForDuration: 0.2)
         XCTAssertTrue(
             waitForHittable(latestMenu, expected: false, timeout: 5),
             "最新分类应随帖子列表上滑离开可视区域"
@@ -6328,7 +6332,7 @@ final class TiebaPureUITests: XCTestCase {
             waitForHittable(featured, expected: false, timeout: 5),
             "精华分类应随帖子列表上滑离开可视区域"
         )
-        forumScrollView.swipeDown()
+        upper.press(forDuration: 0.05, thenDragTo: lower, withVelocity: 650, thenHoldForDuration: 0.2)
         XCTAssertTrue(
             waitForHittable(latestMenu, expected: true, timeout: 5),
             "回到顶部后应重新显示最新分类"
