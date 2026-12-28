@@ -412,7 +412,7 @@ final class TiebaPureUITests: XCTestCase {
         XCTAssertTrue(meTab.waitForExistence(timeout: 5))
         meTab.tap()
         XCTAssertTrue(app.staticTexts["未登录也可以浏览公开帖子"].waitForExistence(timeout: 8))
-        XCTAssertTrue(app.buttons["手机号验证码登录"].exists)
+        XCTAssertTrue(app.buttons["登录百度账号"].exists)
         XCTAssertFalse(app.buttons["me-user-profile-button"].exists)
     }
 
@@ -478,7 +478,7 @@ final class TiebaPureUITests: XCTestCase {
         rootTab("我的", in: app).tap()
 
         XCTAssertTrue(app.staticTexts["未登录也可以浏览公开帖子"].waitForExistence(timeout: 8))
-        XCTAssertTrue(app.buttons["手机号验证码登录"].exists)
+        XCTAssertTrue(app.buttons["登录百度账号"].exists)
         XCTAssertFalse(app.buttons["me-messages-entry"].exists)
 
         app.terminate()
@@ -2112,7 +2112,7 @@ final class TiebaPureUITests: XCTestCase {
 
         rootTab("我的", in: app).tap()
         XCTAssertTrue(app.navigationBars["我的"].waitForExistence(timeout: 10))
-        let loginButton = app.buttons["手机号验证码登录"]
+        let loginButton = app.buttons["登录百度账号"]
         let followedForumsButton = app.buttons["关注的吧"]
         XCTAssertTrue(
             loginButton.waitForExistence(timeout: 5) || followedForumsButton.waitForExistence(timeout: 5)
@@ -2668,7 +2668,7 @@ final class TiebaPureUITests: XCTestCase {
             additionalArguments: ["UITEST_LOGIN_REDIRECT_FIXTURE"]
         )
         rootTab("我的", in: app).tap()
-        let login = app.buttons["手机号验证码登录"]
+        let login = app.buttons["登录百度账号"]
         guard login.waitForExistence(timeout: 8) else { return XCTFail("缺少登录入口") }
         login.tap()
 
@@ -2691,7 +2691,7 @@ final class TiebaPureUITests: XCTestCase {
         let app = launchApp(additionalArguments: ["UITEST_LOGIN_REDIRECT_FIXTURE"])
 
         rootTab("我的", in: app).tap()
-        let loginButton = app.buttons["手机号验证码登录"]
+        let loginButton = app.buttons["登录百度账号"]
         XCTAssertTrue(loginButton.waitForExistence(timeout: 8))
         loginButton.tap()
 
@@ -2703,7 +2703,7 @@ final class TiebaPureUITests: XCTestCase {
         let account = app.buttons["me-user-profile-button"]
         XCTAssertTrue(account.waitForExistence(timeout: 8))
         XCTAssertEqual(account.label, "查看模拟登录用户的用户主页")
-        let loginNavigationBar = app.navigationBars["手机号验证码登录"]
+        let loginNavigationBar = app.navigationBars["登录百度账号"]
         let dismissed = XCTNSPredicateExpectation(
             predicate: NSPredicate(format: "exists == false"),
             object: loginNavigationBar
