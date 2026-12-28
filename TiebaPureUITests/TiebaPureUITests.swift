@@ -127,13 +127,12 @@ final class TiebaPureUITests: XCTestCase {
         )
         XCTAssertTrue(app.buttons["thread-main-user-button"].exists)
         XCTAssertTrue(app.descendants(matching: .any)["thread-main-text"].exists)
-        let threadScrollView = app.scrollViews.firstMatch
-        XCTAssertTrue(threadScrollView.waitForExistence(timeout: 5))
-        threadScrollView.swipeUp()
-        XCTAssertTrue(
-            app.descendants(matching: .any)["thread-reply-metadata"]
-                .waitForExistence(timeout: 5)
-        )
+        XCTAssertTrue(app.scrollViews["thread-detail-scroll-view"].waitForExistence(timeout: 5))
+        // The fallback includes four images. One fling can end inside the
+        // image stack, before the lazy list has created the first reply.
+        let reply = app.descendants(matching: .any)["thread-reply-metadata"]
+        XCTAssertTrue(revealBySwipingUp(reply, in: app, maxSwipes: 6))
+        XCTAssertTrue(app.descendants(matching: .any)["thread-like-button-2002"].exists)
         XCTAssertFalse(app.staticTexts["未能加载帖子主楼，请刷新后重试。"].exists)
     }
 
