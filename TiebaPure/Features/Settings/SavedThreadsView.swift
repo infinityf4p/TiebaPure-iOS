@@ -212,7 +212,7 @@ struct SavedThreadsView: View {
         isCheckingUpdates = true
         defer { isCheckingUpdates = false }
         let service = SavedThreadUpdateService(api: environment.api)
-        var updatedCount = 0
+        let updatedCount: Int
         var failedCount = 0
         var latestReplyCounts: [Int64: Int] = [:]
         let snapshots = store.entries
@@ -220,7 +220,6 @@ struct SavedThreadsView: View {
             do {
                 let latest = try await service.latestReplyCount(snapshot: snapshot, account: account)
                 latestReplyCounts[snapshot.id] = latest
-                if latest > snapshot.thread.replyCount { updatedCount += 1 }
             } catch is CancellationError {
                 return
             } catch {
@@ -228,7 +227,10 @@ struct SavedThreadsView: View {
             }
         }
         do {
-            try await store.recordUpdateChecksWithoutBlocking(latestReplyCounts)
+            updatedCount = try await store.recordUpdateChecksWithoutBlocking(
+                latestReplyCounts,
+                checking: snapshots
+            )
         } catch is CancellationError {
             return
         } catch {

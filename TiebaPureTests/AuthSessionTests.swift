@@ -2,9 +2,41 @@ import XCTest
 @testable import TiebaPure
 
 final class AuthSessionTests: XCTestCase {
-    override func tearDown() {
-        AuthMockURLProtocol.handler = nil
-        super.tearDown()
+    func testSimultaneousSessionsWithSameURLHaveIndependentResponses() async throws {
+        let first = makeStubSession { _ in Data("first".utf8) }
+        let second = makeStubSession { _ in Data("second".utf8) }
+        let url = try XCTUnwrap(URL(string: "https://example.invalid/session"))
+        async let a = first.data(from: url)
+        async let b = second.data(from: url)
+        let result = try await (a.0, b.0)
+        XCTAssertEqual(result.0, Data("first".utf8))
+        XCTAssertEqual(result.1, Data("second".utf8))
+    }
+
+    func testLoginDiagnosticsOmitCredentialsAndUntrustedURLComponents() throws {
+        var account = Self.makeAccount()
+        account.bduss = "fixture-private-bduss"
+        account.stoken = "fixture-private-stoken"
+        account.tbs = "fixture-private-tbs"
+        let cookies = BaiduCookies(bduss: account.bduss, stoken: account.stoken, baiduID: nil)
+        let client = try JSONDecoder().decode(
+            LoginResponseDTO.self, from: Data(#"{"anti":{"tbs":"fixture-private-tbs"}}"#.utf8)
+        )
+        let web = try JSONDecoder().decode(
+            WebMyInfoResponseDTO.self, from: Data(#"{"data":{"tbs":"fixture-private-tbs"}}"#.utf8)
+        )
+        let values: [Any] = [account, account.sessionIdentity, cookies, client, web]
+        for value in values {
+            var log = ""
+            dump(value, to: &log)
+            for text in [log, String(describing: value), String(reflecting: value)] {
+                XCTAssertFalse(text.contains("fixture-private"), "Unredacted login value of type \(type(of: value))")
+            }
+        }
+        let url = try XCTUnwrap(URL(string: "https://fixture-private.example/fixture-private?session=fixture-private"))
+        XCTAssertFalse(LoginDiagnostics.urlSummary(url).contains("fixture-private"))
+        XCTAssertEqual(try JSONDecoder().decode(Account.self, from: JSONEncoder().encode(account)), account)
+        XCTAssertEqual(cookies.minimalCookieHeader, "BDUSS=fixture-private-bduss; STOKEN=fixture-private-stoken")
     }
 
     func testMemoryAccountStoreSavesLoadsAndClearsOneAccount() async throws {
@@ -440,6 +472,23 @@ final class AuthSessionTests: XCTestCase {
         let result = try AuthSession.extract(from: cookies)
         XCTAssertEqual(result.minimalCookieHeader, "BDUSS=bduss; STOKEN=stoken")
         XCTAssertFalse(result.minimalCookieHeader.contains("SESSION"))
+    }
+
+    func testBothLoginMethodsUseBaiduAndRequireTheSameTiebaCompletion() throws {
+        for method in BaiduLoginMethod.allCases {
+            let url = method.url
+            XCTAssertTrue(AuthSession.isAllowedLoginURL(url))
+            XCTAssertFalse(AuthSession.shouldAttemptCookieValidation(on: url))
+            let parts = try XCTUnwrap(URLComponents(url: url, resolvingAgainstBaseURL: false))
+            let items = try XCTUnwrap(parts.queryItems)
+            XCTAssertTrue(items.contains(URLQueryItem(name: "login", value: nil)))
+            XCTAssertEqual(items.filter { $0.name == "u" }.compactMap(\.value),
+                           [AuthSession.loginCompletionURL.absoluteString])
+        }
+        XCTAssertEqual(BaiduLoginMethod.account.url.host, "wappass.baidu.com")
+        XCTAssertEqual(BaiduLoginMethod.qrCode.url.host, "passport.baidu.com")
+        XCTAssertEqual(BaiduLoginMethod.qrCode.url.path(), "/v2/")
+        XCTAssertTrue(BaiduLoginMethod.qrCode.url.absoluteString.contains("tpl=tb"))
     }
 
     func testAuthSessionRecognizesTiebaSuccessURL() throws {
@@ -879,6 +928,60 @@ final class AuthSessionTests: XCTestCase {
         XCTAssertEqual(state.clearCount, 0)
     }
 
+    func testRejectedClientPayloadCannotSupplyIdentityOrFallbackToken() async throws {
+        for client in [
+            #"{"error_code":110001,"user":{"id":42},"anti":{"tbs":"stale"}}"#,
+            #"{"error_code":"invalid","user":{"id":42},"anti":{"tbs":"stale"}}"#,
+            #"{"error_code":0,"user":{"id":"0"},"anti":{"tbs":"stale"}}"#
+        ] {
+            let api = makeAPI { request in
+                switch request.url?.path {
+                case "/c/s/login": return Data(client.utf8)
+                case "/c/s/initNickname": return Data("{}".utf8)
+                case "/mo/q/newmoindex": return Self.webMyInfoJSON
+                default: throw URLError(.unsupportedURL)
+                }
+            }
+            let account = try await api.validateLogin(
+                cookies: BaiduCookies(bduss: "bduss", stoken: "stoken", baiduID: nil)
+            )
+            XCTAssertEqual(account.uid, "10001")
+            XCTAssertEqual(account.tbs, "web-tbs")
+        }
+    }
+
+    func testWebIdentityRequiresAUsableUserAndNoExplicitFailure() async throws {
+        for web in [
+            #"{"no":4,"data":{"uid":42,"tbs":"stale","is_login":true}}"#,
+            #"{"no":0,"data":{"uid":42,"tbs":"stale","is_login":"false "}}"#,
+            #"{"no":0,"data":{"uid":"-1","tbs":"stale","is_login":true}}"#
+        ] {
+            let api = makeAPI { request in
+                request.url?.path == "/mo/q/newmoindex" ? Data(web.utf8) : Data("{}".utf8)
+            }
+            do {
+                _ = try await api.validateLogin(
+                    cookies: BaiduCookies(bduss: "bduss", stoken: "stoken", baiduID: nil)
+                )
+                XCTFail("An unusable response must not create a signed-in account")
+            } catch {
+                XCTAssertEqual(error as? LoginValidationError, .missingAccountInfo)
+            }
+        }
+    }
+
+    func testWebIdentityDecodesStringStatusAndTrimsToken() async throws {
+        let api = makeAPI { request in
+            guard request.url?.path == "/mo/q/newmoindex" else { return Data("{}".utf8) }
+            return Data(#"{"no":"0","data":{"uid":42,"tbs":" fresh ","is_login":"1"}}"#.utf8)
+        }
+        let account = try await api.validateLogin(
+            cookies: BaiduCookies(bduss: "bduss", stoken: "stoken", baiduID: nil)
+        )
+        XCTAssertEqual(account.uid, "42")
+        XCTAssertEqual(account.tbs, "fresh")
+    }
+
     func testWebFallbackPrefersClientTBSOverWebTBS() async throws {
         let api = makeAPI { request in
             let path = try XCTUnwrap(request.url?.path)
@@ -902,12 +1005,9 @@ final class AuthSessionTests: XCTestCase {
         XCTAssertEqual(account.tbs, "client-tbs")
     }
 
-    private func makeAPI(handler: @escaping (URLRequest) throws -> Data) -> TiebaAPI {
-        AuthMockURLProtocol.handler = handler
-        let configuration = URLSessionConfiguration.ephemeral
-        configuration.protocolClasses = [AuthMockURLProtocol.self]
-        let session = URLSession(configuration: configuration)
-        return TiebaAPI(client: TiebaHTTPClient(session: session))
+    private func makeAPI(handler: @escaping @Sendable (URLRequest) throws -> Data) -> TiebaAPI {
+        let session = makeStubSession(handler: handler)
+        return TiebaAPI(client: TiebaHTTPClient(session: session), requestBuilder: .fixture)
     }
 
     private static func makeIsolatedDefaults() throws -> (UserDefaults, String) {
@@ -975,37 +1075,6 @@ final class AuthSessionTests: XCTestCase {
       }
     }
     """.data(using: .utf8)!
-}
-
-private final class AuthMockURLProtocol: URLProtocol {
-    static var handler: ((URLRequest) throws -> Data)?
-
-    override class func canInit(with request: URLRequest) -> Bool {
-        true
-    }
-
-    override class func canonicalRequest(for request: URLRequest) -> URLRequest {
-        request
-    }
-
-    override func startLoading() {
-        do {
-            let data = try XCTUnwrap(Self.handler)(request)
-            let response = HTTPURLResponse(
-                url: try XCTUnwrap(request.url),
-                statusCode: 200,
-                httpVersion: nil,
-                headerFields: ["Content-Type": "application/json"]
-            )!
-            client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
-            client?.urlProtocol(self, didLoad: data)
-            client?.urlProtocolDidFinishLoading(self)
-        } catch {
-            client?.urlProtocol(self, didFailWithError: error)
-        }
-    }
-
-    override func stopLoading() {}
 }
 
 private actor UnavailableAccountStoreService: AccountStoreService {

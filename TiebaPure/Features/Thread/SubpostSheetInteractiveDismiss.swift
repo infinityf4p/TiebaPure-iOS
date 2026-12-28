@@ -13,30 +13,18 @@ enum SubpostSheetDismissAxis: Equatable {
     case pullDown
 }
 
-enum SubpostSheetScrollCoordinateSpace {
-    static let name = "subpost-sheet-scroll"
-}
-
-struct SubpostSheetScrollTopPreferenceKey: PreferenceKey {
-    static var defaultValue: CGFloat?
-
-    static func reduce(value: inout CGFloat?, nextValue: () -> CGFloat?) {
-        value = nextValue() ?? value
-    }
-}
-
 private enum SubpostLegacyAnimationCompletion {
     case dismiss
     case restore
 }
 
 private struct SubpostLegacyAnimationCompletionObserver: AnimatableModifier {
-    var observedValue: CGFloat
+    nonisolated var observedValue: CGFloat
     let targetValue: CGFloat?
     let generation: UInt
-    let completion: (UInt) -> Void
+    let completion: @MainActor @Sendable (UInt) -> Void
 
-    var animatableData: CGFloat {
+    nonisolated var animatableData: CGFloat {
         get { observedValue }
         set {
             observedValue = newValue
@@ -64,7 +52,7 @@ struct SubpostSheetDismissAction {
 }
 
 private struct SubpostSheetDismissActionKey: EnvironmentKey {
-    static let defaultValue = SubpostSheetDismissAction(handler: {})
+    static var defaultValue: SubpostSheetDismissAction { .init(handler: {}) }
 }
 
 private extension EnvironmentValues {
@@ -74,44 +62,55 @@ private extension EnvironmentValues {
     }
 }
 
-private struct SubpostSheetLegacyScrollTelemetryAction {
-    let onSnapshot: (LegacyScrollTelemetrySnapshot) -> Void
+private struct SubpostSheetScrollTelemetryAction {
+    let onAtTopChange: (Bool) -> Void
     let onPanChange: (LegacyScrollPanEvent) -> Void
 }
 
-private struct SubpostSheetLegacyScrollTelemetryActionKey: EnvironmentKey {
-    static let defaultValue = SubpostSheetLegacyScrollTelemetryAction(
-        onSnapshot: { _ in },
-        onPanChange: { _ in }
-    )
-}
-
-private extension EnvironmentValues {
-    var subpostSheetLegacyScrollTelemetryAction: SubpostSheetLegacyScrollTelemetryAction {
-        get { self[SubpostSheetLegacyScrollTelemetryActionKey.self] }
-        set { self[SubpostSheetLegacyScrollTelemetryActionKey.self] = newValue }
+private struct SubpostSheetScrollTelemetryActionKey: EnvironmentKey {
+    static var defaultValue: SubpostSheetScrollTelemetryAction {
+        .init(onAtTopChange: { _ in }, onPanChange: { _ in })
     }
 }
 
-private struct SubpostSheetLegacyScrollTelemetryModifier: ViewModifier {
-    @Environment(\.subpostSheetLegacyScrollTelemetryAction) private var action
+private extension EnvironmentValues {
+    var subpostSheetScrollTelemetryAction: SubpostSheetScrollTelemetryAction {
+        get { self[SubpostSheetScrollTelemetryActionKey.self] }
+        set { self[SubpostSheetScrollTelemetryActionKey.self] = newValue }
+    }
+}
+
+private struct SubpostSheetScrollTelemetryModifier: ViewModifier {
+    @Environment(\.subpostSheetScrollTelemetryAction) private var action
 
     @ViewBuilder
     func body(content: Content) -> some View {
-        if #available(iOS 17.0, *) {
+        // A short list stays still while the sheet follows the finger. Read
+        // the true scroll origin so overscroll can never move the baseline.
+        if #available(iOS 18.0, *) {
             content
+                .scrollBounceBehavior(.basedOnSize, axes: .vertical)
+                .onScrollGeometryChange(for: Bool.self) { geometry in
+                    geometry.contentOffset.y + geometry.contentInsets.top <= 1
+                } action: { _, atTop in
+                    action.onAtTopChange(atTop)
+                }
+        } else if #available(iOS 17.0, *) {
+            content
+                .scrollBounceBehavior(.basedOnSize, axes: .vertical)
+                .legacyScrollTelemetry { action.onAtTopChange($0.distanceFromTop <= 1) }
         } else {
-            content.legacyScrollTelemetry(
-                onPanChange: action.onPanChange,
-                action.onSnapshot
-            )
+            // iOS 16 relies on the scroll view's own pan to dismiss.
+            content.legacyScrollTelemetry(onPanChange: action.onPanChange) {
+                action.onAtTopChange($0.distanceFromTop <= 1)
+            }
         }
     }
 }
 
 extension View {
-    func subpostSheetLegacyScrollTelemetry() -> some View {
-        modifier(SubpostSheetLegacyScrollTelemetryModifier())
+    func subpostSheetScrollTelemetry() -> some View {
+        modifier(SubpostSheetScrollTelemetryModifier())
     }
 }
 
@@ -144,8 +143,7 @@ struct SubpostSheetInteractiveDismissSurface<Content: View>: View {
     @State private var verticalOffset: CGFloat = 0
     @State private var rejectedCurrentGesture = false
     @State private var activeDismissAxis: SubpostSheetDismissAxis?
-    @State private var isContentAtTop = false
-    @State private var contentTopBaseline: CGFloat?
+    @State private var isContentAtTop = true
     @State private var legacyPullDownStartedAtTop = false
     @State private var legacyPullDownRejected = false
     @State private var legacyAnimationGeneration: UInt = 0
@@ -168,6 +166,9 @@ struct SubpostSheetInteractiveDismissSurface<Content: View>: View {
             let containerSize = proxy.size
 
             content
+                // A short drag can end on a user link as the row follows the
+                // finger. Suppress taps until that gesture has settled.
+                .disabled(phase != .idle)
                 .frame(
                     width: containerSize.width,
                     height: containerSize.height
@@ -187,7 +188,7 @@ struct SubpostSheetInteractiveDismissSurface<Content: View>: View {
                         observedValue: verticalOffset,
                         targetValue: legacyAnimationTarget,
                         generation: legacyAnimationGeneration,
-                        completion: completeLegacyAnimation
+                        completion: { completeLegacyAnimation(generation: $0) }
                     )
                 )
                 .environment(
@@ -197,9 +198,9 @@ struct SubpostSheetInteractiveDismissSurface<Content: View>: View {
                     }
                 )
                 .environment(
-                    \.subpostSheetLegacyScrollTelemetryAction,
-                    SubpostSheetLegacyScrollTelemetryAction(
-                        onSnapshot: handleLegacyScrollSnapshot,
+                    \.subpostSheetScrollTelemetryAction,
+                    SubpostSheetScrollTelemetryAction(
+                        onAtTopChange: { isContentAtTop = $0 },
                         onPanChange: { event in
                             handleLegacyScrollPan(
                                 event,
@@ -250,12 +251,6 @@ struct SubpostSheetInteractiveDismissSurface<Content: View>: View {
             guard enabled == false, phase == .tracking else { return }
             restore()
         }
-        .onPreferenceChange(SubpostSheetScrollTopPreferenceKey.self) { contentTop in
-            guard let contentTop, contentTop.isFinite else { return }
-            let baseline = max(contentTopBaseline ?? contentTop, contentTop)
-            contentTopBaseline = baseline
-            isContentAtTop = contentTop >= baseline - 1
-        }
         .compatibleOnChange(of: scenePhase) { _, newPhase in
             guard newPhase != .active else { return }
             cancelInterruptedGesture()
@@ -287,7 +282,8 @@ struct SubpostSheetInteractiveDismissSurface<Content: View>: View {
     private func dismissGesture(containerSize: CGSize) -> some Gesture {
         DragGesture(
             minimumDistance: SubpostRightSwipeDismissPolicy.minimumTrackingDistance,
-            coordinateSpace: .local
+            // Keep translation independent of the moving sheet's offset.
+            coordinateSpace: .global
         )
         .updating($dismissGestureIsActive) { _, isActive, _ in
             isActive = true
@@ -341,6 +337,9 @@ struct SubpostSheetInteractiveDismissSurface<Content: View>: View {
                 containerHeight: containerHeight
             )
         case .pullDown:
+            // The sheet already follows the system's pan. Translating its
+            // embedded scroll view as well can leave an offset after cancel.
+            if #available(iOS 17.0, *) { return }
             verticalOffset = SubpostPullDownDismissPolicy.verticalOffset(
                 translationY: translation.height,
                 containerHeight: containerHeight
@@ -388,11 +387,6 @@ struct SubpostSheetInteractiveDismissSurface<Content: View>: View {
         } else {
             restore()
         }
-    }
-
-    private func handleLegacyScrollSnapshot(_ snapshot: LegacyScrollTelemetrySnapshot) {
-        if #available(iOS 17.0, *) { return }
-        isContentAtTop = snapshot.distanceFromTop <= 1
     }
 
     private func handleLegacyScrollPan(
@@ -468,8 +462,16 @@ struct SubpostSheetInteractiveDismissSurface<Content: View>: View {
         guard phase != .dismissing else { return }
         phase = .dismissing
 
-        let duration = reduceMotion ? 0.12 : 0.24
         let targetOffset = max(containerHeight + 32, 1)
+        // A short, fast full-height slide can be as disorienting as a long one.
+        // Keep the interactive drag, then finish without extra travel.
+        if reduceMotion {
+            cancelLegacyAnimationCompletion()
+            verticalOffset = targetOffset
+            onDismiss()
+            return
+        }
+        let duration = 0.24
         if #available(iOS 17.0, *) {
             cancelLegacyAnimationCompletion()
             withAnimation(
@@ -495,11 +497,18 @@ struct SubpostSheetInteractiveDismissSurface<Content: View>: View {
         phase = .restoring
         rejectedCurrentGesture = false
 
-        let duration = reduceMotion ? 0.10 : 0.22
+        if reduceMotion {
+            cancelLegacyAnimationCompletion()
+            verticalOffset = 0
+            activeDismissAxis = nil
+            phase = .idle
+            return
+        }
+        let duration = 0.22
         if #available(iOS 17.0, *) {
             cancelLegacyAnimationCompletion()
             withAnimation(
-                .spring(duration: duration, bounce: reduceMotion ? 0 : 0.08),
+                .spring(duration: duration, bounce: 0.08),
                 completionCriteria: .logicallyComplete
             ) {
                 verticalOffset = 0
@@ -511,7 +520,7 @@ struct SubpostSheetInteractiveDismissSurface<Content: View>: View {
         } else {
             beginLegacyAnimation(
                 target: 0,
-                animation: .spring(duration: duration, bounce: reduceMotion ? 0 : 0.08),
+                animation: .spring(duration: duration, bounce: 0.08),
                 completion: .restore
             )
         }

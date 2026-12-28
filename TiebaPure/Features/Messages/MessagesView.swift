@@ -105,12 +105,12 @@ struct MessagesView: View {
                 systemImage: "person.crop.circle.badge.exclamationmark"
             )
             .accessibilityIdentifier("messages-login-prompt")
-        } else if isLoading, didLoad == false {
+        } else if isLoading, items.isEmpty {
             ReaderStateView.loading("正在加载消息")
         } else if let errorMessage, items.isEmpty {
             ReaderStateScrollView(refresh: { await reload() }) {
                 ReaderStateView.error(message: errorMessage) {
-                    Task { await reload() }
+                    Task { await loadMore() }
                 }
             }
         } else if items.isEmpty {
@@ -130,14 +130,14 @@ struct MessagesView: View {
     private var messageList: some View {
         ScrollView {
             LazyVStack(spacing: 0) {
-                ForEach(Array(items.enumerated()), id: \.element.id) { index, message in
+                ForEach(items.indexedRows, id: \.element.id) { index, message in
                     ReaderCard(action: { openMessage(message) }) {
                         MessageRow(message: message)
                     }
                     .accessibilityHint("打开该帖子并定位到相关楼层")
                     .accessibilityIdentifier("message-row-\(message.id)")
                     .onAppear {
-                        guard PaginationPrefetchPolicy.shouldLoadMore(
+                        guard errorMessage == nil, PaginationPrefetchPolicy.shouldLoadMore(
                             currentIndex: index,
                             totalCount: items.count
                         ) else { return }
@@ -251,7 +251,9 @@ struct MessagesView: View {
     }
 
     private func loadMore() async {
-        await loadMore(generation: requestGeneration, replacing: false)
+        // Only a new refresh resets the cursor. A retry after an empty or
+        // blocked page resumes the failed request without replaying page 1.
+        await loadMore(generation: requestGeneration, replacing: nextPage == 1)
     }
 
     private func loadMore(
@@ -281,11 +283,7 @@ struct MessagesView: View {
             guard generation == requestGeneration,
                   requestedSession == self.account?.sessionIdentity else { return }
             let visibleItems = page.items.filter(TiebaContentFilter.shouldKeep(message:))
-            if replacing {
-                items = deduplicated(visibleItems)
-            } else {
-                items = deduplicated(items + visibleItems)
-            }
+            let inserted = items.mergePage(visibleItems, replacing: replacing)
             // Pagination is deliberately derived from the unfiltered service
             // page, so a locally muted page never becomes a false end-of-feed.
             let pagination = MessagePaginationPolicy.state(
@@ -295,7 +293,7 @@ struct MessagesView: View {
             hasMore = pagination.hasMore
             nextPage = pagination.nextPage
             continuation = LocallyFilteredPaginationPolicy.decision(
-                visibleItemCount: visibleItems.count,
+                visibleItemCount: inserted.count,
                 serverHasMore: hasMore,
                 consecutiveHiddenPageCount: consecutiveHiddenPageCount
             )
@@ -323,11 +321,6 @@ struct MessagesView: View {
                 consecutiveHiddenPageCount: continuation.consecutiveHiddenPageCount
             )
         }
-    }
-
-    private func deduplicated(_ candidates: [MessageItem]) -> [MessageItem] {
-        var seen = Set<String>()
-        return candidates.filter { seen.insert($0.id).inserted }
     }
 }
 

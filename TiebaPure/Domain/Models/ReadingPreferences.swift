@@ -159,6 +159,7 @@ enum ReaderLineSpacing: String, CaseIterable, Identifiable, Sendable {
 
 enum ReaderMediaLoadingPolicy: String, CaseIterable, Identifiable, Sendable {
     case automatic
+    case originalOnOpen
     case dataSaving
     case manual
 
@@ -168,6 +169,8 @@ enum ReaderMediaLoadingPolicy: String, CaseIterable, Identifiable, Sendable {
         switch self {
         case .automatic:
             return "自动加载"
+        case .originalOnOpen:
+            return "看图时自动加载原图"
         case .dataSaving:
             return "节省流量"
         case .manual:
@@ -179,6 +182,8 @@ enum ReaderMediaLoadingPolicy: String, CaseIterable, Identifiable, Sendable {
         switch self {
         case .automatic:
             return "自动加载媒体，失败时尝试备用地址"
+        case .originalOnOpen:
+            return "列表使用预览，打开大图后加载当前原图，会消耗更多流量"
         case .dataSaving:
             return "自动加载预览，不额外请求备用原图"
         case .manual:
@@ -272,7 +277,7 @@ struct ReaderMediaRequestPolicy: Equatable, Sendable {
 
     static func resolve(_ preference: ReaderMediaLoadingPolicy) -> ReaderMediaRequestPolicy {
         switch preference {
-        case .automatic:
+        case .automatic, .originalOnOpen:
             return ReaderMediaRequestPolicy(loadsAutomatically: true, allowsFallback: true)
         case .dataSaving:
             return ReaderMediaRequestPolicy(loadsAutomatically: true, allowsFallback: false)
@@ -480,6 +485,8 @@ final class ReadingPreferencesStore: ObservableObject {
             store.select(mediaLoading: .manual)
         } else if arguments.contains("UITEST_READING_MEDIA_DATA_SAVING") {
             store.select(mediaLoading: .dataSaving)
+        } else if arguments.contains("UITEST_READING_MEDIA_ORIGINAL_ON_OPEN") {
+            store.select(mediaLoading: .originalOnOpen)
         }
 #endif
 
@@ -737,7 +744,6 @@ final class ReaderFontStore: ObservableObject {
         let fileName = "\(prepared.sha256).\(prepared.fileExtension)"
         let destinationURL = directoryURL.appendingPathComponent(fileName, isDirectory: false)
         let destinationExisted = fileManager.fileExists(atPath: destinationURL.path)
-        let fileManager = self.fileManager
         let displayName: String
         do {
             displayName = try await Task.detached(priority: .userInitiated) {
@@ -748,20 +754,20 @@ final class ReaderFontStore: ObservableObject {
                     throw ReaderFontStoreError.invalidFont
                 }
                 try prepared.data.write(to: destinationURL, options: [.atomic])
-                try fileManager.setAttributes(
+                try FileManager.default.setAttributes(
                     Self.protectedFileAttributes,
                     ofItemAtPath: destinationURL.path
                 )
                 return (font.fullName as String?) ?? prepared.postScriptName
             }.value
         } catch {
-            try? fileManager.removeItem(at: destinationURL)
+            if destinationExisted == false { try? fileManager.removeItem(at: destinationURL) }
             throw error
         }
         guard registerFont(at: destinationURL, postScriptName: prepared.postScriptName),
               UIFont(name: prepared.postScriptName, size: 17) != nil else {
             CTFontManagerUnregisterFontsForURL(destinationURL as CFURL, .process, nil)
-            try? fileManager.removeItem(at: destinationURL)
+            if destinationExisted == false { try? fileManager.removeItem(at: destinationURL) }
             throw ReaderFontStoreError.registrationFailed
         }
 
@@ -825,9 +831,9 @@ final class ReaderFontStore: ObservableObject {
         }
         let loadedEntries = entries
         let catalogFile = self.catalogFile
-        let fileManager = self.fileManager
         do {
             try await Task.detached(priority: .utility) {
+                let fileManager = FileManager.default
                 if loadedEntries != candidates {
                     try catalogFile?.replace(loadedEntries)
                 }

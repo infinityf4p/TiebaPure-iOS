@@ -97,7 +97,7 @@ struct ImageViewer: View {
                     sourceImage: previewSource.image,
                     sourceAnchor: previewSource,
                     sourceIdentity: previewSourceIdentity,
-                    prefetchesAdjacentPages: readingPreferences.mediaLoading != .manual
+                    mediaLoading: readingPreferences.mediaLoading
                 )
             )
         }
@@ -320,7 +320,7 @@ struct ImagePreviewSession: Identifiable {
     /// resolves the live source view through this, never through a cached
     /// view reference, so cell recycling cannot redirect it to another post.
     let sourceIdentity: String?
-    let prefetchesAdjacentPages: Bool
+    let mediaLoading: ReaderMediaLoadingPolicy
 
     @MainActor
     init(
@@ -330,7 +330,7 @@ struct ImagePreviewSession: Identifiable {
         sourceImage: UIImage? = nil,
         sourceAnchor: ImagePreviewSourceAnchor? = nil,
         sourceIdentity: String? = nil,
-        prefetchesAdjacentPages: Bool = true
+        mediaLoading: ReaderMediaLoadingPolicy = .automatic
     ) {
         self.images = images
         self.initialIndex = ImagePreviewIndexPolicy.clampedIndex(
@@ -342,8 +342,12 @@ struct ImagePreviewSession: Identifiable {
         self.sourceAnchor = sourceAnchor
         sourceToken = sourceAnchor?.transitionToken
         self.sourceIdentity = sourceIdentity ?? sourceAnchor?.sourceIdentity
-        self.prefetchesAdjacentPages = prefetchesAdjacentPages
+        self.mediaLoading = mediaLoading
     }
+}
+
+private struct WeakImagePreviewSource {
+    weak var view: ImagePreviewSourceView?
 }
 
 /// Identity-keyed registry of the thumbnails that are currently on screen.
@@ -359,16 +363,13 @@ struct ImagePreviewSession: Identifiable {
 final class ImagePreviewSourceRegistry {
     static let shared = ImagePreviewSourceRegistry()
 
-    private struct Entry {
-        weak var view: ImagePreviewSourceView?
-    }
-
     private struct SuppressedEntry {
         weak var view: ImagePreviewSourceView?
         let wasHidden: Bool
     }
 
-    private var entries: [String: [Entry]] = [:]
+    private typealias Entries = [String: [WeakImagePreviewSource]]
+    private var entries = Entries()
     private var suppressionCounts: [String: Int] = [:]
     private var suppressedEntries: [String: [ObjectIdentifier: SuppressedEntry]] = [:]
     private init() {}
@@ -376,7 +377,7 @@ final class ImagePreviewSourceRegistry {
     func register(_ view: ImagePreviewSourceView, identity: String) {
         guard identity.isEmpty == false else { return }
         var live = (entries[identity] ?? []).filter { $0.view != nil && $0.view !== view }
-        live.append(Entry(view: view))
+        live.append(WeakImagePreviewSource(view: view))
         entries[identity] = live
         if isSuppressed(identity) {
             suppress(view, identity: identity)
@@ -503,7 +504,7 @@ final class ImagePreviewSourceRegistry {
     @discardableResult
     func activateSource(at point: CGPoint, in window: UIWindow) -> Bool {
         var candidates: [(view: ImagePreviewSourceView, frame: CGRect)] = []
-        var cleanedEntries: [String: [Entry]] = [:]
+        var cleanedEntries = Entries()
 
         for (identity, registeredEntries) in entries {
             let live = registeredEntries.filter { $0.view != nil }
@@ -544,7 +545,21 @@ final class ImagePreviewSourceRegistry {
 
 @MainActor
 final class ImagePreviewSourceAnchor: ObservableObject {
-    weak var view: ImagePreviewSourceView?
+    // At large accessibility sizes SwiftUI can attach a second representation
+    // for measurement. It shares the bitmap but must not evict the visible one.
+    private var attachments: [WeakImagePreviewSource] = []
+
+    var view: ImagePreviewSourceView? {
+        guard attachments.count > 1 else { return attachments.first?.view }
+        for entry in attachments.reversed() {
+            if let candidate = entry.view, let window = candidate.window,
+               ImagePreviewTransitionGeometry.fullyVisibleFrame(of: candidate, in: window) != nil {
+                return candidate
+            }
+        }
+        return attachments.last(where: { $0.view != nil })?.view
+    }
+
     private(set) var sourceIdentity: String
     private(set) var sourceGeneration = UUID()
     private(set) var image: UIImage?
@@ -570,18 +585,19 @@ final class ImagePreviewSourceAnchor: ObservableObject {
 
     func store(image: UIImage, sourceIdentity: String) {
         bind(to: sourceIdentity)
-        if self.image !== image {
-            self.image = image
-        }
-        if view?.image !== image {
-            view?.image = image
-        }
+        updateImage(image)
     }
 
     func clearImage(sourceIdentity: String) {
         guard self.sourceIdentity == sourceIdentity else { return }
-        image = nil
-        view?.image = nil
+        updateImage(nil)
+    }
+
+    private func updateImage(_ image: UIImage?) {
+        self.image = image
+        for entry in attachments where entry.view?.image !== image {
+            entry.view?.image = image
+        }
     }
 
     func prepareForReuse(sourceIdentity: String) {
@@ -606,20 +622,23 @@ final class ImagePreviewSourceAnchor: ObservableObject {
 
     func attach(_ view: ImagePreviewSourceView, sourceIdentity: String) {
         bind(to: sourceIdentity)
-        if self.view !== view {
-            self.view?.image = nil
-            self.view = view
+        if !isAttached(view) {
+            attachments.removeAll { $0.view == nil }
+            attachments.append(WeakImagePreviewSource(view: view))
         }
         if view.image !== image {
             view.image = image
         }
     }
 
+    func isAttached(_ view: ImagePreviewSourceView) -> Bool {
+        attachments.contains { $0.view === view }
+    }
+
     func detach(_ view: ImagePreviewSourceView, sourceIdentity: String) {
-        guard self.sourceIdentity == sourceIdentity, self.view === view else {
-            return
-        }
-        self.view = nil
+        guard self.sourceIdentity == sourceIdentity, isAttached(view) else { return }
+        attachments.removeAll { $0.view == nil || $0.view === view }
+        view.image = nil
     }
 
     func transitionSourceView(token: ImagePreviewSourceToken?) -> UIView? {
@@ -649,9 +668,8 @@ final class ImagePreviewSourceAnchor: ObservableObject {
 
     private func bind(to identity: String) {
         guard sourceIdentity != identity else { return }
-        view?.image = nil
-        view = nil
-        image = nil
+        updateImage(nil)
+        attachments.removeAll()
         sourceIdentity = identity
         sourceGeneration = UUID()
     }
@@ -769,7 +787,7 @@ struct ImagePreviewSourceAnchorReader: UIViewRepresentable {
                 registeredIdentity = sourceIdentity
             }
             uiView.onTransitionTap = onTransitionTap
-            if anchorChanged || identityChanged || anchor.view !== uiView {
+            if anchorChanged || identityChanged || !anchor.isAttached(uiView) {
                 anchor.attach(uiView, sourceIdentity: sourceIdentity)
             }
             if identityChanged {
@@ -1300,6 +1318,7 @@ enum ImagePreviewTransitionGeometry {
     /// Native zoom removes the source from its original hierarchy. Partially
     /// clipped cells therefore cannot be represented by frame alone without a
     /// matching contentsRect. Reject them and let UIKit use its safe fallback.
+    @MainActor
     static func fullyVisibleFrame(
         of view: UIView,
         in window: UIWindow,
@@ -1858,6 +1877,7 @@ enum ImagePreviewLifecyclePhase: Equatable {
 }
 
 enum ImagePreviewTransitionMotionPolicy {
+    @MainActor
     static var animationsEnabled: Bool {
 #if DEBUG
         if ProcessInfo.processInfo.arguments.contains("UITEST_FORCE_IMAGE_TRANSITIONS") {
@@ -2180,6 +2200,10 @@ final class ImagePreviewCoordinator {
 
     private init() {}
 
+    func isPresenting(_ sessionID: UUID) -> Bool {
+        activeController?.session.id == sessionID
+    }
+
     @discardableResult
     func present(
         _ session: ImagePreviewSession,
@@ -2378,6 +2402,15 @@ enum FullScreenOriginalImageLoadState: Equatable {
     var canRequest: Bool {
         self == .available || self == .failed
     }
+
+    var afterPageEviction: Self {
+        // The backing bitmap has been released. A stale loaded flag rejects
+        // the new preview when the user pages back to this image.
+        switch self {
+        case .loading, .loaded: .available
+        case .unavailable, .available, .failed: self
+        }
+    }
 }
 
 enum FullScreenImageLoadPrecedencePolicy {
@@ -2535,9 +2568,7 @@ enum FullScreenImageMetadataSchedulingPolicy {
 }
 
 enum FullScreenImagePageResidencyPolicy {
-    /// UIKit may keep every page controller owned by the page-style TabView.
-    /// Bound decoded-image residency independently of that implementation
-    /// detail so long galleries retain only the visible page and its neighbors.
+    /// Keep decoded images and controllers for the same bounded set of pages.
     static func retainsPage(pageIndex: Int, currentIndex: Int) -> Bool {
         abs(pageIndex - currentIndex) <= 1
     }
@@ -2550,6 +2581,7 @@ enum FullScreenImageDecodePolicy {
     /// Match the screen's native pixel density without decoding beyond the
     /// size a phone or tablet can use for its initial full-screen presentation.
     /// The explicit original-image action remains on the separate 4096 tier.
+    @MainActor
     static var initialTargetPixelSize: Int {
         previewTargetPixelSize(
             for: UIScreen.main.bounds.size,
@@ -2578,6 +2610,17 @@ enum FullScreenImageDecodePolicy {
 
 enum FullScreenImageResolutionUpgradePolicy {
     static let minimumPreviewTargetFraction: CGFloat = 0.8
+
+    static func requestsOriginalOnOpen(
+        policy: ReaderMediaLoadingPolicy,
+        pageIndex: Int,
+        currentIndex: Int,
+        didFinishPresentation: Bool,
+        state: FullScreenOriginalImageLoadState
+    ) -> Bool {
+        policy == .originalOnOpen && didFinishPresentation
+            && pageIndex == currentIndex && state == .available
+    }
 
     static func shouldUpgrade(
         previewPixelSize: CGSize,
@@ -2629,7 +2672,7 @@ private struct FullScreenZoomableRemoteImage: UIViewControllerRepresentable {
     let transitionState: ImagePreviewPresentationState
     let imageIndex: Int
     let coordinatesWithParentPager: Bool
-    let prefetchesAdjacentPages: Bool
+    let mediaLoading: ReaderMediaLoadingPolicy
     let originalLoadRequest: Int
     let onImageResolved: (UIImage, CGRect?) -> Void
     let onOriginalLoadStateChange: (FullScreenOriginalImageLoadState) -> Void
@@ -2640,6 +2683,10 @@ private struct FullScreenZoomableRemoteImage: UIViewControllerRepresentable {
     let onInteractiveDismiss: () -> Void
 
     func makeUIViewController(context: Context) -> FullScreenZoomImageController {
+        makeController()
+    }
+
+    func makeController() -> FullScreenZoomImageController {
         FullScreenZoomImageController(
             primaryURL: primaryURL,
             fallbackURL: fallbackURL,
@@ -2649,7 +2696,7 @@ private struct FullScreenZoomableRemoteImage: UIViewControllerRepresentable {
             transitionState: transitionState,
             imageIndex: imageIndex,
             coordinatesWithParentPager: coordinatesWithParentPager,
-            prefetchesAdjacentPages: prefetchesAdjacentPages,
+            mediaLoading: mediaLoading,
             onImageResolved: onImageResolved,
             onOriginalLoadStateChange: onOriginalLoadStateChange,
             onOriginalLoadProgressChange: onOriginalLoadProgressChange,
@@ -2664,6 +2711,10 @@ private struct FullScreenZoomableRemoteImage: UIViewControllerRepresentable {
         _ uiViewController: FullScreenZoomImageController,
         context: Context
     ) {
+        update(uiViewController)
+    }
+
+    func update(_ uiViewController: FullScreenZoomImageController) {
         uiViewController.onImageResolved = onImageResolved
         uiViewController.onOriginalLoadStateChange = onOriginalLoadStateChange
         uiViewController.onOriginalLoadProgressChange = onOriginalLoadProgressChange
@@ -2680,6 +2731,10 @@ private struct FullScreenZoomableRemoteImage: UIViewControllerRepresentable {
         _ uiViewController: FullScreenZoomImageController,
         coordinator: ()
     ) {
+        detach(uiViewController)
+    }
+
+    static func detach(_ uiViewController: FullScreenZoomImageController) {
         uiViewController.prepareForRemoval()
         uiViewController.onImageResolved = nil
         uiViewController.onOriginalLoadStateChange = nil
@@ -2701,8 +2756,6 @@ private final class FullScreenZoomImageController: UIViewController,
     private let resolvedImageView = UIImageView()
     private let activityIndicator = UIActivityIndicatorView(style: .large)
     private let retryButton = UIButton(type: .system)
-    private let zoomDiagnosticsProxy = UIView()
-    private let renderProbeDiagnosticsProxy = UIView()
     private let primaryURL: URL?
     private let fallbackURL: URL?
     private let originalURL: URL?
@@ -2710,8 +2763,8 @@ private final class FullScreenZoomImageController: UIViewController,
     private let placeholderImage: UIImage?
     private let transitionState: ImagePreviewPresentationState
     private let coordinatesWithParentPager: Bool
-    private let prefetchesAdjacentPages: Bool
-    private var imageIndex: Int
+    private let mediaLoading: ReaderMediaLoadingPolicy
+    private(set) var imageIndex: Int
     private var lastViewportSize: CGSize = .zero
     private var resolvedImage: UIImage?
     private var transitionImage: UIImage?
@@ -2729,6 +2782,9 @@ private final class FullScreenZoomImageController: UIViewController,
     private var didResolveAutomaticPreview = false
     private var lastReportedZoomed = false
     private var lastAccessibilityPercentage = 100
+    #if DEBUG
+    private lazy var zoomDiagnosticsProxy = UIView()
+    private lazy var renderProbeDiagnosticsProxy = UIView()
     private var zoomGestureStartTime: CFTimeInterval?
     private var firstZoomCallbackMilliseconds: Double?
     private var previousZoomCallbackTime: CFTimeInterval?
@@ -2744,11 +2800,12 @@ private final class FullScreenZoomImageController: UIViewController,
     private var renderProbeFrameCount = 0
     private var isRunningRenderProbe = false
     private var didScheduleAutomaticRenderProbe = false
-    private lazy var dismissPanGestureRecognizer = UIPanGestureRecognizer(
+    #endif
+    private lazy var dismissPanGestureRecognizer = MediaPreviewDismissPanGestureRecognizer(
         target: self,
         action: #selector(handleDismissPan(_:))
     )
-    private var activeDismissAxis: FullScreenImageDismissAxis?
+    private var activeDismissAxis: MediaPreviewDismissAxis?
     private var isCompletingDismissGesture = false
 
     var onImageResolved: ((UIImage, CGRect?) -> Void)?
@@ -2768,7 +2825,7 @@ private final class FullScreenZoomImageController: UIViewController,
         transitionState: ImagePreviewPresentationState,
         imageIndex: Int,
         coordinatesWithParentPager: Bool,
-        prefetchesAdjacentPages: Bool,
+        mediaLoading: ReaderMediaLoadingPolicy,
         onImageResolved: @escaping (UIImage, CGRect?) -> Void,
         onOriginalLoadStateChange: @escaping (FullScreenOriginalImageLoadState) -> Void,
         onOriginalLoadProgressChange: @escaping (BoundedURLSessionProgress?) -> Void,
@@ -2785,7 +2842,7 @@ private final class FullScreenZoomImageController: UIViewController,
         self.transitionState = transitionState
         self.imageIndex = imageIndex
         self.coordinatesWithParentPager = coordinatesWithParentPager
-        self.prefetchesAdjacentPages = prefetchesAdjacentPages
+        self.mediaLoading = mediaLoading
         if FullScreenImagePlaceholderPolicy.canReuseAsPreview(
             placeholderSize: placeholderImage?.size,
             imageAspectRatio: imageAspectRatio
@@ -2914,6 +2971,7 @@ private final class FullScreenZoomImageController: UIViewController,
             retryButton.heightAnchor.constraint(greaterThanOrEqualToConstant: 44)
         ])
 
+        #if DEBUG
         if ProcessInfo.processInfo.arguments.contains("UITEST_ZOOM_DIAGNOSTICS") {
             zoomDiagnosticsProxy.frame = CGRect(x: 0, y: 0, width: 1, height: 1)
             zoomDiagnosticsProxy.backgroundColor = .clear
@@ -2934,6 +2992,7 @@ private final class FullScreenZoomImageController: UIViewController,
             renderProbeDiagnosticsProxy.accessibilityValue = "等待测试"
             rootView.addSubview(renderProbeDiagnosticsProxy)
         }
+        #endif
 
         configureAccessibility()
 
@@ -2981,6 +3040,7 @@ private final class FullScreenZoomImageController: UIViewController,
         reportResolvedImageLayoutIfPossible()
     }
 
+    #if DEBUG
     override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
         guard zoomDiagnosticsProxy.superview != nil,
@@ -2991,6 +3051,7 @@ private final class FullScreenZoomImageController: UIViewController,
             self.startRenderProbe()
         }
     }
+    #endif
 
     func viewForZooming(in scrollView: UIScrollView) -> UIView? {
         zoomContentView
@@ -3004,6 +3065,7 @@ private final class FullScreenZoomImageController: UIViewController,
         if coordinatesWithParentPager {
             scrollView.panGestureRecognizer.isEnabled = true
         }
+        #if DEBUG
         if zoomDiagnosticsProxy.superview != nil {
             zoomGestureStartTime = CACurrentMediaTime()
             firstZoomCallbackMilliseconds = nil
@@ -3012,12 +3074,15 @@ private final class FullScreenZoomImageController: UIViewController,
             zoomCallbackCount = 0
             updateZoomDiagnosticsValue()
         }
+        #endif
     }
 
     func scrollViewDidZoom(_ scrollView: UIScrollView) {
+        #if DEBUG
         if isRunningRenderProbe == false {
             recordZoomCallback()
         }
+        #endif
         updateZoomState(updatesAccessibility: UIAccessibility.isVoiceOverRunning)
     }
 
@@ -3046,10 +3111,12 @@ private final class FullScreenZoomImageController: UIViewController,
     func updateAccessibility(imageIndex: Int) {
         self.imageIndex = imageIndex
         configureAccessibility()
+        #if DEBUG
         if zoomDiagnosticsProxy.superview != nil {
             updateZoomDiagnosticsValue()
             renderProbeDiagnosticsProxy.accessibilityIdentifier = "full-screen-image-render-probe-result-\(imageIndex)"
         }
+        #endif
     }
 
     func reportResolvedImageLayoutIfPossible() {
@@ -3072,8 +3139,10 @@ private final class FullScreenZoomImageController: UIViewController,
     }
 
     func prepareForRemoval() {
+        #if DEBUG
         renderProbeDisplayLink?.invalidate()
         renderProbeDisplayLink = nil
+        #endif
         loadTask?.cancel()
         loadTask = nil
         highResolutionLoadTask?.cancel()
@@ -3087,6 +3156,7 @@ private final class FullScreenZoomImageController: UIViewController,
         currentIndexCancellable = nil
     }
 
+    #if DEBUG
     private func startRenderProbe() {
         guard isRunningRenderProbe == false else { return }
         renderProbeDisplayLink?.invalidate()
@@ -3165,6 +3235,7 @@ private final class FullScreenZoomImageController: UIViewController,
             "maxWork=\(Int(renderProbeMaximumWorkMilliseconds.rounded()))"
         ].joined(separator: ";")
     }
+    #endif
 
     @objc private func retryLoading() {
         startLoading(force: true)
@@ -3175,13 +3246,35 @@ private final class FullScreenZoomImageController: UIViewController,
             pageIndex: imageIndex,
             currentIndex: transitionState.currentIndex,
             didFinishPresentation: transitionState.didFinishPresentation,
-            prefetchesAdjacentPages: prefetchesAdjacentPages
+            prefetchesAdjacentPages: mediaLoading != .manual
         ) else {
             return
         }
-        startOriginalMetadataLoadingIfEligible()
+        guard FullScreenImageLoadPrecedencePolicy.acceptsPreview(while: originalLoadState) else { return }
+        if shouldLoadOriginalOnOpen {
+            // A page can be constructed while the pager is updating SwiftUI.
+            // Defer publishing progress and recheck the selection after a swipe.
+            Task { @MainActor [weak self] in
+                guard let self, self.shouldLoadOriginalOnOpen, self.viewIfLoaded?.window != nil else { return }
+                self.startOriginalImageLoading()
+            }
+            return
+        }
+        if mediaLoading == .automatic {
+            startOriginalMetadataLoadingIfEligible()
+        }
         startLoading()
         startAutomaticResolutionUpgradeIfNeeded()
+    }
+
+    private var shouldLoadOriginalOnOpen: Bool {
+        FullScreenImageResolutionUpgradePolicy.requestsOriginalOnOpen(
+            policy: mediaLoading,
+            pageIndex: imageIndex,
+            currentIndex: transitionState.currentIndex,
+            didFinishPresentation: transitionState.didFinishPresentation,
+            state: originalLoadState
+        )
     }
 
     private func updatePageResidency() {
@@ -3206,9 +3299,7 @@ private final class FullScreenZoomImageController: UIViewController,
         activityIndicator.stopAnimating()
         retryButton.isHidden = true
 
-        if originalLoadState == .loading {
-            setOriginalLoadState(originalURL == nil ? .unavailable : .available)
-        }
+        setOriginalLoadState(originalLoadState.afterPageEviction)
         setOriginalLoadProgress(nil)
         originalFileSize = nil
         onOriginalFileSizeChange?(nil)
@@ -3325,10 +3416,7 @@ private final class FullScreenZoomImageController: UIViewController,
     }
 
     private func startOriginalImageLoading() {
-        guard originalLoadState.canRequest, let originalURL else {
-            setOriginalLoadState(.unavailable)
-            return
-        }
+        guard originalLoadState.canRequest, let originalURL else { return }
         // An explicit original-image request owns the visible image tier. Stop
         // the lower-resolution request and also reject any completion already
         // queued on the main actor so it cannot overwrite the original later.
@@ -3389,7 +3477,8 @@ private final class FullScreenZoomImageController: UIViewController,
     }
 
     private func startAutomaticResolutionUpgradeIfNeeded() {
-        guard didResolveAutomaticPreview, let image = resolvedImage else { return }
+        guard mediaLoading == .automatic,
+              didResolveAutomaticPreview, let image = resolvedImage else { return }
         let pixelSize = CGSize(
             width: image.cgImage.map { CGFloat($0.width) } ?? image.size.width * image.scale,
             height: image.cgImage.map { CGFloat($0.height) } ?? image.size.height * image.scale
@@ -3495,18 +3584,18 @@ private final class FullScreenZoomImageController: UIViewController,
             return false
         }
         let pan = dismissPanGestureRecognizer
-        activeDismissAxis = FullScreenImageDismissGesturePolicy.axis(
+        activeDismissAxis = MediaPreviewDismissGesturePolicy.axis(
             velocity: pan.velocity(in: view),
-            isFirstImage: imageIndex == 0,
+            allowsRightSwipe: imageIndex == 0,
             isZoomed: FullScreenImageZoomPolicy.isZoomed(scrollView.zoomScale)
         )
         return activeDismissAxis != nil
     }
 
-    @objc private func handleDismissPan(_ recognizer: UIPanGestureRecognizer) {
+    @objc private func handleDismissPan(_ recognizer: MediaPreviewDismissPanGestureRecognizer) {
         guard let axis = activeDismissAxis else { return }
-        let translation = FullScreenImageDismissGesturePolicy.adjustedTranslation(
-            recognizer.translation(in: view),
+        let translation = MediaPreviewDismissGesturePolicy.adjustedTranslation(
+            recognizer.previewTranslation,
             for: axis
         )
         switch recognizer.state {
@@ -3517,7 +3606,7 @@ private final class FullScreenZoomImageController: UIViewController,
             )
             reportResolvedImageLayoutIfPossible()
         case .ended:
-            let shouldDismiss = FullScreenImageDismissGesturePolicy.shouldDismiss(
+            let shouldDismiss = MediaPreviewDismissGesturePolicy.shouldDismiss(
                 translation: translation,
                 velocity: recognizer.velocity(in: view),
                 axis: axis,
@@ -3577,14 +3666,28 @@ private final class FullScreenZoomImageController: UIViewController,
     }
 
     private func performDoubleTapZoom(centeredAt requestedLocation: CGPoint? = nil) {
+        #if DEBUG
         doubleTapCount += 1
         updateZoomDiagnosticsValue()
+        #endif
         let targetScale = FullScreenImageZoomPolicy.doubleTapTarget(
             currentScale: scrollView.zoomScale
         )
+        applyZoom(targetScale, centeredAt: requestedLocation)
+    }
+
+    // Give double taps and accessibility actions the same motion and focus behavior.
+    private func applyZoom(_ targetScale: CGFloat, centeredAt requestedLocation: CGPoint? = nil) {
+        let animated = ImagePreviewTransitionMotionPolicy.animationsEnabled
+        defer {
+            if animated {
+                scheduleAccessibilityRefreshAfterZoomAnimation()
+            } else {
+                updateZoomState(updatesAccessibility: true)
+            }
+        }
         if targetScale == FullScreenImageZoomPolicy.minimumScale {
-            scrollView.setZoomScale(targetScale, animated: true)
-            scheduleAccessibilityRefreshAfterZoomAnimation()
+            scrollView.setZoomScale(targetScale, animated: animated)
             return
         }
 
@@ -3596,8 +3699,7 @@ private final class FullScreenZoomImageController: UIViewController,
         let location = requestedLocation.flatMap { location in
             zoomContentView.bounds.contains(location) ? location : nil
         } ?? fallbackLocation
-        zoom(to: targetScale, centeredAt: location, animated: true)
-        scheduleAccessibilityRefreshAfterZoomAnimation()
+        zoom(to: targetScale, centeredAt: location, animated: animated)
     }
 
     private func scheduleAccessibilityRefreshAfterZoomAnimation() {
@@ -3675,20 +3777,12 @@ private final class FullScreenZoomImageController: UIViewController,
                     self.scrollView.zoomScale * 2,
                     FullScreenImageZoomPolicy.maximumScale
                 )
-                self.scrollView.panGestureRecognizer.isEnabled = true
-                let center = CGPoint(
-                    x: self.zoomContentView.bounds.midX,
-                    y: self.zoomContentView.bounds.midY
-                )
-                self.zoom(to: scale, centeredAt: center, animated: true)
+                self.applyZoom(scale)
                 return true
             },
             UIAccessibilityCustomAction(name: "缩小图片") { [weak self] _ in
                 guard let self else { return false }
-                self.scrollView.setZoomScale(
-                    FullScreenImageZoomPolicy.minimumScale,
-                    animated: true
-                )
+                self.applyZoom(FullScreenImageZoomPolicy.minimumScale)
                 return true
             }
         ]
@@ -3708,6 +3802,7 @@ private final class FullScreenZoomImageController: UIViewController,
             : "双指捏合或双击放大，轻点、首图右划或上下拖动返回来源页面"
     }
 
+    #if DEBUG
     private func recordZoomCallback() {
         guard zoomDiagnosticsProxy.superview != nil else { return }
         let now = CACurrentMediaTime()
@@ -3738,6 +3833,107 @@ private final class FullScreenZoomImageController: UIViewController,
             "doubleTaps=\(doubleTapCount)"
         ].joined(separator: ";")
     }
+    #endif
+}
+
+/// Keep the image canvas edge-to-edge when the window has a sidebar on one
+/// side. The SwiftUI page-style TabView can center a full-width page on the
+/// smaller safe area, revealing part of the preceding or following image.
+private struct FullScreenImagePager: UIViewControllerRepresentable {
+    let initialIndex: Int
+    let count: Int
+    let didSelect: (Int) -> Void
+    let didEvict: (Int) -> Void
+    let page: (Int) -> FullScreenZoomableRemoteImage
+
+    func makeCoordinator() -> Coordinator { Coordinator(self) }
+
+    func makeUIViewController(context: Context) -> UIPageViewController {
+        let controller = UIPageViewController(transitionStyle: .scroll, navigationOrientation: .horizontal)
+        let coordinator = context.coordinator
+        controller.dataSource = coordinator
+        controller.delegate = coordinator
+        controller.setViewControllers([coordinator.controller(at: initialIndex)], direction: .forward, animated: false)
+        return controller
+    }
+
+    func updateUIViewController(_ controller: UIPageViewController, context: Context) {
+        context.coordinator.update(self)
+    }
+
+    static func dismantleUIViewController(_ controller: UIPageViewController, coordinator: Coordinator) {
+        controller.dataSource = nil
+        controller.delegate = nil
+        coordinator.removePages()
+    }
+
+    @MainActor
+    final class Coordinator: NSObject, UIPageViewControllerDataSource, UIPageViewControllerDelegate {
+        private var gallery: FullScreenImagePager
+        private var resident: [Int: FullScreenZoomImageController] = [:]
+
+        init(_ gallery: FullScreenImagePager) {
+            self.gallery = gallery
+        }
+
+        func controller(at index: Int) -> FullScreenZoomImageController {
+            if let existing = resident[index] { return existing }
+            let page = gallery.page(index)
+            let controller = page.makeController()
+            resident[index] = controller
+            page.update(controller)
+            return controller
+        }
+
+        func update(_ gallery: FullScreenImagePager) {
+            self.gallery = gallery
+            for (index, controller) in resident {
+                gallery.page(index).update(controller)
+            }
+        }
+
+        func removePages(keepingNeighborsOf index: Int? = nil) {
+            for (key, page) in resident {
+                if let index, FullScreenImagePageResidencyPolicy.retainsPage(pageIndex: key, currentIndex: index) {
+                    continue
+                }
+                if index != nil { gallery.didEvict(key) }
+                FullScreenZoomableRemoteImage.detach(page)
+                resident[key] = nil
+            }
+        }
+
+        func pageViewController(
+            _ pageViewController: UIPageViewController,
+            viewControllerBefore viewController: UIViewController
+        ) -> UIViewController? {
+            guard let page = viewController as? FullScreenZoomImageController, page.imageIndex > 0 else { return nil }
+            return controller(at: page.imageIndex - 1)
+        }
+
+        func pageViewController(
+            _ pageViewController: UIPageViewController,
+            viewControllerAfter viewController: UIViewController
+        ) -> UIViewController? {
+            guard let page = viewController as? FullScreenZoomImageController, page.imageIndex + 1 < gallery.count else {
+                return nil
+            }
+            return controller(at: page.imageIndex + 1)
+        }
+
+        func pageViewController(
+            _ pageViewController: UIPageViewController,
+            didFinishAnimating finished: Bool,
+            previousViewControllers: [UIViewController],
+            transitionCompleted completed: Bool
+        ) {
+            guard let visible = pageViewController.viewControllers?.first as? FullScreenZoomImageController else { return }
+            // Notify the old controllers before detaching them so eviction
+            // can clear current progress and any stale 'original loaded' state.
+            if completed { gallery.didSelect(visible.imageIndex) }
+            removePages(keepingNeighborsOf: visible.imageIndex)
+        }
+    }
 }
 
 struct FullScreenImageView: View {
@@ -3748,7 +3944,7 @@ struct FullScreenImageView: View {
     private let onCurrentImageResolved: ((Int, UIImage, CGRect?) -> Void)?
     private let onZoomStateChange: ((Int, Bool) -> Void)?
     private let transitionState: ImagePreviewPresentationState
-    private let prefetchesAdjacentPages: Bool
+    private let mediaLoading: ReaderMediaLoadingPolicy
     @State private var currentIndex: Int
     @State private var originalLoadStates: [String: FullScreenOriginalImageLoadState]
     @State private var originalLoadRequests: [String: Int]
@@ -3778,7 +3974,7 @@ struct FullScreenImageView: View {
         self.onCurrentImageResolved = onCurrentImageResolved
         onZoomStateChange = nil
         self.transitionState = transitionState
-        prefetchesAdjacentPages = true
+        mediaLoading = .automatic
         _currentIndex = State(initialValue: 0)
         _originalLoadStates = State(initialValue: Self.initialOriginalLoadStates(for: [item]))
         _originalLoadRequests = State(initialValue: [:])
@@ -3810,7 +4006,7 @@ struct FullScreenImageView: View {
         self.onCurrentImageResolved = onCurrentImageResolved
         self.onZoomStateChange = onZoomStateChange
         self.transitionState = transitionState
-        prefetchesAdjacentPages = session.prefetchesAdjacentPages
+        mediaLoading = session.mediaLoading
         _currentIndex = State(initialValue: ImagePreviewIndexPolicy.clampedIndex(
             session.initialIndex,
             totalCount: resolvedItems.count
@@ -3846,7 +4042,7 @@ struct FullScreenImageView: View {
         self.onCurrentImageResolved = onCurrentImageResolved
         onZoomStateChange = nil
         self.transitionState = transitionState
-        prefetchesAdjacentPages = true
+        mediaLoading = .automatic
         _currentIndex = State(initialValue: initialIndex)
         _originalLoadStates = State(initialValue: Self.initialOriginalLoadStates(for: finalItems))
         _originalLoadRequests = State(initialValue: [:])
@@ -3868,16 +4064,20 @@ struct FullScreenImageView: View {
             Group {
                 if items.count == 1, let item = items.first {
                     zoomableImage(item, index: 0)
+                        .contentShape(Rectangle())
                         .ignoresSafeArea()
                 } else {
-                    TabView(selection: $currentIndex) {
-                        ForEach(Array(items.enumerated()), id: \.element.id) { index, item in
-                            zoomableImage(item, index: index)
-                                .ignoresSafeArea()
-                                .tag(index)
+                    FullScreenImagePager(
+                        initialIndex: currentIndex,
+                        count: items.count,
+                        didSelect: selectPage,
+                        didEvict: { index in
+                            transitionState.setZoomed(false, at: index)
+                            originalLoadRequests.removeValue(forKey: items[index].id)
                         }
+                    ) { index in
+                        zoomableImage(items[index], index: index)
                     }
-                    .tabViewStyle(.page(indexDisplayMode: .never))
                     .ignoresSafeArea()
                 }
             }
@@ -3909,10 +4109,13 @@ struct FullScreenImageView: View {
             transitionState.setCurrentIndex(currentIndex)
             onCurrentIndexChange?(currentIndex)
         }
-        .compatibleOnChange(of: currentIndex) { _, index in
-            transitionState.setCurrentIndex(index)
-            onCurrentIndexChange?(index)
-        }
+    }
+
+    private func selectPage(_ index: Int) {
+        guard index != currentIndex else { return }
+        currentIndex = index
+        transitionState.setCurrentIndex(index)
+        onCurrentIndexChange?(index)
     }
 
     private func close() {
@@ -3926,7 +4129,7 @@ struct FullScreenImageView: View {
     private func zoomableImage(
         _ item: FullScreenImageItem,
         index: Int
-    ) -> some View {
+    ) -> FullScreenZoomableRemoteImage {
         FullScreenZoomableRemoteImage(
             primaryURL: item.primaryURL,
             fallbackURL: item.fallbackURL,
@@ -3936,7 +4139,7 @@ struct FullScreenImageView: View {
             transitionState: transitionState,
             imageIndex: index,
             coordinatesWithParentPager: items.count > 1,
-            prefetchesAdjacentPages: prefetchesAdjacentPages,
+            mediaLoading: mediaLoading,
             originalLoadRequest: originalLoadRequests[item.id, default: 0],
             onImageResolved: { image, frameInWindow in
                 onCurrentImageResolved?(index, image, frameInWindow)
@@ -3969,7 +4172,6 @@ struct FullScreenImageView: View {
                 close()
             }
         )
-        .contentShape(Rectangle())
     }
 
     private var bottomBar: some View {
@@ -4327,7 +4529,6 @@ struct ImageViewerUITestHost: View {
     @StateObject private var previewSource = ImagePreviewSourceAnchor(
         sourceIdentity: Self.sourceIdentity
     )
-    @State private var didPresent = false
 
     private var fixtureImage: ImageContent {
         let usesLowResolutionPreview = ProcessInfo.processInfo.arguments.contains(
@@ -4418,21 +4619,6 @@ struct ImageViewerUITestHost: View {
             .accessibilityIdentifier("image-viewer-source-image")
             .accessibilityLabel("查看测试图片")
         }
-        .task {
-            guard didPresent == false else { return }
-            for _ in 0..<50 {
-                if previewSource.frameInWindow != nil, previewSource.image != nil {
-                    didPresent = true
-                    presentPreview()
-                    return
-                }
-                do {
-                    try await Task.sleep(nanoseconds: 20_000_000)
-                } catch {
-                    return
-                }
-            }
-        }
     }
 
     @ViewBuilder
@@ -4453,12 +4639,11 @@ struct ImageViewerUITestHost: View {
     }
 
     private func presentPreview() {
-        guard let sourceFrame = previewSource.frameInWindow else { return }
         ImagePreviewCoordinator.shared.present(
             ImagePreviewSession(
                 images: fixtureImages,
                 initialIndex: 0,
-                sourceFrame: sourceFrame,
+                sourceFrame: previewSource.frameInWindow,
                 sourceImage: previewSource.image,
                 sourceAnchor: previewSource
             ),
@@ -4550,59 +4735,6 @@ enum FullScreenImageZoomPolicy {
 
     static func doubleTapTarget(currentScale: CGFloat) -> CGFloat {
         isZoomed(currentScale) ? minimumScale : doubleTapScale
-    }
-}
-
-enum FullScreenImageDismissAxis: Equatable {
-    case horizontalRight
-    case vertical
-}
-
-enum FullScreenImageDismissGesturePolicy {
-    private static let horizontalPagingDominance: CGFloat = 1.15
-
-    static func axis(
-        velocity: CGPoint,
-        isFirstImage: Bool,
-        isZoomed: Bool
-    ) -> FullScreenImageDismissAxis? {
-        guard isZoomed == false else { return nil }
-        let horizontalSpeed = abs(velocity.x)
-        let verticalSpeed = abs(velocity.y)
-        if horizontalSpeed > verticalSpeed * horizontalPagingDominance {
-            return isFirstImage && velocity.x > 0 ? .horizontalRight : nil
-        }
-        return verticalSpeed > 0 ? .vertical : nil
-    }
-
-    static func adjustedTranslation(
-        _ translation: CGPoint,
-        for axis: FullScreenImageDismissAxis
-    ) -> CGPoint {
-        switch axis {
-        case .horizontalRight:
-            return CGPoint(x: max(translation.x, 0), y: translation.y)
-        case .vertical:
-            return translation
-        }
-    }
-
-    static func shouldDismiss(
-        translation: CGPoint,
-        velocity: CGPoint,
-        axis: FullScreenImageDismissAxis,
-        viewportSize: CGSize
-    ) -> Bool {
-        switch axis {
-        case .horizontalRight:
-            let distanceThreshold = min(max(viewportSize.width * 0.24, 88), 160)
-            return translation.x >= distanceThreshold
-                || (translation.x >= 44 && velocity.x >= 900)
-        case .vertical:
-            let distanceThreshold = min(max(viewportSize.height * 0.18, 120), 180)
-            return abs(translation.y) >= distanceThreshold
-                || (abs(translation.y) >= 60 && abs(velocity.y) >= 1_000)
-        }
     }
 }
 

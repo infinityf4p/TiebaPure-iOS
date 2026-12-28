@@ -12,6 +12,18 @@ struct PostRowView: View {
     let isLikeUpdating: Bool
     let onToggleLike: (() -> Void)?
     let onReply: (() -> Void)?
+    let onEnableReplies: (() -> Void)?
+
+    // SwiftUI may compare rows outside the main actor. Only availability
+    // affects rendering, so equality never needs to read UI closures.
+    private struct AvailableActions: Equatable {
+        let subposts: Bool
+        let profile: Bool
+        let like: Bool
+        let reply: Bool
+        let enableReplies: Bool
+    }
+    private let availableActions: AvailableActions
 
     init(
         post: Post,
@@ -22,7 +34,8 @@ struct PostRowView: View {
         onOpenUser: ((UserSummary) -> Void)? = nil,
         isLikeUpdating: Bool = false,
         onToggleLike: (() -> Void)? = nil,
-        onReply: (() -> Void)? = nil
+        onReply: (() -> Void)? = nil,
+        onEnableReplies: (() -> Void)? = nil
     ) {
         self.post = post
         self.threadTitle = threadTitle
@@ -33,12 +46,21 @@ struct PostRowView: View {
         self.isLikeUpdating = isLikeUpdating
         self.onToggleLike = onToggleLike
         self.onReply = onReply
+        self.onEnableReplies = onEnableReplies
+        self.availableActions = AvailableActions(
+            subposts: onOpenSubposts != nil,
+            profile: onOpenUser != nil,
+            like: onToggleLike != nil,
+            reply: onReply != nil,
+            enableReplies: onEnableReplies != nil
+        )
     }
 
     var body: some View {
+        let showsSubposts = !post.previewSubposts.isEmpty || (post.subpostCount > 0 && onOpenSubposts != nil)
         let metadataPlacement = ThreadPostMetadataPlacement.resolve(
             isMainPost: isMainPost,
-            hasPreviewSubposts: post.previewSubposts.isEmpty == false
+            hasPreviewSubposts: showsSubposts
         )
         ReaderCard(
             showsDivider: isMainPost == false,
@@ -103,13 +125,14 @@ struct PostRowView: View {
                         replyAccessibilityLabel: "回复第\(post.floor)楼",
                         replyAccessibilityIdentifier: "thread-reply-button-\(post.id)",
                         onReply: onReply,
+                        onEnableReplies: onEnableReplies,
                         placement: metadataPlacement
                     )
 
-                    if post.previewSubposts.isEmpty == false {
+                    if showsSubposts {
                         SubpostPreviewView(
                             subposts: post.previewSubposts,
-                            totalCount: post.subpostCount,
+                            totalCount: post.availableSubpostCount,
                             threadAuthorID: threadAuthorID,
                             onOpenAll: onOpenSubposts.map { open in { open(post) } },
                             onOpenUser: onOpenUser
@@ -128,16 +151,13 @@ struct PostRowView: View {
 }
 
 extension PostRowView: Equatable {
-    static func == (lhs: PostRowView, rhs: PostRowView) -> Bool {
+    nonisolated static func == (lhs: PostRowView, rhs: PostRowView) -> Bool {
         lhs.post == rhs.post
             && lhs.threadTitle == rhs.threadTitle
             && lhs.threadAuthorID == rhs.threadAuthorID
             && lhs.isMainPost == rhs.isMainPost
             && lhs.isLikeUpdating == rhs.isLikeUpdating
-            && (lhs.onOpenSubposts != nil) == (rhs.onOpenSubposts != nil)
-            && (lhs.onOpenUser != nil) == (rhs.onOpenUser != nil)
-            && (lhs.onToggleLike != nil) == (rhs.onToggleLike != nil)
-            && (lhs.onReply != nil) == (rhs.onReply != nil)
+            && lhs.availableActions == rhs.availableActions
     }
 }
 
@@ -408,11 +428,12 @@ struct ThreadPostMetadataView: View {
     var replyAccessibilityLabel: String? = nil
     var replyAccessibilityIdentifier: String? = nil
     var onReply: (() -> Void)? = nil
+    var onEnableReplies: (() -> Void)? = nil
     var placement: ThreadPostMetadataPlacement = .standaloneReply
 
     var body: some View {
         let displayText = ThreadPostMetadataText.text(createdAt: createdAt, ipAddress: ipAddress)
-        if displayText.isEmpty == false || onReply != nil {
+        if displayText.isEmpty == false || onReply != nil || onEnableReplies != nil {
             HStack(alignment: .center, spacing: TiebaPureTheme.Spacing.sm) {
                 if displayText.isEmpty == false {
                     Text(displayText)
@@ -449,6 +470,19 @@ struct ThreadPostMetadataView: View {
                     .accessibilityLabel(replyAccessibilityLabel ?? "回复")
                     .accessibilityHint("打开回复编辑器")
                     .accessibilityIdentifier(replyAccessibilityIdentifier ?? "thread-reply-button")
+                } else if let onEnableReplies {
+                    Button(action: onEnableReplies) {
+                        Label("开启回帖", systemImage: "bubble.left")
+                            .font(.caption)
+                            .lineLimit(1)
+                            .fixedSize(horizontal: true, vertical: false)
+                            .frame(minHeight: placement.visualHeight)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .foregroundStyle(TiebaPureTheme.ColorToken.primaryAccent)
+                    .contentShape(.interaction, Rectangle().inset(by: -placement.hitExpansion))
+                    .accessibilityIdentifier("thread-enable-replies")
                 }
             }
             .frame(

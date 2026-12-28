@@ -1,26 +1,30 @@
 import Foundation
 import XCTest
+import os
 @testable import TiebaPure
 
 final class UserProfileMutationTests: XCTestCase {
     func testLiveReadExactThreadDetail() async throws {
         let environment = ProcessInfo.processInfo.environment
-        guard environment["TIEBAPURE_RUN_LIVE_ACCOUNT_DELETE"] == "1" else {
+        // A read must never require enabling the destructive test suite.
+        let preflight = environment["TIEBAPURE_RUN_LIVE_ACCOUNT_DELETE"] == "1"
+        guard environment["TIEBAPURE_RUN_LIVE_ACCOUNT_READ"] == "1" || preflight else {
             throw XCTSkip("真实账号帖子详情预检仅在显式启用时运行。")
         }
-        guard let threadIDText = environment["TIEBAPURE_LIVE_DELETE_THREAD_ID"],
+        let threadKey = preflight ? "TIEBAPURE_LIVE_DELETE_THREAD_ID" : "TIEBAPURE_LIVE_READ_THREAD_ID"
+        guard let threadIDText = environment[threadKey],
               let threadID = Int64(threadIDText),
               threadID > 0 else {
             XCTFail("真实账号帖子详情预检缺少精确主题 ID。")
             return
         }
-        let forumID = environment["TIEBAPURE_LIVE_DELETE_FORUM_ID"]
-            .flatMap(Int64.init)
+        let forumKey = preflight ? "TIEBAPURE_LIVE_DELETE_FORUM_ID" : "TIEBAPURE_LIVE_READ_FORUM_ID"
+        let forumID = environment[forumKey].flatMap(Int64.init)
 
         let accountStore = AccountStore(service: KeychainAccountStoreService())
         let loadedAccount = try await accountStore.load()
         let account = try XCTUnwrap(loadedAccount)
-        let api = Self.makeLiveAPI()
+        let api = await Self.makeLiveAPI()
 
         do {
             let page = try await api.threadPage(
@@ -31,16 +35,20 @@ final class UserProfileMutationTests: XCTestCase {
             )
             XCTAssertEqual(page.thread.id, threadID)
         } catch {
-            XCTFail("精确帖子详情读取失败：\(String(reflecting: error))")
+            XCTFail("精确帖子详情读取失败：\(type(of: error))")
         }
     }
 
     func testLiveReadExactOwnThreadVisibility() async throws {
         let environment = ProcessInfo.processInfo.environment
-        guard environment["TIEBAPURE_RUN_LIVE_ACCOUNT_DELETE"] == "1" else {
-            throw XCTSkip("真实账号删除预检仅在显式启用时运行。")
+        let preflight = environment["TIEBAPURE_RUN_LIVE_ACCOUNT_DELETE"] == "1"
+        let readOwnPost = environment["TIEBAPURE_RUN_LIVE_ACCOUNT_READ"] == "1"
+            && environment["TIEBAPURE_LIVE_READ_OWN_THREAD_ID"] != nil
+        guard preflight || readOwnPost else {
+            throw XCTSkip("仅在指定本账号的测试帖后检查可见性。")
         }
-        guard let threadIDText = environment["TIEBAPURE_LIVE_DELETE_THREAD_ID"],
+        let threadKey = preflight ? "TIEBAPURE_LIVE_DELETE_THREAD_ID" : "TIEBAPURE_LIVE_READ_OWN_THREAD_ID"
+        guard let threadIDText = environment[threadKey],
               let threadID = Int64(threadIDText),
               threadID > 0 else {
             XCTFail("真实账号删除预检缺少精确主题 ID。")
@@ -51,7 +59,7 @@ final class UserProfileMutationTests: XCTestCase {
         let loadedAccount = try await accountStore.load()
         let account = try XCTUnwrap(loadedAccount)
         let userID = try XCTUnwrap(Int64(account.uid))
-        let api = Self.makeLiveAPI()
+        let api = await Self.makeLiveAPI()
 
         var visibleTarget: OwnThreadDeletionTarget?
         for page in 1...3 where visibleTarget == nil {
@@ -93,7 +101,7 @@ final class UserProfileMutationTests: XCTestCase {
         let accountStore = AccountStore(service: KeychainAccountStoreService())
         let loadedAccount = try await accountStore.load()
         let account = try XCTUnwrap(loadedAccount)
-        let api = Self.makeLiveAPI()
+        let api = await Self.makeLiveAPI()
 
         try await api.deleteOwnThread(
             account: account,
@@ -125,7 +133,7 @@ final class UserProfileMutationTests: XCTestCase {
             displayName: account.displayName,
             portrait: account.portrait
         )
-        let api = Self.makeLiveAPI()
+        let api = await Self.makeLiveAPI()
         let profileBeforeUpdate = try await api.userProfile(
             account: account,
             user: currentUser
@@ -169,6 +177,7 @@ final class UserProfileMutationTests: XCTestCase {
         XCTAssertEqual(profileAfterUpdate.sex, profileBeforeUpdate.sex)
     }
 
+    @MainActor
     private static func makeLiveAPI() -> TiebaAPI {
         let configuration = URLSessionConfiguration.ephemeral
         configuration.httpShouldSetCookies = false
@@ -664,11 +673,11 @@ final class UserProfileMutationTests: XCTestCase {
     func testCancellationBeforeDeleteDispatchMakesNoNetworkRequest() async {
         let harness = makeAPI(mode: .success)
         defer { ProfileMutationURLProtocol.remove(id: harness.id) }
-        let operation = Task {
+        let operation = Task { @Sendable [api = harness.api] in
             withUnsafeCurrentTask { task in
                 task?.cancel()
             }
-            try await harness.api.deleteOwnThread(
+            try await api.deleteOwnThread(
                 account: Self.account,
                 target: Self.deletionTarget
             )
@@ -688,8 +697,8 @@ final class UserProfileMutationTests: XCTestCase {
     func testCancellationAfterDeleteDispatchHasUnknownOutcomeWithoutRetry() async throws {
         let harness = makeAPI(mode: .holdFinalRequest)
         defer { ProfileMutationURLProtocol.remove(id: harness.id) }
-        let operation = Task {
-            try await harness.api.deleteOwnThread(
+        let operation = Task { @Sendable [api = harness.api] in
+            try await api.deleteOwnThread(
                 account: Self.account,
                 target: Self.deletionTarget
             )
@@ -1254,30 +1263,23 @@ private struct ProfileMutationRecordedRequest: Sendable {
 private final class ProfileMutationURLProtocol: URLProtocol {
     static let testIDHeader = "X-TiebaPure-Profile-Mutation-Test-ID"
 
-    private struct Context {
+    private struct Context: Sendable {
         var mode: ProfileMutationStubMode
         var records: [ProfileMutationRecordedRequest]
     }
 
-    private static let lock = NSLock()
-    private static var contexts: [String: Context] = [:]
+    private static let contexts = OSAllocatedUnfairLock(initialState: [String: Context]())
 
     static func register(mode: ProfileMutationStubMode, id: String) {
-        lock.lock()
-        contexts[id] = Context(mode: mode, records: [])
-        lock.unlock()
+        contexts.withLock { $0[id] = Context(mode: mode, records: []) }
     }
 
     static func remove(id: String) {
-        lock.lock()
-        contexts.removeValue(forKey: id)
-        lock.unlock()
+        contexts.withLock { $0[id] = nil }
     }
 
     static func records(id: String) -> [ProfileMutationRecordedRequest] {
-        lock.lock()
-        defer { lock.unlock() }
-        return contexts[id]?.records ?? []
+        contexts.withLock { $0[id]?.records ?? [] }
     }
 
     static func count(path: String, id: String) -> Int {
@@ -1335,12 +1337,10 @@ private final class ProfileMutationURLProtocol: URLProtocol {
             cookie: request.value(forHTTPHeaderField: "Cookie"),
             body: requestBody(request)
         )
-        lock.lock()
-        defer { lock.unlock() }
-        guard var context = contexts[id] else { return nil }
-        context.records.append(record)
-        contexts[id] = context
-        return context.mode
+        return contexts.withLock { values in
+            values[id]?.records.append(record)
+            return values[id]?.mode
+        }
     }
 
     private static func requestBody(_ request: URLRequest) -> Data? {

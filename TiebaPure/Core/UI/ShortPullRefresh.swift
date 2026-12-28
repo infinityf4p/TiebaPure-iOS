@@ -921,6 +921,7 @@ private struct ShortPullScrollViewPanObserver: UIViewRepresentable {
         }
     }
 
+    @MainActor
     final class Coordinator: NSObject {
         var surfaceColor: UIColor {
             didSet {
@@ -1179,11 +1180,16 @@ private struct ShortPullRadialIndicator: View {
     private let spokeCount = 12
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    private var pausesRotation: Bool {
-        reduceMotion || ProcessInfo.processInfo.arguments.contains("UITEST_DISABLE_ANIMATIONS")
-    }
+    #if DEBUG
+    private static let disablesTestAnimations = ProcessInfo.processInfo.arguments.contains("UITEST_DISABLE_ANIMATIONS")
+    #endif
 
     var body: some View {
+        #if DEBUG
+        let pausesRotation = reduceMotion || Self.disablesTestAnimations
+        #else
+        let pausesRotation = reduceMotion
+        #endif
         TimelineView(.animation(paused: pausesRotation || isRefreshing == false)) {
             timeline in
             ZStack {
@@ -1193,15 +1199,15 @@ private struct ShortPullRadialIndicator: View {
                         .frame(width: 2.2, height: 6)
                         .offset(y: -8)
                         .rotationEffect(.degrees(Double(index) * 360 / Double(spokeCount)))
-                        .opacity(spokeOpacity(at: index, date: timeline.date))
+                        .opacity(spokeOpacity(at: index, date: timeline.date, paused: pausesRotation))
                 }
             }
         }
     }
 
-    private func spokeOpacity(at index: Int, date: Date) -> Double {
+    private func spokeOpacity(at index: Int, date: Date, paused: Bool) -> Double {
         if isRefreshing {
-            guard pausesRotation == false else { return index == 0 ? 0.95 : 0.28 }
+            guard paused == false else { return index == 0 ? 0.95 : 0.28 }
             let phase = date.timeIntervalSinceReferenceDate * Double(spokeCount)
             let distance = (Double(index) - phase)
                 .truncatingRemainder(dividingBy: Double(spokeCount))

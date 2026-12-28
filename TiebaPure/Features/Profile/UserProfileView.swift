@@ -336,7 +336,7 @@ struct UserProfileView: View {
                 .background(Color(uiColor: .systemBackground))
         } else {
             LazyVStack(spacing: TiebaPureTheme.Spacing.xs) {
-                ForEach(Array(threads.enumerated()), id: \.element.id) { index, thread in
+                ForEach(threads.indexedRows, id: \.element.id) { index, thread in
                     ForumThreadRow(
                         thread: thread,
                         presentation: .userProfile,
@@ -357,7 +357,7 @@ struct UserProfileView: View {
                                     sourceFrame: sourceFrame,
                                     sourceImage: sourceImage,
                                     sourceAnchor: sourceAnchor,
-                                    prefetchesAdjacentPages: readingPreferences.mediaLoading != .manual
+                                    mediaLoading: readingPreferences.mediaLoading
                                 )
                                 )
                             case let .playVideo(video):
@@ -462,7 +462,7 @@ struct UserProfileView: View {
                 .accessibilityIdentifier("user-profile-empty-forums")
         } else {
             LazyVStack(spacing: 0) {
-                ForEach(Array(profile.followedForums.enumerated()), id: \.element.id) { index, forum in
+                ForEach(profile.followedForums.indexedRows, id: \.element.id) { index, forum in
                     Button {
                         RecentForumStore.shared.save(forum)
                         openForum(forum)
@@ -710,17 +710,19 @@ struct UserProfileView: View {
             let visibleDeletionTargets = page.deletionTargetsByThreadID.filter {
                 visibleThreadIDs.contains($0.key)
             }
+            let inserted = threads.mergePage(visibleThreads, replacing: replacing)
             if replacing {
-                threads = visibleThreads
                 deletionTargetsByThreadID = visibleDeletionTargets
             } else {
-                threads = HomeFeedMerge.append(existing: threads, incoming: visibleThreads)
                 deletionTargetsByThreadID.merge(visibleDeletionTargets) { _, incoming in incoming }
             }
-            hasMoreThreads = page.visibility == .visible && page.hasMore
-            nextPage = page.currentPage + 1
+            let followingPage = TiebaPaginationPolicy.nextPage(
+                requestedPage: requestedPage, responseCurrentPage: page.currentPage
+            )
+            hasMoreThreads = page.visibility == .visible && page.hasMore && followingPage != nil
+            if let followingPage { nextPage = followingPage }
             continuation = LocallyFilteredPaginationPolicy.decision(
-                visibleItemCount: visibleThreads.count,
+                visibleItemCount: inserted.count,
                 serverHasMore: hasMoreThreads,
                 consecutiveHiddenPageCount: consecutiveHiddenPageCount
             )
@@ -887,7 +889,7 @@ private struct UserProfileFollowAction {
 }
 
 private struct UserProfileFollowActionKey: EnvironmentKey {
-    static let defaultValue = UserProfileFollowAction()
+    static var defaultValue: UserProfileFollowAction { .init() }
 }
 
 private extension EnvironmentValues {
@@ -974,6 +976,7 @@ private struct UserProfileEditSheet: View {
                     .accessibilityLabel("昵称")
                     .accessibilityIdentifier("user-profile-edit-nickname")
             }
+            .disabled(fieldsLocked)
 
             Section("个人简介") {
                 TextEditor(text: $introduction)
@@ -981,6 +984,7 @@ private struct UserProfileEditSheet: View {
                     .accessibilityLabel("个人简介")
                     .accessibilityIdentifier("user-profile-edit-introduction")
             }
+            .disabled(fieldsLocked)
 
             Section("性别") {
                 Picker("性别", selection: $sex) {
@@ -993,6 +997,7 @@ private struct UserProfileEditSheet: View {
                 .pickerStyle(.segmented)
                 .accessibilityIdentifier("user-profile-edit-sex")
             }
+            .disabled(fieldsLocked)
 
             if resultPending {
                 Section {
@@ -1089,18 +1094,13 @@ private struct UserProfileEditSheet: View {
         )
     }
 
+    private var fieldsLocked: Bool {
+        isSaving || resultPending || pendingAccountSave != nil
+    }
+
     private var canSubmit: Bool {
-        guard isSaving == false,
-              resultPending == false,
-              pendingAccountSave == nil,
-              request.normalizedNickname.isEmpty == false else {
-            return false
-        }
-        return request != UserProfileEditRequest(
-            nickname: profile.user.displayNameResolved,
-            introduction: profile.intro,
-            sex: profile.sex
-        )
+        !fieldsLocked && !request.normalizedNickname.isEmpty
+            && !UserProfileManagementPolicy.profile(profile, confirms: request)
     }
 
     @MainActor

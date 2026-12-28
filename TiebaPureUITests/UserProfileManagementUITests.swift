@@ -1,5 +1,6 @@
 import XCTest
 
+@MainActor
 final class UserProfileManagementUITests: XCTestCase {
     override func setUp() {
         super.setUp()
@@ -13,7 +14,7 @@ final class UserProfileManagementUITests: XCTestCase {
         XCTAssertFalse(app.buttons["user-profile-follow-button"].exists)
         let editButton = app.buttons["user-profile-edit-button"]
         XCTAssertTrue(editButton.waitForExistence(timeout: 8))
-        XCTAssertGreaterThanOrEqual(editButton.frame.height, 44)
+        assertMinimumTapTarget(editButton)
         editButton.tap()
 
         let nickname = app.textFields["user-profile-edit-nickname"]
@@ -22,9 +23,14 @@ final class UserProfileManagementUITests: XCTestCase {
         XCTAssertTrue(nickname.waitForExistence(timeout: 5))
         XCTAssertTrue(introduction.exists)
         XCTAssertTrue(sex.exists)
-        XCTAssertTrue(app.buttons["user-profile-edit-save"].exists)
+        let save = app.buttons["user-profile-edit-save"]
+        XCTAssertTrue(save.exists)
+        XCTAssertFalse(save.isEnabled)
 
         nickname.tap()
+        nickname.typeText(" ")
+        XCTAssertFalse(save.isEnabled, "昵称末尾的空格不会提交到服务器")
+        nickname.typeText(XCUIKeyboardKey.delete.rawValue)
         nickname.typeText("新")
         app.buttons["男"].tap()
         app.buttons["user-profile-edit-save"].tap()
@@ -34,7 +40,7 @@ final class UserProfileManagementUITests: XCTestCase {
                 .waitForExistence(timeout: 8)
         )
         app.buttons["user-profile-edit-done"].tap()
-        XCTAssertTrue(app.staticTexts["模拟登录用户新"].waitForExistence(timeout: 5))
+        assertProfileName("模拟登录用户新", in: app)
     }
 
     func testOwnThreadDeleteConfirmsOnceThenReturnsAndRemovesFixtureRow() {

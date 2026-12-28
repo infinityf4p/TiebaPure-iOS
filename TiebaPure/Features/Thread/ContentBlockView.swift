@@ -672,6 +672,10 @@ final class InlineContentTextView: UITextView {
             needsLayoutInvalidation = true
         }
         if needsLayoutInvalidation {
+            // A late artwork update may apply a new run between SwiftUI's
+            // fitting passes. A size hit must never leave that other run live.
+            cachedFittingText = nil
+            cachedFittingRenderID = nil
             invalidateLiveLayout()
         }
     }
@@ -968,6 +972,8 @@ enum InlineContentTextMeasurementCache {
 }
 
 struct InlineContentText: UIViewRepresentable {
+    @Environment(\.openReaderLink) private var openReaderLink
+
     enum PrefixPart: Equatable {
         case text(String)
         case user(UserSummary)
@@ -1162,6 +1168,8 @@ struct InlineContentText: UIViewRepresentable {
         textView.panGestureRecognizer.isEnabled = false
         textView.normalizeContentOffsetIfTextSelectionIsInactive()
         context.coordinator.onOpenUser = onOpenUser
+        context.coordinator.onOpenLink = allowsLinkInteraction ? openReaderLink : nil
+        context.coordinator.allowsLinkInteraction = allowsLinkInteraction
         context.coordinator.onPlainTextTap = onPlainTextTap
         context.coordinator.observeArtwork(
             imageNames: rendered.emoticonImageNames,
@@ -1175,6 +1183,8 @@ struct InlineContentText: UIViewRepresentable {
                     maximumNumberOfLines: ThreadContentDisplayPolicy.maximumNumberOfLines(for: lineLimit),
                     lineBreakMode: ThreadContentDisplayPolicy.lineBreakMode(for: lineLimit)
                 )
+                // The placeholder and the image can wrap onto different lines.
+                textView.invalidateIntrinsicContentSize()
             }
         )
     }
@@ -1199,10 +1209,12 @@ struct InlineContentText: UIViewRepresentable {
 
     final class Coordinator: NSObject, UITextViewDelegate, UIGestureRecognizerDelegate {
         weak var textView: InlineContentTextView?
+        var onOpenLink: ((ReaderLink) -> Void)?
+        var allowsLinkInteraction = true
         var onOpenUser: ((UserSummary) -> Void)?
         var onPlainTextTap: (() -> Void)?
         private var observedArtworkImageNames: Set<String> = []
-        private var artworkNotificationToken: NSObjectProtocol?
+        private var artworkObservation: MainQueueObservation?
         private var rerenderArtwork: (() -> Void)?
         private var cachedRenderKey: RenderKey?
         private var cachedRenderedContent: RenderedContent?
@@ -1216,10 +1228,6 @@ struct InlineContentText: UIViewRepresentable {
             self.onPlainTextTap = onPlainTextTap
         }
 
-        deinit {
-            stopObservingArtwork()
-        }
-
         func observeArtwork(
             imageNames: Set<String>,
             rerender: @escaping () -> Void
@@ -1227,21 +1235,15 @@ struct InlineContentText: UIViewRepresentable {
             observedArtworkImageNames = imageNames
             rerenderArtwork = rerender
             guard imageNames.isEmpty == false else {
-                stopObservingArtwork()
+                artworkObservation = nil
                 return
             }
-            guard artworkNotificationToken == nil else { return }
-            artworkNotificationToken = NotificationCenter.default.addObserver(
-                forName: TiebaEmoticonArtwork.didChangeNotification,
-                object: nil,
-                queue: .main
-            ) { [weak self] notification in
-                guard let self,
-                      self.observedArtworkImageNames.isDisjoint(
-                        with: TiebaEmoticonArtwork.imageNames(from: notification)
-                      ) == false else {
-                    return
-                }
+            guard artworkObservation == nil else { return }
+            artworkObservation = MainQueueObservation(
+                TiebaEmoticonArtwork.didChangeNotification,
+                extract: { TiebaEmoticonArtwork.imageNames(from: $0) }
+            ) { [weak self] changed in
+                guard let self, !self.observedArtworkImageNames.isDisjoint(with: changed) else { return }
                 self.invalidateRenderedContent()
                 self.rerenderArtwork?()
             }
@@ -1276,17 +1278,11 @@ struct InlineContentText: UIViewRepresentable {
         /// Called when the representable goes away, so a late artwork
         /// notification cannot redraw this run into a view another row now owns.
         func detachFromTextView() {
-            stopObservingArtwork()
+            artworkObservation = nil
             rerenderArtwork = nil
             observedArtworkImageNames = []
+            onOpenLink = nil
             textView = nil
-        }
-
-        private func stopObservingArtwork() {
-            if let artworkNotificationToken {
-                NotificationCenter.default.removeObserver(artworkNotificationToken)
-                self.artworkNotificationToken = nil
-            }
         }
 
         // UITextView activates links from its own recognizers. A second tap
@@ -1315,14 +1311,22 @@ struct InlineContentText: UIViewRepresentable {
             in characterRange: NSRange,
             interaction: UITextItemInteraction
         ) -> Bool {
+            guard allowsLinkInteraction else { return false }
             if let user = InlineUserProfileLink.user(from: URL) {
+                guard interaction == .invokeDefaultAction else { return false }
                 DispatchQueue.main.async { [weak self] in
                     self?.onOpenUser?(user)
                 }
                 return false
             }
-            guard let safeURL = TiebaURL.webpage(URL.absoluteString) else { return false }
-            UIApplication.shared.open(safeURL)
+            guard let destination = ReaderLink(URL) else { return false }
+            // A preview or context menu must not trigger navigation.
+            guard interaction == .invokeDefaultAction else { return true }
+            if let onOpenLink {
+                onOpenLink(destination)
+            } else if let safe = TiebaURL.webpage(URL.absoluteString) {
+                UIApplication.shared.open(safe)
+            }
             return false
         }
     }
@@ -1513,7 +1517,11 @@ struct InlineContentText: UIViewRepresentable {
         let size = min(style.emoticonSize, font.lineHeight)
         let baselineY = font.descender + max((font.lineHeight - size) / 2, 0)
         attachment.bounds = CGRect(x: 0, y: baselineY, width: size, height: size)
-        return NSAttributedString(attachment: attachment)
+        // Keep the paragraph style even when the attachment starts a line.
+        // A bare attachment can make TextKit use default spacing for that run.
+        var artworkAttributes = attributes
+        artworkAttributes[.attachment] = attachment
+        return NSAttributedString(string: "\u{FFFC}", attributes: artworkAttributes)
     }
 
     private var legacyPrefixParts: [PrefixPart] {
@@ -1749,7 +1757,7 @@ private struct MediaBlocksView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: TiebaPureTheme.Spacing.sm) {
-            ForEach(Array(blocks.enumerated()), id: \.offset) { offset, block in
+            ForEach(blocks.indexedRows, id: \.offset) { offset, block in
                 switch block {
                 case let .image(image):
                     ImageViewer(

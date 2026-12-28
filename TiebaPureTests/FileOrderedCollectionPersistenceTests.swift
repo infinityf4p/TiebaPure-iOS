@@ -62,14 +62,10 @@ final class FileOrderedCollectionPersistenceTests: XCTestCase {
         let first = try FileBrowsingHistoryPersistence(directoryURL: directory)
         let second = try FileBrowsingHistoryPersistence(directoryURL: directory)
 
-        async let firstResult = first.upsert(
-            makeBrowsingEntry(threadID: 1, visitedAt: 1),
-            limit: 10
-        )
-        async let secondResult = second.upsert(
-            makeBrowsingEntry(threadID: 2, visitedAt: 2),
-            limit: 10
-        )
+        let firstEntry = makeBrowsingEntry(threadID: 1, visitedAt: 1)
+        let secondEntry = makeBrowsingEntry(threadID: 2, visitedAt: 2)
+        async let firstResult = first.upsert(firstEntry, limit: 10)
+        async let secondResult = second.upsert(secondEntry, limit: 10)
         _ = try await (firstResult, secondResult)
 
         XCTAssertEqual(Set(try first.load().map(\.threadID)), Set([Int64(1), Int64(2)]))

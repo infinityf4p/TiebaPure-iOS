@@ -124,13 +124,7 @@ enum UserProfileMapper {
                 blocks = [.text(fallbackText)]
             }
         }
-        for media in item.media {
-            guard let block = PostMapper.imageBlock(from: media), contains(block, in: blocks) == false else {
-                continue
-            }
-            blocks.append(block)
-        }
-
+        PostMapper.appendUniqueImages(from: item.media, to: &blocks)
         let richTitle = PostMapper.blocks(from: item.richTitle)
             .compactMap(\.plainText)
             .joined()
@@ -181,16 +175,6 @@ enum UserProfileMapper {
         return forums.filter { forum in
             let key = forum.id != 0 ? "id:\(forum.id)" : "name:\(forum.name.lowercased())"
             return seen.insert(key).inserted
-        }
-    }
-
-    private static func contains(_ candidate: ContentBlock, in blocks: [ContentBlock]) -> Bool {
-        guard case let .image(candidateImage) = candidate else { return false }
-        let candidateURLs = [candidateImage.thumbnailURL, candidateImage.originalURL].compactMap { $0 }
-        return blocks.contains { block in
-            guard case let .image(image) = block else { return false }
-            let existingURLs = [image.thumbnailURL, image.originalURL].compactMap { $0 }
-            return candidateURLs.contains { existingURLs.contains($0) }
         }
     }
 

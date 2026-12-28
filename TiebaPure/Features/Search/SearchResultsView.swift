@@ -241,7 +241,7 @@ struct SearchResultsView: View {
                         .frame(maxWidth: .infinity, minHeight: 88, alignment: .center)
                         .accessibilityIdentifier("search-history-empty")
                 } else {
-                    ForEach(Array(historyStore.items.enumerated()), id: \.element) { index, keyword in
+                    ForEach(historyStore.items.indexedRows, id: \.element) { index, keyword in
                         HStack(spacing: TiebaPureTheme.Spacing.xs) {
                             Button {
                                 searchFromHistory(keyword)
@@ -311,7 +311,7 @@ struct SearchResultsView: View {
                             )
                         } else {
                             LazyVStack(spacing: TiebaPureTheme.Spacing.sm) {
-                                ForEach(Array(results.enumerated()), id: \.element.id) { index, result in
+                                ForEach(results.indexedRows, id: \.element.id) { index, result in
                                     let thread = result.threadSummary
                                     ForumThreadRow(
                                         thread: thread,
@@ -341,7 +341,7 @@ struct SearchResultsView: View {
                                                         sourceFrame: sourceFrame,
                                                         sourceImage: sourceImage,
                                                         sourceAnchor: sourceAnchor,
-                                                        prefetchesAdjacentPages: readingPreferences.mediaLoading != .manual
+                                                        mediaLoading: readingPreferences.mediaLoading
                                                     )
                                                 )
                                             case let .playVideo(video):
@@ -646,12 +646,7 @@ struct SearchResultsView: View {
                   key == currentRequestKey(page: requestedPage) else { return }
             let visibleResults = pageResult.results
                 .filter(TiebaContentFilter.shouldKeep(searchResult:))
-            if requestedPage == 1 {
-                results = visibleResults
-            } else {
-                let known = Set(results.map(\.id))
-                results.append(contentsOf: visibleResults.filter { known.contains($0.id) == false })
-            }
+            let inserted = results.mergePage(visibleResults, replacing: requestedPage == 1)
             // Search responses carry an explicit service-side continuation
             // bit. A locally hidden page must not override it.
             hasMore = pageResult.hasMore
@@ -664,7 +659,7 @@ struct SearchResultsView: View {
                 hasMore = false
             }
             continuation = LocallyFilteredPaginationPolicy.decision(
-                visibleItemCount: visibleResults.count,
+                visibleItemCount: inserted.count,
                 serverHasMore: hasMore,
                 consecutiveHiddenPageCount: consecutiveHiddenPageCount
             )

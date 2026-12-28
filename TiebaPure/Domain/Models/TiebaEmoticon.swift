@@ -279,36 +279,24 @@ final class TiebaEmoticonArtwork {
     }
 }
 
-final class TiebaEmoticonArtworkObserver: ObservableObject, @unchecked Sendable {
+@MainActor
+final class TiebaEmoticonArtworkObserver: ObservableObject {
     @Published private(set) var revision = 0
 
-    private let imageNames: Set<String>
-    private var notificationToken: NSObjectProtocol?
+    private var observation: MainQueueObservation?
 
     init(imageNames: Set<String>) {
-        self.imageNames = imageNames
-        notificationToken = NotificationCenter.default.addObserver(
-            forName: TiebaEmoticonArtwork.didChangeNotification,
-            object: nil,
-            queue: .main
-        ) { [weak self] notification in
-            guard let self,
-                  self.imageNames.isDisjoint(
-                    with: TiebaEmoticonArtwork.imageNames(from: notification)
-                  ) == false else {
-                return
-            }
-            self.revision &+= 1
+        guard !imageNames.isEmpty else { return }
+        observation = MainQueueObservation(
+            TiebaEmoticonArtwork.didChangeNotification,
+            extract: { TiebaEmoticonArtwork.imageNames(from: $0) }
+        ) { [weak self] changed in
+            guard !imageNames.isDisjoint(with: changed) else { return }
+            self?.revision &+= 1
         }
     }
 
     convenience init(code: String) {
         self.init(imageNames: Set([TiebaEmoticon.imageName(for: code) ?? code]))
-    }
-
-    deinit {
-        if let notificationToken {
-            NotificationCenter.default.removeObserver(notificationToken)
-        }
     }
 }

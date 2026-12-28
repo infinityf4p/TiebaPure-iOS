@@ -5,7 +5,30 @@ import UIKit
 enum TiebaClientVersion: String {
     case v12 = "12.52.1.0"
     case v22 = "22.5.1.0"
+    // Older reader versions receive [图片] in place of structured nested images.
+    case threadRead = "22.12.1.0"
     case mini = "7.2.0.0"
+}
+
+/// Cookie header for the protobuf feed endpoints.
+///
+/// `ka=open` alone marks the request as anonymous, and an anonymous feed is a
+/// generic ranking rather than the followed-forum mix the official app shows.
+/// The endpoints are same-origin with the tieba domain, so the signed-in
+/// credentials belong in the cookie next to `ka=open` — the same pairing the
+/// posting layer already uses.
+enum TiebaFeedCookie {
+    static func value(for account: Account?) -> String {
+        guard let account else { return "ka=open" }
+        var parts = ["ka=open"]
+        if account.bduss.isEmpty == false {
+            parts.append("BDUSS=\(account.bduss)")
+        }
+        if account.stoken.isEmpty == false {
+            parts.append("STOKEN=\(account.stoken)")
+        }
+        return parts.joined(separator: "; ")
+    }
 }
 
 struct TiebaRequestBuilder {
@@ -15,24 +38,31 @@ struct TiebaRequestBuilder {
     var screenWidth: Int
     var screenHeight: Int
     var clientID: String
+    let systemVersion: String
+    let deviceModel: String
 
+    // Network requests can be assembled off the main thread. Capture all
+    // UIKit values once while constructing the live client.
+    @MainActor
     static func live() -> TiebaRequestBuilder {
         let screen = UIScreen.main
         return TiebaRequestBuilder(
             screenScale: Double(screen.scale),
             screenWidth: Int(screen.bounds.width * screen.scale),
             screenHeight: Int(screen.bounds.height * screen.scale),
-            clientID: UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased()
+            clientID: UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased(),
+            systemVersion: UIDevice.current.systemVersion,
+            deviceModel: UIDevice.current.model
         )
     }
 
-    func common(account: Account?) -> Tieba_CommonRequest {
+    func common(account: Account?, version: TiebaClientVersion = .v12) -> Tieba_CommonRequest {
         var request = Tieba_CommonRequest()
         request.bduss = account?.bduss ?? ""
         request.clientID = clientID
         request.clientType = 2
-        request.clientVersion = TiebaClientVersion.v12.rawValue
-        request.osVersion = UIDevice.current.systemVersion
+        request.clientVersion = version.rawValue
+        request.osVersion = systemVersion
         request.timestamp = Int64(Date().timeIntervalSince1970 * 1000)
         request.brand = "Apple"
         request.cuid = clientID
@@ -40,7 +70,7 @@ struct TiebaRequestBuilder {
         request.cuidGid = ""
         request.from = "1020031h"
         request.isTeenager = 0
-        request.model = UIDevice.current.model
+        request.model = deviceModel
         request.netType = 1
         request.pversion = "1.0.3"
         request.personalizedRecSwitch = 1
@@ -49,7 +79,7 @@ struct TiebaRequestBuilder {
         request.scrW = Int32(screenWidth)
         request.scrH = Int32(screenHeight)
         request.stoken = account?.stoken ?? ""
-        request.userAgent = "tieba/\(TiebaClientVersion.v12.rawValue)"
+        request.userAgent = "tieba/\(version.rawValue)"
         return request
     }
 
@@ -59,12 +89,12 @@ struct TiebaRequestBuilder {
             "_client_id": clientID,
             "_client_type": "2",
             "_client_version": TiebaClientVersion.mini.rawValue,
-            "_os_version": UIDevice.current.systemVersion,
+            "_os_version": systemVersion,
             "_phone_imei": "000000000000000",
             "cuid": cuid,
             "cuid_galaxy2": cuid,
             "from": "1021636m",
-            "model": UIDevice.current.model,
+            "model": deviceModel,
             "net_type": "1",
             "subapp_type": "mini",
             "timestamp": "\(timestamp)"
@@ -82,7 +112,7 @@ struct TiebaRequestBuilder {
             "_client_id": clientID,
             "_client_type": "2",
             "_client_version": clientVersion,
-            "_os_version": UIDevice.current.systemVersion,
+            "_os_version": systemVersion,
             "_phone_imei": "000000000000000",
             "active_timestamp": "\(timestamp)",
             "brand": "Apple",
@@ -93,7 +123,7 @@ struct TiebaRequestBuilder {
             "from": "tieba",
             "is_teenager": "0",
             "mac": "02:00:00:00:00:00",
-            "model": UIDevice.current.model,
+            "model": deviceModel,
             "net_type": "1",
             "start_scheme": "",
             "start_type": "1",

@@ -1,6 +1,7 @@
 import XCTest
 import UIKit
 
+@MainActor
 final class TiebaPureUITests: XCTestCase {
     override func setUp() {
         super.setUp()
@@ -126,13 +127,12 @@ final class TiebaPureUITests: XCTestCase {
         )
         XCTAssertTrue(app.buttons["thread-main-user-button"].exists)
         XCTAssertTrue(app.descendants(matching: .any)["thread-main-text"].exists)
-        let threadScrollView = app.scrollViews.firstMatch
-        XCTAssertTrue(threadScrollView.waitForExistence(timeout: 5))
-        threadScrollView.swipeUp()
-        XCTAssertTrue(
-            app.descendants(matching: .any)["thread-reply-metadata"]
-                .waitForExistence(timeout: 5)
-        )
+        XCTAssertTrue(app.scrollViews["thread-detail-scroll-view"].waitForExistence(timeout: 5))
+        // The fallback includes four images. One fling can end inside the
+        // image stack, before the lazy list has created the first reply.
+        let reply = app.descendants(matching: .any)["thread-reply-metadata"]
+        XCTAssertTrue(revealBySwipingUp(reply, in: app, maxSwipes: 6))
+        XCTAssertTrue(app.descendants(matching: .any)["thread-like-button-2002"].exists)
         XCTAssertFalse(app.staticTexts["未能加载帖子主楼，请刷新后重试。"].exists)
     }
 
@@ -155,8 +155,7 @@ final class TiebaPureUITests: XCTestCase {
         openFirstThread(in: app)
         let success = app.descendants(matching: .any)[successIdentifier]
         XCTAssertTrue(success.waitForExistence(timeout: 8))
-        XCTAssertGreaterThanOrEqual(success.frame.height, 44)
-        XCTAssertGreaterThanOrEqual(success.frame.width, 44)
+        assertMinimumTapTarget(success)
         XCTAssertEqual(success.label, "播放语音")
         XCTAssertTrue((success.value as? String)?.contains("时长") == true)
 
@@ -210,8 +209,7 @@ final class TiebaPureUITests: XCTestCase {
         let control = app.descendants(matching: .any)[identifier]
         XCTAssertTrue(control.waitForExistence(timeout: 8))
         XCTAssertTrue(control.isHittable)
-        XCTAssertGreaterThanOrEqual(control.frame.width, 44)
-        XCTAssertGreaterThanOrEqual(control.frame.height, 44)
+        assertMinimumTapTarget(control)
         XCTAssertTrue(
             app.frame.insetBy(dx: 8, dy: 0).contains(control.frame),
             "无障碍大字体下语音控件不能超出屏幕"
@@ -255,7 +253,7 @@ final class TiebaPureUITests: XCTestCase {
         userButton.tap()
 
         XCTAssertTrue(app.descendants(matching: .any)["user-profile-screen"].waitForExistence(timeout: 8))
-        XCTAssertTrue(app.staticTexts["合成内容作者"].waitForExistence(timeout: 8))
+        assertProfileName("合成内容作者", in: app)
         XCTAssertTrue(app.descendants(matching: .any)["user-profile-metadata"].waitForExistence(timeout: 8))
         XCTAssertTrue(app.descendants(matching: .any)["user-profile-secondary-metadata"].exists)
         let avatar = app.descendants(matching: .any)["user-profile-avatar"]
@@ -264,8 +262,7 @@ final class TiebaPureUITests: XCTestCase {
         XCTAssertEqual(avatar.frame.height, 56, accuracy: 1)
         let followButton = app.buttons["user-profile-follow-button"]
         XCTAssertTrue(followButton.exists)
-        XCTAssertGreaterThanOrEqual(followButton.frame.width, 44)
-        XCTAssertGreaterThanOrEqual(followButton.frame.height, 44)
+        assertMinimumTapTarget(followButton)
 
         let agreeStat = app.descendants(matching: .any)["user-profile-agree-stat"]
         let followingStat = app.buttons["user-profile-following-stat"]
@@ -330,8 +327,7 @@ final class TiebaPureUITests: XCTestCase {
         }
 
         for element in [followButton, agreeStat, followingStat, followersStat] {
-            XCTAssertGreaterThanOrEqual(element.frame.width, 44)
-            XCTAssertGreaterThanOrEqual(element.frame.height, 44)
+            assertMinimumTapTarget(element)
         }
         XCTAssertFalse(
             avatar.frame.intersects(followButton.frame),
@@ -362,10 +358,9 @@ final class TiebaPureUITests: XCTestCase {
         let followButton = app.buttons["user-profile-follow-button"]
         XCTAssertTrue(name.waitForExistence(timeout: 8))
         XCTAssertTrue(followButton.waitForExistence(timeout: 8))
-        XCTAssertTrue(name.label.contains("特别长的合成用户名"))
+        assertProfileName("这是一个特别长的合成用户名用于验证自动换行", in: app)
         XCTAssertLessThanOrEqual(name.frame.maxX, followButton.frame.minX + 1)
-        XCTAssertGreaterThanOrEqual(followButton.frame.width, 44)
-        XCTAssertGreaterThanOrEqual(followButton.frame.height, 44)
+        assertMinimumTapTarget(followButton)
         XCTAssertLessThanOrEqual(followButton.frame.maxX, app.frame.maxX - 8)
         attachScreenshot(named: "fixture-public-user-profile-dark-long-name")
     }
@@ -397,7 +392,8 @@ final class TiebaPureUITests: XCTestCase {
         profileButton.tap()
 
         XCTAssertTrue(app.descendants(matching: .any)["user-profile-screen"].waitForExistence(timeout: 8))
-        XCTAssertTrue(app.staticTexts["模拟登录用户"].waitForExistence(timeout: 8))
+        assertProfileName("模拟登录用户", in: app)
+        XCTAssertTrue(app.buttons["user-profile-edit-button"].waitForExistence(timeout: 5))
         XCTAssertFalse(app.buttons["user-profile-follow-button"].exists)
     }
 
@@ -415,8 +411,65 @@ final class TiebaPureUITests: XCTestCase {
         XCTAssertTrue(meTab.waitForExistence(timeout: 5))
         meTab.tap()
         XCTAssertTrue(app.staticTexts["未登录也可以浏览公开帖子"].waitForExistence(timeout: 8))
-        XCTAssertTrue(app.buttons["手机号验证码登录"].exists)
+        XCTAssertTrue(app.buttons["登录百度账号"].exists)
         XCTAssertFalse(app.buttons["me-user-profile-button"].exists)
+    }
+
+    func testMessagesRetryOnlyTheFailedPageAfterAnEmptyPage() {
+        verifyAccountPageRetry(entry: "me-messages-entry", row: "message-row-reply-1001-2002")
+    }
+
+    func testRelationshipsRetryOnlyTheFailedPageAfterAnEmptyPage() {
+        verifyAccountPageRetry(entry: "followed-users-entry", row: "followed-user-row-1")
+    }
+
+    private func verifyAccountPageRetry(entry: String, row: String) {
+        let app = launchApp(scenario: "accountPaginationFailure", account: "loggedIn")
+        rootTab("我的", in: app).tap()
+        let button = app.buttons[entry]
+        XCTAssertTrue(waitForHittable(button, expected: true, timeout: 8))
+        button.tap()
+        let retry = app.buttons["重试"]
+        XCTAssertTrue(waitForHittable(retry, expected: true, timeout: 8))
+        retry.tap()
+        XCTAssertTrue(app.buttons[row].waitForExistence(timeout: 5))
+        XCTAssertFalse(retry.exists)
+    }
+
+    func testBlocklistSettingsAddCancelAndClearOnlyKeywords() {
+        let app = launchApp()
+        rootTab("我的", in: app).tap()
+        for id in ["app-settings-entry", "settings-blocklist-entry"] {
+            let entry = app.descendants(matching: .any)[id]
+            XCTAssertTrue(revealBySwipingUp(entry, in: app, maxSwipes: 6))
+            entry.tap()
+        }
+        for (kind, text) in [("keyword", "audit"), ("user", "alice")] {
+            let field = app.textFields["blocklist-\(kind)-field"]
+            XCTAssertTrue(waitForHittable(field, expected: true, timeout: 6))
+            field.tap()
+            field.typeText(text + "\n")
+            XCTAssertTrue(app.buttons["blocklist-\(kind)-clear"].waitForExistence(timeout: 5))
+        }
+        let clear = app.buttons["blocklist-keyword-clear"]
+        clear.tap()
+        let dialog = app.sheets.firstMatch
+        XCTAssertTrue(dialog.waitForExistence(timeout: 5))
+        if dialog.buttons["取消"].exists {
+            dialog.buttons["取消"].tap()
+        } else {
+            // Some systems present an anchored popover with no Cancel action.
+            app.coordinate(withNormalizedOffset: CGVector(dx: 0.04, dy: 0.55)).tap()
+        }
+        XCTAssertTrue(dialog.waitForNonExistence(timeout: 5))
+        XCTAssertTrue(waitForHittable(clear, expected: true, timeout: 5))
+        clear.tap()
+        let confirm = dialog.buttons["清空"]
+        XCTAssertTrue(confirm.waitForExistence(timeout: 5))
+        confirm.tap()
+        XCTAssertTrue(app.staticTexts["blocklist-keyword-empty"].waitForExistence(timeout: 5))
+        XCTAssertFalse(clear.exists)
+        XCTAssertTrue(app.buttons["blocklist-user-clear"].exists)
     }
 
     func testMessagesGuestPromptAndLoggedInFixtureJourney() {
@@ -424,7 +477,7 @@ final class TiebaPureUITests: XCTestCase {
         rootTab("我的", in: app).tap()
 
         XCTAssertTrue(app.staticTexts["未登录也可以浏览公开帖子"].waitForExistence(timeout: 8))
-        XCTAssertTrue(app.buttons["手机号验证码登录"].exists)
+        XCTAssertTrue(app.buttons["登录百度账号"].exists)
         XCTAssertFalse(app.buttons["me-messages-entry"].exists)
 
         app.terminate()
@@ -797,8 +850,7 @@ final class TiebaPureUITests: XCTestCase {
         let comments = app.buttons["home-comments-button-1001"]
         XCTAssertTrue(comments.waitForExistence(timeout: 20))
         XCTAssertTrue(comments.isHittable)
-        XCTAssertGreaterThanOrEqual(comments.frame.width, 44)
-        XCTAssertGreaterThanOrEqual(comments.frame.height, 44)
+        assertMinimumTapTarget(comments)
         comments.tap()
 
         let replyControls = app.buttons["thread-reply-controls"]
@@ -816,8 +868,7 @@ final class TiebaPureUITests: XCTestCase {
         let like = app.buttons["home-like-button-1001"]
         XCTAssertTrue(like.waitForExistence(timeout: 8))
         XCTAssertTrue(like.isHittable)
-        XCTAssertGreaterThanOrEqual(like.frame.width, 44)
-        XCTAssertGreaterThanOrEqual(like.frame.height, 44)
+        assertMinimumTapTarget(like)
         XCTAssertEqual(like.label, "点赞")
         XCTAssertEqual(like.value as? String, "当前12个赞")
         like.tap()
@@ -1092,6 +1143,50 @@ final class TiebaPureUITests: XCTestCase {
         assertLikeCountIsReadOnly(identifier: "thread-subpost-like-button-3051", in: app)
     }
 
+    func testReaderCanEnableRepliesOnlyAfterConfirmation() {
+        let app = launchApp(scenario: "success", account: "loggedIn")
+        openFirstThread(in: app)
+        let enable = app.buttons["thread-enable-replies"]
+        XCTAssertTrue(revealBySwipingUp(enable, in: app, maxSwipes: 8))
+        let composer = app.buttons["thread-compose-reply-button"]
+        XCTAssertFalse(composer.exists)
+        enable.tap()
+        let alert = app.alerts["开启回帖？"]
+        XCTAssertTrue(alert.waitForExistence(timeout: 5))
+        alert.buttons["取消"].tap()
+        XCTAssertFalse(composer.exists)
+        enable.tap()
+        alert.buttons["开启回帖"].tap()
+        XCTAssertTrue(composer.waitForExistence(timeout: 5))
+        XCTAssertFalse(app.textViews["正文内容"].exists)
+    }
+
+    func testGuestCanFindReplySettingFromThreadMenuAndStillNeedsLogin() {
+        let app = launchApp()
+        openFirstThread(in: app)
+        let entry = app.buttons["thread-compose-reply-button"]
+        XCTAssertFalse(entry.exists)
+        app.swipeUp()
+        let more = app.buttons["更多"]
+        // iOS 18 can mark the menu wrapper as non-hittable. Exercise the
+        // actual toolbar action and require its menu to become interactive.
+        XCTAssertTrue(more.waitForExistence(timeout: 5))
+        more.tap()
+        XCTAssertTrue(app.buttons["复制链接"].waitForExistence(timeout: 5))
+        let enable = app.buttons["thread-menu-enable-replies"]
+        XCTAssertTrue(enable.waitForExistence(timeout: 5))
+        attachScreenshot(named: "fixture-reply-menu")
+        enable.tap()
+        let consent = app.alerts["开启回帖？"]
+        XCTAssertTrue(consent.waitForExistence(timeout: 5))
+        consent.buttons["开启回帖"].tap()
+        XCTAssertTrue(waitForHittable(entry, expected: true, timeout: 5))
+        entry.tap()
+        let message = app.alerts["提示"].staticTexts["登录后才能回复帖子。"]
+        XCTAssertTrue(message.waitForExistence(timeout: 5))
+        XCTAssertFalse(app.textViews["正文内容"].exists)
+    }
+
     func testEnabledReplySettingShowsHittableThreadEntry() {
         let app = launchApp(
             account: "loggedIn",
@@ -1178,8 +1273,14 @@ final class TiebaPureUITests: XCTestCase {
         }
 
         let mode = environment["TIEBAPURE_LIVE_ACCOUNT_MODE"] ?? "read"
-        let forumName = environment["TIEBAPURE_LIVE_FORUM"]
-            ?? "洗个头脱了四五百根怎么了"
+        guard ["read", "write", "resume", "resumeSubpost", "cleanup"].contains(mode) else {
+            return XCTFail("未知的真实账号测试模式。")
+        }
+        let forumName = environment["TIEBAPURE_LIVE_FORUM"]?
+            .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        guard mode != "write" || !forumName.isEmpty else {
+            return XCTFail("发布测试必须显式指定测试吧。")
+        }
         let token = environment["TIEBAPURE_LIVE_TEST_TOKEN"]
             ?? String(UUID().uuidString.prefix(8))
         let title = environment["TIEBAPURE_LIVE_THREAD_TITLE"]
@@ -1237,10 +1338,24 @@ final class TiebaPureUITests: XCTestCase {
             XCTAssertTrue(followedForums.waitForExistence(timeout: 10))
             followedForums.tap()
 
+            if mode == "read" {
+                let row = forumName.isEmpty
+                    ? app.buttons.matching(identifier: "followed-forum-row").firstMatch
+                    : app.buttons.matching(NSPredicate(format: "label CONTAINS %@", forumName)).firstMatch
+                guard row.waitForExistence(timeout: 20) else {
+                    return XCTFail("未找到可查看的关注吧。")
+                }
+                row.tap()
+                // Posting is off by default. Do not enable it just to test navigation.
+                XCTAssertTrue(app.buttons["forum-more-menu"].waitForExistence(timeout: 15))
+                XCTAssertTrue(app.buttons["forum-follow-button"].exists)
+                return
+            }
+
             let targetForum = app.buttons.matching(
                 NSPredicate(format: "label CONTAINS %@", forumName)
             ).firstMatch
-            XCTAssertTrue(targetForum.waitForExistence(timeout: 20), "未找到真实账号测试吧：\(forumName)")
+            XCTAssertTrue(targetForum.waitForExistence(timeout: 20), "未找到指定的测试吧。")
             targetForum.tap()
 
             let resolvedForumNavigationBar = app.navigationBars.matching(
@@ -1450,7 +1565,7 @@ final class TiebaPureUITests: XCTestCase {
         ]
         XCTAssertTrue(draftLoadError.waitForExistence(timeout: 8))
         XCTAssertTrue(app.staticTexts["无法恢复草稿"].exists)
-        XCTAssertTrue(app.staticTexts["本机草稿读取失败。为避免覆盖已有内容，编辑器已暂停打开。"].exists)
+        XCTAssertTrue(app.staticTexts["本机草稿读取失败。可以重试，或临时编辑并保留原草稿。"].exists)
         XCTAssertFalse(
             app.textFields["帖子标题"].exists,
             "读取草稿失败时不能展示可能覆盖旧草稿的编辑器"
@@ -1468,6 +1583,32 @@ final class TiebaPureUITests: XCTestCase {
         XCTAssertTrue(app.textViews["正文内容"].waitForExistence(timeout: 8))
 
         app.navigationBars["发布新帖"].buttons["取消"].tap()
+        XCTAssertTrue(app.navigationBars["测试吧"].waitForExistence(timeout: 5))
+    }
+
+    func testTemporaryComposerKeepsRiskPromptAndCannotOverwriteOriginalDraft() {
+        let app = launchApp(
+            account: "loggedIn",
+            additionalArguments: ["UITEST_RESET_CONTENT_SUBMISSION", "UITEST_FAIL_CONTENT_DRAFT_LOAD_ONCE"]
+        )
+        openFirstFollowedForum(in: app)
+        app.buttons["forum-new-thread-button"].tap()
+        let open = app.buttons["content-composer-temporary-edit"]
+        XCTAssertTrue(open.waitForExistence(timeout: 8))
+        open.tap()
+        let risk = app.alerts["实验性发布功能"]
+        XCTAssertTrue(risk.waitForExistence(timeout: 8))
+        risk.buttons["了解并继续"].tap()
+        let field = app.textFields["帖子标题"]
+        XCTAssertTrue(field.waitForExistence(timeout: 8))
+        XCTAssertFalse(app.buttons["保存草稿"].exists)
+        field.tap()
+        field.typeText("临时内容")
+        app.navigationBars["发布新帖"].buttons["取消"].tap()
+        let discard = app.buttons["放弃更改"].firstMatch
+        XCTAssertTrue(discard.waitForExistence(timeout: 5))
+        XCTAssertFalse(app.buttons["保存草稿并关闭"].exists)
+        discard.tap()
         XCTAssertTrue(app.navigationBars["测试吧"].waitForExistence(timeout: 5))
     }
 
@@ -1596,8 +1737,15 @@ final class TiebaPureUITests: XCTestCase {
         XCTAssertTrue(app.buttons["下拉刷新已更新"].waitForExistence(timeout: 5))
         XCTAssertTrue(originalThread.exists, "刷新后应保留之前加载的帖子")
         let refreshedRow = threadRows(in: app).firstMatch
+        // The segmented control now sits between the bar and the first feed row.
         let navigationBar = app.navigationBars["首页"]
-        XCTAssertLessThanOrEqual(refreshedRow.frame.minY - navigationBar.frame.maxY, 24)
+        let segment = app.segmentedControls.buttons["热点"]
+        XCTAssertTrue(segment.exists)
+        XCTAssertGreaterThanOrEqual(segment.frame.minY, navigationBar.frame.maxY - 1)
+        XCTAssertLessThanOrEqual(segment.frame.minY - navigationBar.frame.maxY, 24)
+        let rowGap = refreshedRow.frame.minY - segment.frame.maxY
+        XCTAssertGreaterThanOrEqual(rowGap, -1)
+        XCTAssertLessThanOrEqual(rowGap, 24)
     }
 
     func testShortPullRefreshesThreadDetailAtSameDistanceAsHome() {
@@ -1712,6 +1860,11 @@ final class TiebaPureUITests: XCTestCase {
             refreshAnimation.waitForExistence(timeout: 1.5),
             "以横向为主的右划即使带有下移分量，也不得触发刷新"
         )
+        let topic = app.buttons["hot-topic-row-7"]
+        XCTAssertTrue(topic.waitForExistence(timeout: 5), "横向分量占主导的手势应切换到热点")
+        XCTAssertFalse(app.descendants(matching: .any)["hot-thread-refresh-animation"].exists)
+        app.segmentedControls.buttons["推荐"].tap()
+        XCTAssertTrue(originalThread.waitForExistence(timeout: 5))
         XCTAssertFalse(app.buttons["下拉刷新已更新"].exists)
 
         let verticalStart = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.20))
@@ -1719,7 +1872,7 @@ final class TiebaPureUITests: XCTestCase {
         verticalStart.press(forDuration: 0.1, thenDragTo: verticalEnd)
         XCTAssertTrue(
             app.buttons["下拉刷新已更新"].waitForExistence(timeout: 8),
-            "取消横向手势后，下一次正常纵向下拉仍应可刷新"
+            "切回推荐后，下一次正常纵向下拉仍应可刷新"
         )
     }
 
@@ -1815,6 +1968,159 @@ final class TiebaPureUITests: XCTestCase {
         }
     }
 
+    func testClearingDiagnosticsInvalidatesPreparedExport() {
+        let app = launchApp(additionalArguments: [
+            "-dev.infinityf4p.tiebapure.diagnostics.logging-enabled", "YES"
+        ])
+        XCTAssertTrue(threadRows(in: app).firstMatch.waitForExistence(timeout: 20))
+        rootTab("我的", in: app).tap()
+        let settings = app.descendants(matching: .any)["app-settings-entry"]
+        XCTAssertTrue(revealBySwipingUp(settings, in: app, maxSwipes: 8))
+        settings.tap()
+        let log = app.descendants(matching: .any)["settings-diagnostics-entry"].firstMatch
+        XCTAssertTrue(revealBySwipingUp(log, in: app, maxSwipes: 8))
+        log.tap()
+        let prepare = app.buttons["diagnostics-export-button"]
+        XCTAssertTrue(prepare.waitForExistence(timeout: 5))
+        XCTAssertTrue(prepare.isEnabled)
+        prepare.tap()
+        let share = app.descendants(matching: .any)["diagnostics-export-share"].firstMatch
+        XCTAssertTrue(share.waitForExistence(timeout: 5))
+        app.buttons["diagnostics-clear-button"].tap()
+        XCTAssertTrue(share.waitForNonExistence(timeout: 5))
+        XCTAssertTrue(prepare.waitForExistence(timeout: 5))
+        XCTAssertFalse(prepare.isEnabled)
+        XCTAssertTrue(app.descendants(matching: .any)["diagnostics-empty"].firstMatch.exists)
+    }
+
+    func testHotCategoryFailureRetryAndRetirementKeepRowsInSync() {
+        let app = launchApp(scenario: "hotCategories", disableAnimations: false)
+        let hot = app.segmentedControls.buttons["热点"]
+        guard hot.waitForExistence(timeout: 10) else { return XCTFail("缺少首页分页") }
+        hot.tap()
+        let allThread = app.buttons["确定性主帖：回复筛选与媒体布局"]
+        let techThread = app.buttons["单张超宽图片布局"]
+        let tech = app.buttons["hot-thread-tab-tech"]
+        guard allThread.waitForExistence(timeout: 8) else { return XCTFail("未显示热点") }
+        assertMinimumTapTarget(tech)
+        attachScreenshot(named: "fixture-hot-categories")
+        tech.tap()
+        let retry = app.buttons["重试"].firstMatch
+        guard retry.waitForExistence(timeout: 5) else { return XCTFail("未显示分类错误") }
+        XCTAssertTrue(tech.isSelected)
+        XCTAssertFalse(allThread.exists)
+        XCTAssertFalse(techThread.exists)
+        retry.tap()
+        XCTAssertTrue(techThread.waitForExistence(timeout: 8))
+        XCTAssertFalse(allThread.exists)
+        app.buttons["hot-thread-tab-gone"].tap()
+        XCTAssertTrue(allThread.waitForExistence(timeout: 8))
+        XCTAssertTrue(app.buttons["hot-thread-tab-all"].isSelected)
+        XCTAssertFalse(techThread.exists)
+        XCTAssertFalse(app.buttons["超长昵称、深色模式和辅助功能字号"].exists)
+    }
+
+    func testHotToolbarRefreshCanRecoverAFailedCategory() {
+        assertFailedHotCategoryRecovers { app in
+            app.buttons["home-refresh-button"].tap()
+        }
+    }
+
+    func testForegroundRefreshRecoversTheVisibleHotCategory() {
+        assertFailedHotCategoryRecovers { app in
+            XCUIDevice.shared.press(.home)
+            XCTAssertTrue(app.wait(for: .runningBackground, timeout: 8))
+            app.activate()
+        }
+    }
+
+    private func assertFailedHotCategoryRecovers(refresh: (XCUIApplication) -> Void) {
+        let app = launchApp(scenario: "hotCategories", disableAnimations: false)
+        let hot = app.segmentedControls.buttons["热点"]
+        guard hot.waitForExistence(timeout: 10) else { return XCTFail("缺少首页分页") }
+        hot.tap()
+        let tech = app.buttons["hot-thread-tab-tech"]
+        guard tech.waitForExistence(timeout: 8) else { return XCTFail("未显示分类") }
+        tech.tap()
+        let retry = app.buttons["重试"].firstMatch
+        guard retry.waitForExistence(timeout: 5) else { return XCTFail("未显示分类错误") }
+        refresh(app)
+        XCTAssertTrue(app.buttons["单张超宽图片布局"].waitForExistence(timeout: 8))
+        XCTAssertTrue(tech.isSelected)
+        XCTAssertFalse(retry.exists)
+    }
+
+    func testHotCategoryTargetsStayAlignedAtAccessibilityXXXL() {
+        let app = launchApp(scenario: "hotCategories", additionalArguments: [
+            "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"
+        ])
+        let hot = app.segmentedControls.buttons["热点"]
+        guard hot.waitForExistence(timeout: 10) else { return XCTFail("缺少首页分页") }
+        hot.tap()
+        let first = app.buttons["hot-topic-row-7"]
+        let second = app.buttons["hot-topic-row-8"]
+        guard first.waitForExistence(timeout: 8) else { return XCTFail("缺少话题行") }
+        XCTAssertTrue(first.isHittable)
+        assertMinimumTapTarget(first)
+        XCTAssertLessThanOrEqual(first.frame.maxX, app.frame.maxX)
+        XCTAssertEqual(first.frame.midX, second.frame.midX, accuracy: 1)
+        XCTAssertLessThanOrEqual(first.frame.maxY, second.frame.minY)
+        attachScreenshot(named: "fixture-hot-topics-ax")
+        first.tap()
+        XCTAssertTrue(app.scrollViews["topic-thread-scroll-view"].waitForExistence(timeout: 8))
+    }
+
+    func testHorizontalFeedSwipesRestoreTheVisibleSegmentAndKeepTheTabBarIndependent() {
+        let app = launchApp(scenario: "hotCategories", disableAnimations: false)
+        let recommended = app.scrollViews["home-feed-scroll-view"]
+        let hot = app.scrollViews["hot-thread-scroll-view"]
+        let topic = app.buttons["hot-topic-row-7"]
+        guard recommended.waitForExistence(timeout: 10) else { return XCTFail("缺少推荐列表") }
+        for _ in 0..<2 {
+            recommended.swipeLeft()
+            guard topic.waitForExistence(timeout: 8) else { return XCTFail("水平滑动没有切换到热点") }
+            // UIKit retains both scroll containers and their scroll bars.
+            // Hidden content must not receive taps or expose any actions.
+            XCTAssertTrue(waitForHittable(recommended, expected: false, timeout: 3))
+            XCTAssertEqual(recommended.buttons.count, 0)
+            XCTAssertFalse(app.buttons["超长昵称、深色模式和辅助功能字号"].exists)
+            app.scrollViews["hot-thread-tab-bar"].swipeLeft()
+            XCTAssertTrue(topic.isHittable)
+            hot.swipeRight()
+            XCTAssertTrue(waitForHittable(recommended, expected: true, timeout: 8))
+            XCTAssertTrue(topic.waitForNonExistence(timeout: 3))
+            XCTAssertTrue(waitForHittable(hot, expected: false, timeout: 3))
+            XCTAssertEqual(hot.buttons.count, 0)
+            XCTAssertTrue(app.segmentedControls.buttons["推荐"].isSelected)
+        }
+    }
+
+    func testHotTopicDeduplicatesPagesAndRemovesBlockedForums() {
+        let app = launchApp()
+        let hot = app.segmentedControls.buttons["热点"]
+        XCTAssertTrue(hot.waitForExistence(timeout: 15))
+        hot.tap()
+        let topic = app.buttons["hot-topic-row-7"]
+        XCTAssertTrue(topic.waitForExistence(timeout: 8))
+        topic.tap()
+        let list = app.scrollViews["topic-thread-scroll-view"]
+        XCTAssertTrue(list.waitForExistence(timeout: 8))
+        let first = list.buttons["确定性主帖：回复筛选与媒体布局"]
+        let second = list.buttons["单张超宽图片布局"]
+        XCTAssertTrue(first.waitForExistence(timeout: 5))
+        XCTAssertTrue(second.waitForExistence(timeout: 5))
+        XCTAssertEqual(list.buttons.matching(identifier: "确定性主帖：回复筛选与媒体布局").count, 1)
+        XCTAssertFalse(list.buttons["加载更多"].exists)
+        list.buttons["thread-forum-menu-1001"].tap()
+        app.buttons["屏蔽测试吧"].tap()
+        XCTAssertTrue(first.waitForNonExistence(timeout: 5))
+        XCTAssertTrue(second.waitForNonExistence(timeout: 5))
+        app.navigationBars.buttons.firstMatch.tap()
+        XCTAssertTrue(topic.waitForExistence(timeout: 5))
+        XCTAssertFalse(app.buttons["确定性主帖：回复筛选与媒体布局"].exists)
+        XCTAssertTrue(app.buttons["超长昵称、深色模式和辅助功能字号"].exists)
+    }
+
     func testHomeTabReselectWithNormalAnimations() {
         let app = launchApp(scenario: "refreshUpdate", disableAnimations: false)
         let scrollView = app.scrollViews["home-feed-scroll-view"]
@@ -1832,7 +2138,9 @@ final class TiebaPureUITests: XCTestCase {
             guard let frame = waitForStableFrame(of: firstRow) else {
                 return XCTFail("刷新后的首行位置未稳定")
             }
-            XCTAssertEqual(frame.minY, app.navigationBars["首页"].frame.maxY, accuracy: 24)
+            let picker = app.segmentedControls.firstMatch
+            XCTAssertTrue(picker.waitForExistence(timeout: 5))
+            XCTAssertEqual(frame.minY, picker.frame.maxY, accuracy: 24)
         }
     }
 
@@ -1888,6 +2196,15 @@ final class TiebaPureUITests: XCTestCase {
         XCTAssertFalse(app.buttons["下拉刷新已更新"].waitForExistence(timeout: 2))
         homeTabCoordinate.tap()
         XCTAssertTrue(app.buttons["下拉刷新已更新"].waitForExistence(timeout: 5))
+    }
+
+    func testHomeToolbarRefreshWorksAfterScrolling() {
+        let app = launchApp(scenario: "refreshUpdate")
+        XCTAssertTrue(threadRows(in: app).firstMatch.waitForExistence(timeout: 12))
+        app.scrollViews["home-feed-scroll-view"].swipeUp()
+        app.buttons["home-refresh-button"].tap()
+        XCTAssertTrue(app.buttons["下拉刷新已更新"].waitForExistence(timeout: 8))
+        XCTAssertTrue(app.buttons["下拉刷新已更新"].isHittable)
     }
 
     func testHomeTabReselectAfterScrollingRefreshesContent() {
@@ -1970,7 +2287,7 @@ final class TiebaPureUITests: XCTestCase {
         XCTAssertTrue(scrollView.waitForExistence(timeout: 10))
         XCTAssertTrue(threadRows(in: app).firstMatch.waitForExistence(timeout: 45))
 
-        let loadingMore = app.descendants(matching: .any)["正在加载更多帖子"]
+        let loadingMore = app.descendants(matching: .any)["home-pagination-loading"]
         for _ in 0..<8 where loadingMore.exists == false {
             scrollView.swipeUp()
         }
@@ -2007,7 +2324,7 @@ final class TiebaPureUITests: XCTestCase {
 
         rootTab("我的", in: app).tap()
         XCTAssertTrue(app.navigationBars["我的"].waitForExistence(timeout: 10))
-        let loginButton = app.buttons["手机号验证码登录"]
+        let loginButton = app.buttons["登录百度账号"]
         let followedForumsButton = app.buttons["关注的吧"]
         XCTAssertTrue(
             loginButton.waitForExistence(timeout: 5) || followedForumsButton.waitForExistence(timeout: 5)
@@ -2557,11 +2874,131 @@ final class TiebaPureUITests: XCTestCase {
         XCTAssertFalse(app.descendants(matching: .any)["thread-favorite-row-1004"].exists)
     }
 
+    func testFailedValidationCanRestartLoginInTheSameSheet() {
+        let app = launchApp(
+            scenario: "loginFailureOnce",
+            additionalArguments: ["UITEST_LOGIN_REDIRECT_FIXTURE"]
+        )
+        rootTab("我的", in: app).tap()
+        let login = app.buttons["登录百度账号"]
+        guard login.waitForExistence(timeout: 8) else { return XCTFail("缺少登录入口") }
+        login.tap()
+
+        let skipPassword = app.links["跳过设置密码"]
+        guard skipPassword.waitForExistence(timeout: 8) else { return XCTFail("未加载登录样本") }
+        skipPassword.tap()
+        let alert = app.alerts["登录失败"]
+        XCTAssertTrue(alert.waitForExistence(timeout: 8))
+        let retry = alert.buttons["重新登录"]
+        guard retry.waitForExistence(timeout: 3) else { return XCTFail("登录校验失败后无法重新开始") }
+        retry.tap()
+
+        guard skipPassword.waitForExistence(timeout: 8) else { return XCTFail("未重新创建登录页面") }
+        skipPassword.tap()
+        XCTAssertTrue(app.buttons["me-user-profile-button"].waitForExistence(timeout: 8))
+        XCTAssertFalse(alert.exists)
+    }
+
+    private func assertScanTargetIsVisible(_ target: XCUIElement, in app: XCUIApplication) {
+        // Match the size and desktop alignment of the website's card in the
+        // fixture. A tap must never be needed to scroll the code into view.
+        let frame = target.frame
+        XCTAssertTrue(target.isHittable)
+        XCTAssertGreaterThanOrEqual(frame.width, 120)
+        XCTAssertGreaterThanOrEqual(frame.height, 120)
+        XCTAssertTrue(app.webViews.firstMatch.frame.contains(frame))
+    }
+
+    func testQRLoginHeaderFitsAtAccessibilityXXXL() {
+        let app = launchApp(additionalArguments: [
+            "UITEST_LOGIN_REDIRECT_FIXTURE",
+            "-UIPreferredContentSizeCategoryName",
+            "UICTContentSizeCategoryAccessibilityXXXL"
+        ])
+        rootTab("我的", in: app).tap()
+        app.buttons["登录百度账号"].tap()
+        let scan = app.segmentedControls.buttons["扫码登录"]
+        guard scan.waitForExistence(timeout: 8) else { return XCTFail("缺少扫码登录选项") }
+        scan.tap()
+        let confirm = app.buttons["模拟扫码确认"]
+        guard confirm.waitForExistence(timeout: 8) else { return XCTFail("未打开扫码页") }
+        let refresh = app.buttons["刷新二维码"]
+        XCTAssertTrue(refresh.isHittable)
+        assertMinimumTapTarget(refresh)
+        XCTAssertLessThanOrEqual(refresh.frame.height, 48)
+        XCTAssertLessThanOrEqual(scan.frame.maxX, refresh.frame.minX)
+        XCTAssertEqual(scan.frame.midY, refresh.frame.midY, accuracy: 2)
+        assertScanTargetIsVisible(confirm, in: app)
+        attachScreenshot(named: "fixture-qr-header-ax")
+    }
+
+    func testCompactQRLoginCanFallBackToAccountAfterValidationFailure() {
+        let app = launchApp(
+            scenario: "loginFailureOnce",
+            additionalArguments: ["UITEST_LOGIN_REDIRECT_FIXTURE"]
+        )
+        rootTab("我的", in: app).tap()
+        app.buttons["登录百度账号"].tap()
+        let scan = app.segmentedControls.buttons["扫码登录"]
+        guard scan.waitForExistence(timeout: 8) else { return XCTFail("缺少扫码选项") }
+        scan.tap()
+        addTeardownBlock { XCUIDevice.shared.orientation = .portrait }
+        XCUIDevice.shared.orientation = .landscapeLeft
+        let refresh = app.buttons["刷新二维码"]
+        guard refresh.waitForExistence(timeout: 8) else { return XCTFail("横屏下应能刷新") }
+        refresh.tap()
+        let confirm = app.buttons["模拟扫码确认"]
+        guard confirm.waitForExistence(timeout: 8) else { return XCTFail("未打开扫码页") }
+        assertScanTargetIsVisible(confirm, in: app)
+        confirm.tap()
+        let fallback = app.alerts["登录失败"].buttons["改用账号登录"]
+        guard fallback.waitForExistence(timeout: 8) else { return XCTFail("没有切换登录方式的操作") }
+        fallback.tap()
+        let account = app.links["跳过设置密码"]
+        guard account.waitForExistence(timeout: 8) else { return XCTFail("未切回账号登录") }
+        XCTAssertFalse(refresh.exists)
+        account.tap()
+        XCTAssertTrue(app.buttons["me-user-profile-button"].waitForExistence(timeout: 8))
+    }
+
+    func testQRLoginCanRefreshSwitchMethodsAndRetryValidation() {
+        let app = launchApp(
+            scenario: "loginFailureOnce",
+            additionalArguments: ["UITEST_LOGIN_REDIRECT_FIXTURE"]
+        )
+        rootTab("我的", in: app).tap()
+        app.buttons["登录百度账号"].tap()
+        let account = app.links["跳过设置密码"]
+        let qr = app.buttons["模拟扫码确认"]
+        guard account.waitForExistence(timeout: 8) else { return XCTFail("默认应打开账号登录") }
+        XCTAssertFalse(app.buttons["刷新二维码"].exists)
+        app.segmentedControls.buttons["扫码登录"].tap()
+        guard qr.waitForExistence(timeout: 8) else { return XCTFail("未打开扫码页") }
+        assertScanTargetIsVisible(qr, in: app)
+        XCTAssertFalse(account.exists)
+        app.segmentedControls.buttons["账号登录"].tap()
+        guard account.waitForExistence(timeout: 8) else { return XCTFail("未能返回账号登录") }
+        XCTAssertFalse(qr.exists)
+        app.segmentedControls.buttons["扫码登录"].tap()
+        app.buttons["刷新二维码"].tap()
+        guard qr.waitForExistence(timeout: 8) else { return XCTFail("刷新后未打开扫码页") }
+        qr.tap()
+        let retry = app.alerts["登录失败"].buttons["重新登录"]
+        guard retry.waitForExistence(timeout: 8) else { return XCTFail("缺少验证失败重试入口") }
+        XCTAssertTrue(app.alerts["登录失败"].buttons["改用账号登录"].exists)
+        retry.tap()
+        guard qr.waitForExistence(timeout: 8) else { return XCTFail("重试应保留扫码方式") }
+        qr.tap()
+        XCTAssertTrue(app.buttons["me-user-profile-button"].waitForExistence(timeout: 8))
+        XCTAssertFalse(app.alerts["登录失败"].exists)
+        XCTAssertEqual(app.state, .runningForeground)
+    }
+
     func testVerifiedLoginSkipPasswordStaysInAppAndPublishesAccount() {
         let app = launchApp(additionalArguments: ["UITEST_LOGIN_REDIRECT_FIXTURE"])
 
         rootTab("我的", in: app).tap()
-        let loginButton = app.buttons["手机号验证码登录"]
+        let loginButton = app.buttons["登录百度账号"]
         XCTAssertTrue(loginButton.waitForExistence(timeout: 8))
         loginButton.tap()
 
@@ -2570,8 +3007,10 @@ final class TiebaPureUITests: XCTestCase {
         XCTAssertFalse(app.alerts["登录失败"].exists)
         skipPassword.tap()
 
-        XCTAssertTrue(app.staticTexts["模拟登录用户"].waitForExistence(timeout: 8))
-        let loginNavigationBar = app.navigationBars["手机号验证码登录"]
+        let account = app.buttons["me-user-profile-button"]
+        XCTAssertTrue(account.waitForExistence(timeout: 8))
+        XCTAssertEqual(account.label, "查看模拟登录用户的用户主页")
+        let loginNavigationBar = app.navigationBars["登录百度账号"]
         let dismissed = XCTNSPredicateExpectation(
             predicate: NSPredicate(format: "exists == false"),
             object: loginNavigationBar
@@ -3610,6 +4049,31 @@ final class TiebaPureUITests: XCTestCase {
         XCTAssertTrue(app.descendants(matching: .any)["thread-subpost-metadata"].exists)
     }
 
+    func testNestedRepliesWithoutFloorNumbersScrollPastFirst29ToLastChild() {
+        let app = launchApp(scenario: "unnumberedSubposts", account: "loggedIn")
+        openFirstThread(in: app)
+        XCTAssertTrue(waitForElement(named: "查看全部35条回复", in: app, maxSwipes: 12))
+        app.buttons["查看全部35条回复"].firstMatch.tap()
+        XCTAssertTrue(app.navigationBars["2楼的回复(35条)"].waitForExistence(timeout: 8))
+        // The fixture returns 29 + 6 unnumbered replies in descending ID order.
+        XCTAssertTrue(app.buttons["thread-subpost-like-button-3999"].waitForExistence(timeout: 8))
+        XCTAssertTrue(waitForElement(named: "thread-subpost-like-button-3965", in: app, maxSwipes: 18))
+        XCTAssertFalse(app.buttons["subposts-load-more"].exists)
+        attachScreenshot(named: "fixture-nested-replies-page-two")
+    }
+
+    func testShortPreviewCanOpenDetailsAndLikeReplies() {
+        let app = launchApp(scenario: "success", account: "loggedIn")
+        openFirstThread(in: app)
+        XCTAssertTrue(waitForElement(named: "查看全部2条回复", in: app, maxSwipes: 12))
+        app.buttons["查看全部2条回复"].firstMatch.tap()
+        XCTAssertTrue(app.navigationBars["2楼的回复(2条)"].waitForExistence(timeout: 8))
+        let button = app.buttons["thread-subpost-like-button-3001"]
+        XCTAssertTrue(button.waitForExistence(timeout: 5))
+        button.tap()
+        XCTAssertTrue(waitForLikeState(button, label: "取消点赞", count: 2))
+    }
+
     func testSubpostPreviewSeparatesRepliesWithoutExpandingOpenAllButton() {
         let app = launchApp(scenario: "subpostReference")
         openFirstThread(in: app)
@@ -3647,7 +4111,7 @@ final class TiebaPureUITests: XCTestCase {
 
         authorLink.tap()
         XCTAssertTrue(app.descendants(matching: .any)["user-profile-screen"].waitForExistence(timeout: 8))
-        XCTAssertTrue(app.staticTexts["合成内容作者"].waitForExistence(timeout: 5))
+        assertProfileName("合成内容作者", in: app)
         app.navigationBars["用户主页"].buttons.element(boundBy: 0).tap()
         XCTAssertTrue(app.buttons["更多"].waitForExistence(timeout: 5))
 
@@ -3655,7 +4119,7 @@ final class TiebaPureUITests: XCTestCase {
         XCTAssertTrue(restoredReplyTargetLink.waitForExistence(timeout: 5))
         restoredReplyTargetLink.tap()
         XCTAssertTrue(app.descendants(matching: .any)["user-profile-screen"].waitForExistence(timeout: 8))
-        XCTAssertTrue(app.staticTexts["被回复用户"].waitForExistence(timeout: 5))
+        assertProfileName("被回复用户", in: app)
     }
 
     func testSubpostPreviewLayoutRemainsStableAfterProfileRoundTrip() {
@@ -3757,7 +4221,7 @@ final class TiebaPureUITests: XCTestCase {
 
         authorButton.tap()
         XCTAssertTrue(app.descendants(matching: .any)["user-profile-screen"].waitForExistence(timeout: 8))
-        XCTAssertTrue(app.staticTexts["合成内容作者"].waitForExistence(timeout: 5))
+        assertProfileName("合成内容作者", in: app)
         app.navigationBars["用户主页"].buttons.element(boundBy: 0).tap()
 
         XCTAssertTrue(app.navigationBars["2楼的回复(4条)"].waitForExistence(timeout: 8))
@@ -3773,7 +4237,7 @@ final class TiebaPureUITests: XCTestCase {
         guard let restoredReplyTargetLink else { return }
         restoredReplyTargetLink.tap()
         XCTAssertTrue(app.descendants(matching: .any)["user-profile-screen"].waitForExistence(timeout: 8))
-        XCTAssertTrue(app.staticTexts["被回复用户"].waitForExistence(timeout: 5))
+        assertProfileName("被回复用户", in: app)
     }
 
     func testExpandedSubpostUsesLabelFreeSectionDivider() {
@@ -4048,6 +4512,80 @@ final class TiebaPureUITests: XCTestCase {
         XCTAssertTrue(waitForHittable(copyControl, expected: true, timeout: 5))
     }
 
+    func testLongSubpostSheetScrollsWithoutDismissingAwayFromTop() throws {
+        let app = launchApp(scenario: "longContent", disableAnimations: false)
+        openFirstThread(in: app)
+        XCTAssertTrue(waitForElement(named: "查看全部4条回复", in: app, maxSwipes: 24))
+        app.buttons["查看全部4条回复"].tap()
+        let title = app.navigationBars["2楼的回复(4条)"]
+        XCTAssertTrue(title.waitForExistence(timeout: 8))
+        let parent = app.descendants(matching: .any)["thread-subpost-parent-metadata"]
+        let startY = try XCTUnwrap(waitForStableFrame(of: parent)).minY
+        let drag = app.coordinate(withNormalizedOffset: CGVector(dx: 0.82, dy: 0.68))
+        drag.press(
+            forDuration: 0.05, thenDragTo: drag.withOffset(CGVector(dx: 0, dy: -290)),
+            withVelocity: 320, thenHoldForDuration: 0.3
+        )
+        let middle = try XCTUnwrap(waitForStableFrame(of: parent, consecutiveSamples: 3)).minY
+        XCTAssertLessThan(middle, startY - 160)
+        // This exceeds the dismissal distance, but starts inside the list.
+        let returnDrag = app.coordinate(withNormalizedOffset: CGVector(dx: 0.82, dy: 0.42))
+        returnDrag.press(
+            forDuration: 0.05, thenDragTo: returnDrag.withOffset(CGVector(dx: 0, dy: 140)),
+            withVelocity: 270, thenHoldForDuration: 0.3
+        )
+        XCTAssertTrue(title.waitForExistence(timeout: 3))
+        let returned = try XCTUnwrap(waitForStableFrame(of: parent, consecutiveSamples: 3)).minY
+        XCTAssertGreaterThan(returned, middle + 80)
+        XCTAssertLessThan(returned, startY - 30)
+    }
+
+    func testShortSubpostSheetReturnsToRestAfterAlternatingDrags() throws {
+        let app = launchApp(disableAnimations: false)
+        openFirstThread(in: app)
+        XCTAssertTrue(waitForElement(named: "查看全部2条回复", in: app, maxSwipes: 12))
+        app.buttons["查看全部2条回复"].firstMatch.tap()
+        let title = app.navigationBars["2楼的回复(2条)"]
+        XCTAssertTrue(title.waitForExistence(timeout: 8))
+        let parent = app.descendants(matching: .any)["thread-subpost-parent-metadata"]
+        let startFrame = try XCTUnwrap(waitForStableFrame(of: parent))
+        let titleY = title.frame.minY
+        // Compare a fixed region of the screen. A screenshot of the element
+        // itself would follow a misplaced row and hide a new gap at the top.
+        func parentRegion() throws -> UIImage {
+            let image = XCUIScreen.main.screenshot().image
+            let pixels = try XCTUnwrap(image.cgImage)
+            let scale = CGFloat(pixels.width) / image.size.width
+            let bounds = CGRect(x: 0, y: title.frame.maxY, width: image.size.width,
+                                height: startFrame.maxY - title.frame.maxY + 10)
+            let region = bounds.applying(CGAffineTransform(scaleX: scale, y: scale)).integral
+            return UIImage(cgImage: try XCTUnwrap(pixels.cropping(to: region)))
+        }
+        let initial = try parentRegion()
+        let start = app.coordinate(withNormalizedOffset: CGVector(dx: 0.7, dy: 0.41))
+        for dy in [54.0, -64.0, 60.0, -68.0] {
+            start.press(
+                forDuration: 0.05,
+                thenDragTo: start.withOffset(CGVector(dx: 0, dy: dy)),
+                withVelocity: 110,
+                thenHoldForDuration: 0.2
+            )
+            XCTAssertTrue(title.exists)
+            let settledY = try XCTUnwrap(waitForStableFrame(of: parent, consecutiveSamples: 3)).minY
+            XCTAssertEqual(title.frame.minY, titleY, accuracy: 2)
+            assertScreenshotsVisuallyMatch(initial, try parentRegion(), context: "楼中楼收回后不能留下空白")
+            XCTAssertEqual(settledY, startFrame.minY, accuracy: 2)
+        }
+        attachScreenshot(named: "short-subpost-resting-position")
+        start.press(
+            forDuration: 0.05,
+            thenDragTo: start.withOffset(CGVector(dx: 0, dy: 240)),
+            withVelocity: 320,
+            thenHoldForDuration: 0.2
+        )
+        XCTAssertTrue(title.waitForNonExistence(timeout: 5))
+    }
+
     func testSubpostRightSwipeDismissesTheWholeSheet() {
         let app = launchApp(
             scenario: "subpostReference",
@@ -4163,6 +4701,44 @@ final class TiebaPureUITests: XCTestCase {
         }
 
         attachScreenshot(named: "fixture-subpost-returned-to-thread")
+    }
+
+    func testOriginalOnOpenLoadsOnlyAfterOpeningGalleryAndFollowsPaging() {
+        let app = launchApp(
+            scenario: "imageGesture",
+            additionalArguments: ["UITEST_READING_MEDIA_ORIGINAL_ON_OPEN"]
+        )
+        let source = app.buttons["media-item-image-1001-1"]
+        XCTAssertTrue(waitForHittable(source, expected: true, timeout: 8))
+        source.tap()
+        let original = app.buttons["view-original-image"]
+        let indicator = app.staticTexts["image-page-indicator"]
+        // Cross the three-controller residency window and return to both
+        // evicted pages. Their original-image state must become usable again.
+        let path = [0, 1, 2, 3, 2, 1, 0]
+        for (step, index) in path.enumerated() {
+            let page = XCTNSPredicateExpectation(
+                predicate: NSPredicate(format: "label == %@", "第\(index + 1)张，共4张"), object: indicator
+            )
+            XCTAssertEqual(XCTWaiter.wait(for: [page], timeout: 6), .completed)
+            let loaded = XCTNSPredicateExpectation(
+                predicate: NSPredicate(format: "label == %@", "原图已加载"), object: original
+            )
+            XCTAssertEqual(XCTWaiter.wait(for: [loaded], timeout: 8), .completed)
+            let surface = app.images["full-screen-image-zoom-surface-\(index)"]
+            XCTAssertTrue(surface.waitForExistence(timeout: 5))
+            XCTAssertEqual(surface.frame.midX, app.frame.midX, accuracy: 1)
+            if step + 1 < path.count {
+                if path[step + 1] > index {
+                    surface.swipeLeft()
+                } else {
+                    surface.swipeRight()
+                }
+            }
+        }
+        attachScreenshot(named: "automatic-original")
+        dismissFullScreenImageBySingleTap(in: app)
+        XCTAssertTrue(waitForHittable(source, expected: true, timeout: 5))
     }
 
     func testFullScreenImageOffersDownloadAndTapReturnsToSource() {
@@ -4408,10 +4984,8 @@ final class TiebaPureUITests: XCTestCase {
 
         let originalFrame = originalButton.frame
         let downloadFrame = downloadButton.frame
-        XCTAssertGreaterThanOrEqual(originalFrame.width, 44)
-        XCTAssertGreaterThanOrEqual(originalFrame.height, 44)
-        XCTAssertGreaterThanOrEqual(downloadFrame.width, 44)
-        XCTAssertGreaterThanOrEqual(downloadFrame.height, 44)
+        assertMinimumTapTarget(originalButton)
+        assertMinimumTapTarget(downloadButton)
         XCTAssertTrue(app.frame.insetBy(dx: 8, dy: 0).contains(originalFrame))
         XCTAssertTrue(app.frame.insetBy(dx: 8, dy: 0).contains(downloadFrame))
         XCTAssertFalse(originalFrame.intersects(downloadFrame))
@@ -4543,9 +5117,13 @@ final class TiebaPureUITests: XCTestCase {
             "UITEST_IMAGE_VIEWER",
             "UITEST_IMAGE_VIEWER_MULTIPLE"
         ])
-        XCTAssertTrue(
-            app.staticTexts["image-page-indicator"].waitForExistence(timeout: 8)
-        )
+        let reopened = app.staticTexts["image-page-indicator"]
+        guard reopened.waitForExistence(timeout: 8) else {
+            attachScreenshot(named: "fixture-gallery-relaunch-incomplete")
+            return XCTFail("重新启动后第一次点击缩略图没有打开图库")
+        }
+        XCTAssertEqual(reopened.label, "第1张，共2张")
+        XCTAssertTrue(app.images["full-screen-image-zoom-surface-0"].waitForExistence(timeout: 5))
         let verticalStart = app.coordinate(
             withNormalizedOffset: CGVector(dx: 0.5, dy: 0.3)
         )
@@ -4701,6 +5279,148 @@ final class TiebaPureUITests: XCTestCase {
         )
     }
 
+    private func startFixtureMovie(
+        _ name: String,
+        waitForForeground: Bool = false
+    ) throws -> XCUIApplication {
+        let url = try XCTUnwrap(Bundle(for: Self.self).url(forResource: "reader-" + name, withExtension: "mp4"))
+        let app = launchApp(
+            additionalArguments: ["UITEST_READER_MEDIA_POLICY", "UITEST_VIDEO_PREVIEW_HERO"]
+                + (waitForForeground ? ["UITEST_VIDEO_WAIT_FOR_FOREGROUND"] : []),
+            additionalEnvironment: ["TIEBAPURE_FIXTURE_MOVIE": try Data(contentsOf: url).base64EncodedString()],
+            disableAnimations: false
+        )
+        let cover = app.buttons["播放视频"]
+        guard waitForHittable(cover, expected: true, timeout: 10) else {
+            XCTFail("视频封面没有加载")
+            return app
+        }
+        cover.tap()
+        let player = app.descendants(matching: .any)["full-screen-video-player"]
+        XCTAssertTrue(player.waitForExistence(timeout: 8))
+        if waitForForeground {
+            XCTAssertTrue(app.buttons["video-unavailable-close"].waitForExistence(timeout: 5))
+            XCUIDevice.shared.press(.home)
+            XCTAssertTrue(app.wait(for: .runningBackground, timeout: 8))
+            app.activate()
+            XCTAssertTrue(app.wait(for: .runningForeground, timeout: 8))
+        }
+        XCTAssertTrue(app.descendants(matching: .any)["video-loading-indicator"].waitForNonExistence(timeout: 8))
+        XCTAssertFalse(app.descendants(matching: .any)["video-playback-failure"].exists)
+        return app
+    }
+
+    private func playerButton(_ names: [String], in app: XCUIApplication) -> XCUIElement {
+        app.buttons.matching(NSPredicate(format: "label IN %@", names)).firstMatch
+    }
+
+    private func pauseFixture(_ app: XCUIApplication) {
+        let player = app.descendants(matching: .any)["full-screen-video-player"]
+        let pause = playerButton(["Pause", "暂停"], in: app)
+        if !pause.exists {
+            player.coordinate(withNormalizedOffset: CGVector(dx: 0.52, dy: 0.32)).tap()
+        }
+        guard pause.waitForExistence(timeout: 3) else { return XCTFail("未显示系统播放控制") }
+        pause.tap()
+        XCTAssertTrue(playerButton(["Play", "播放"], in: app).waitForExistence(timeout: 3))
+        XCTAssertFalse(app.buttons["video-unavailable-close"].exists)
+    }
+
+    func testBackgroundingDuringVideoPreparationCancelsAutoplay() throws {
+        let app = try startFixtureMovie("wide", waitForForeground: true)
+        let player = app.descendants(matching: .any)["full-screen-video-player"]
+        let play = playerButton(["Play", "播放"], in: app)
+        let pause = playerButton(["Pause", "暂停"], in: app)
+        XCTAssertTrue(app.buttons["video-unavailable-close"].waitForNonExistence(timeout: 6))
+        if !play.exists && !pause.exists {
+            player.coordinate(withNormalizedOffset: CGVector(dx: 0.52, dy: 0.32)).tap()
+        }
+        XCTAssertFalse(pause.exists, "下载期间切到后台，返回后不应自动播放")
+        guard waitForHittable(play, expected: true, timeout: 5) else {
+            return XCTFail("下载完成后应由用户手动开始播放")
+        }
+        play.tap()
+        XCTAssertTrue(pause.waitForExistence(timeout: 4))
+    }
+
+    func testWideMovieControlsAndRotation() throws {
+        let app = try startFixtureMovie("wide")
+        pauseFixture(app)
+        attachScreenshot(named: "fixture-video-wide")
+        addTeardownBlock { XCUIDevice.shared.orientation = .portrait }
+        XCUIDevice.shared.orientation = .landscapeLeft
+        let play = playerButton(["Play", "播放"], in: app)
+        guard waitForHittable(play, expected: true, timeout: 5) else { return XCTFail("旋转后暂停状态丢失") }
+        let player = app.descendants(matching: .any)["full-screen-video-player"]
+        guard let rotated = waitForStableFrame(of: player, matching: { $0.width > $0.height }) else {
+            attachScreenshot(named: "fixture-video-rotation-incomplete")
+            return XCTFail("播放器没有完成横屏布局")
+        }
+        XCTAssertEqual(play.frame.midX, rotated.midX, accuracy: 4)
+        attachScreenshot(named: "fixture-video-wide-landscape")
+        let advance = playerButton(["go forward 10 seconds", "快进10秒", "快进 10 秒", "前进10秒"], in: app)
+        guard advance.isHittable else { return XCTFail("未找到前进十秒") }
+        advance.tap()
+        XCTAssertTrue(play.isHittable)
+        play.tap()
+        let pause = playerButton(["Pause", "暂停"], in: app)
+        XCTAssertTrue(pause.waitForExistence(timeout: 3))
+        let close = playerButton(["Close", "关闭", "完成"], in: app)
+        guard close.isHittable else { return XCTFail("未显示关闭按钮") }
+        close.tap()
+        XCTAssertTrue(player.waitForNonExistence(timeout: 5))
+    }
+
+    func testTallMovieControlsAndDismissal() throws {
+        let app = try startFixtureMovie("tall")
+        pauseFixture(app)
+        attachScreenshot(named: "fixture-video-tall")
+        let player = app.descendants(matching: .any)["full-screen-video-player"]
+        let frame = player.frame
+        let start = player.coordinate(withNormalizedOffset: CGVector(dx: 0.42, dy: 0.32))
+        for offset in [CGVector(dx: 45, dy: 0), CGVector(dx: 0, dy: 90)] {
+            start.press(
+                forDuration: 0.15, thenDragTo: start.withOffset(offset),
+                withVelocity: .slow, thenHoldForDuration: 0.2
+            )
+            guard let restored = waitForStableFrame(of: player) else { return XCTFail("短拖动后播放器没有复位") }
+            XCTAssertEqual(restored.midX, frame.midX, accuracy: 1)
+            XCTAssertEqual(restored.midY, frame.midY, accuracy: 1)
+        }
+        player.swipeDown(velocity: .slow)
+        XCTAssertTrue(waitForHittable(app.buttons["播放视频"], expected: true, timeout: 5))
+    }
+
+    func testVideoFailureCanRetryAndCloseAtAccessibilityXXXL() {
+        let app = launchApp(additionalArguments: [
+            "UITEST_READER_MEDIA_POLICY", "UITEST_VIDEO_PREVIEW_HERO",
+            "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"
+        ])
+        let cover = app.buttons["播放视频"]
+        guard waitForHittable(cover, expected: true, timeout: 8) else { return XCTFail("视频入口不可用") }
+        cover.tap()
+        let retry = app.buttons["重试播放视频"]
+        let close = app.buttons["video-unavailable-close"]
+        guard waitForHittable(retry, expected: true, timeout: 6) else { return XCTFail("缺少重试入口") }
+        retry.tap()
+        addTeardownBlock { XCUIDevice.shared.orientation = .portrait }
+        XCUIDevice.shared.orientation = .landscapeRight
+        let player = app.descendants(matching: .any)["full-screen-video-player"]
+        guard let rotated = waitForStableFrame(of: player, matching: { $0.width > $0.height }) else {
+            attachScreenshot(named: "fixture-video-retry-rotation-incomplete")
+            return XCTFail("视频失败页没有完成横屏布局")
+        }
+        attachScreenshot(named: "fixture-video-retry-ax")
+        for button in [retry, close] {
+            XCTAssertTrue(waitForHittable(button, expected: true, timeout: 6))
+            assertMinimumTapTarget(button)
+            XCTAssertTrue(rotated.insetBy(dx: -1, dy: -1).contains(button.frame))
+        }
+        XCTAssertFalse(close.frame.intersects(retry.frame))
+        close.tap()
+        XCTAssertTrue(app.descendants(matching: .any)["full-screen-video-player"].waitForNonExistence(timeout: 8))
+    }
+
     func testVideoPreviewReturnsToItsCoverAndCanReopenImmediately() {
         let app = launchApp(additionalArguments: [
             "UITEST_READER_MEDIA_POLICY",
@@ -4713,7 +5433,8 @@ final class TiebaPureUITests: XCTestCase {
             return XCTFail("视频封面初始布局没有稳定")
         }
 
-        for cycle in 1...2 {
+        let cycles = UIDevice.current.userInterfaceIdiom == .pad ? 5 : 2
+        for cycle in 1...cycles {
             video.tap()
             let player = app.descendants(matching: .any)["full-screen-video-player"]
             XCTAssertTrue(
@@ -4729,11 +5450,14 @@ final class TiebaPureUITests: XCTestCase {
                 app.descendants(matching: .any)["video-loading-indicator"].exists,
                 "视频失败后加载指示器仍在显示"
             )
+            if cycle == 1 {
+                attachScreenshot(named: "fixture-video-failure")
+            }
             player.swipeDown(velocity: .slow)
-            XCTAssertTrue(
-                waitForHittable(video, expected: true, timeout: 5),
-                "第\(cycle)次关闭后视频封面没有恢复交互"
-            )
+            guard waitForHittable(video, expected: true, timeout: 5) else {
+                attachScreenshot(named: "fixture-video-dismiss-incomplete-\(cycle)")
+                return XCTFail("第\(cycle)次关闭后视频封面没有恢复交互")
+            }
             guard let restoredFrame = waitForStableFrame(of: video) else {
                 return XCTFail("第\(cycle)次关闭后视频封面布局没有稳定")
             }
@@ -4827,6 +5551,44 @@ final class TiebaPureUITests: XCTestCase {
         attachScreenshot(named: "issue43-thread-metadata-spacing")
     }
 
+    func testReaderCardsAndReplyControlsInDarkMode() {
+        let app = launchApp(
+            scenario: "imageGesture",
+            additionalArguments: ["-dev.infinityf4p.tiebapure.appearance", "dark"],
+            resetAppearance: false
+        )
+        XCTAssertTrue(threadRows(in: app).firstMatch.waitForExistence(timeout: 12))
+        attachScreenshot(named: "dark-home-cards")
+        openFirstThread(in: app)
+        let sort = app.buttons["thread-reply-sort-2"]
+        XCTAssertTrue(revealBySwipingUp(sort, in: app, maxSwipes: 12))
+        attachScreenshot(named: "dark-reply-controls")
+        XCTAssertTrue(app.buttons["只看楼主"].isHittable)
+    }
+
+    func testImageRotationKeepsScrolledHomeSourceVisible() throws {
+        try XCTSkipIf(UIDevice.current.userInterfaceIdiom != .phone)
+        XCUIDevice.shared.orientation = .portrait
+        addTeardownBlock { XCUIDevice.shared.orientation = .portrait }
+        let app = launchApp(scenario: "imageGesture")
+        let media = app.buttons["media-item-image-1004-1"]
+        XCTAssertTrue(revealBySwipingUp(media, in: app, maxSwipes: 8))
+        XCTAssertFalse(app.buttons["media-item-image-1001-1"].isHittable)
+        media.tap()
+        let pager = app.descendants(matching: .any)["full-screen-image-pager"]
+        XCTAssertTrue(pager.waitForExistence(timeout: 8))
+        XCUIDevice.shared.orientation = .landscapeLeft
+        guard waitForStableFrame(of: pager, matching: { $0.width > $0.height }) != nil else {
+            attachScreenshot(named: "fixture-gallery-rotation-incomplete")
+            return XCTFail("图片预览没有完成横屏布局")
+        }
+        attachScreenshot(named: "landscape-gallery")
+        dismissFullScreenImageBySingleTap(in: app)
+        attachScreenshot(named: "landscape-home-after-image")
+        XCTAssertTrue(waitForHittable(media, expected: true, timeout: 5))
+        XCTAssertFalse(app.buttons["media-item-image-1001-1"].isHittable)
+    }
+
     func testLandscapeHomeAndSearchLayout() {
         let app = launchApp()
         XCUIDevice.shared.orientation = .landscapeLeft
@@ -4836,6 +5598,10 @@ final class TiebaPureUITests: XCTestCase {
 
         XCTAssertTrue(threadRows(in: app).firstMatch.waitForExistence(timeout: 8))
         XCTAssertTrue(waitForHittable(rootTab("首页", in: app), expected: true, timeout: 5))
+        guard waitForStableFrame(of: app, matching: { $0.width > $0.height }) != nil else {
+            attachScreenshot(named: "fixture-home-rotation-incomplete")
+            return XCTFail("首页没有完成横屏布局")
+        }
         attachScreenshot(named: "fixture-landscape-home")
 
         let searchField = openGlobalSearch(in: app)
@@ -4943,6 +5709,20 @@ final class TiebaPureUITests: XCTestCase {
 
         assertAppearanceHeaderLayout(in: app)
         attachScreenshot(named: "fixture-settings-appearance-header-axxxl")
+        let system = appearanceOption("跟随系统", in: app)
+        let light = appearanceOption("浅色", in: app)
+        let dark = appearanceOption("深色", in: app)
+        XCTAssertTrue(light.waitForExistence(timeout: 5))
+        XCTAssertTrue(dark.waitForExistence(timeout: 5))
+        for option in [system, light, dark] {
+            assertMinimumTapTarget(option)
+            XCTAssertEqual(option.frame.height, light.frame.height, accuracy: 3)
+        }
+        dark.tap()
+        XCTAssertTrue(waitForAppearance("深色", in: app))
+        XCTAssertTrue(dark.isSelected)
+        XCTAssertEqual(system.frame.height, dark.frame.height, accuracy: 3)
+        attachScreenshot(named: "fixture-settings-dark-axxxl")
     }
 
     func testReadingSettingsPersistAndApplyToNewThreadAndManualMedia() {
@@ -5108,6 +5888,27 @@ final class TiebaPureUITests: XCTestCase {
         XCTAssertTrue(waitForHittable(allFilter, expected: true, timeout: 5))
         allFilter.tap()
         XCTAssertTrue(threadRows(in: app).firstMatch.waitForExistence(timeout: 8))
+    }
+
+    func testReaderLinksOpenNativeThreadAndBrowserThenReturnToPost() {
+        let app = launchApp(scenario: "readerLinks")
+        openFirstThread(in: app)
+        let native = app.links["打开关联回复"].firstMatch
+        XCTAssertTrue(waitForHittable(native, expected: true, timeout: 6))
+        native.tap()
+        let close = app.buttons["external-route-close"]
+        XCTAssertTrue(close.waitForExistence(timeout: 6))
+        XCTAssertTrue(waitForLabelContaining("已定位搜索命中回复", in: app, maxSwipes: 3))
+        attachScreenshot(named: "native-reader-link")
+        close.tap()
+        let browser = app.links["普通网页"].firstMatch
+        XCTAssertTrue(waitForHittable(browser, expected: true, timeout: 6))
+        browser.tap()
+        let done = app.buttons.matching(NSPredicate(format: "label IN %@", ["完成", "Done", "关闭", "Close"])).firstMatch
+        XCTAssertTrue(done.waitForExistence(timeout: 8))
+        attachScreenshot(named: "reader-browser")
+        done.tap()
+        XCTAssertTrue(waitForHittable(native, expected: true, timeout: 6))
     }
 
     func testPostHTTPSLinkExposesNativeLinkTrait() {
@@ -5356,21 +6157,28 @@ final class TiebaPureUITests: XCTestCase {
         guard UIAccessibility.isReduceMotionEnabled else {
             throw XCTSkip("仅在已启用 Reduce Motion 的设备矩阵中运行。")
         }
+        // Leave animation enabled in the app so the system preference is the
+        // only reason for the indicator to stop rotating.
         let app = launchApp(
-            additionalArguments: ["UITEST_EXTENDED_REFRESH_ANIMATION"]
+            scenario: "refreshUpdate",
+            additionalArguments: ["UITEST_EXTENDED_REFRESH_ANIMATION"],
+            disableAnimations: false
         )
         let firstRow = threadRows(in: app).firstMatch
         XCTAssertTrue(firstRow.waitForExistence(timeout: 8))
-
-        let start = firstRow.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.15))
-        let end = firstRow.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 1.35))
-        start.press(forDuration: 0.1, thenDragTo: end)
+        XCTAssertTrue(waitForHittable(app.buttons["home-search-button"], expected: true, timeout: 5))
+        // Drag in the app's stable coordinate space. A target beyond the
+        // bottom of a moving row depends on both its height and its offset.
+        let start = app.coordinate(withNormalizedOffset: .zero).withOffset(
+            CGVector(dx: app.frame.width / 2, dy: firstRow.frame.minY - app.frame.minY + 36)
+        )
+        start.press(forDuration: 0.1, thenDragTo: start.withOffset(CGVector(dx: 0, dy: 144)))
 
         let indicator = app.descendants(matching: .any)["home-refresh-animation"]
-        XCTAssertTrue(
-            indicator.waitForExistence(timeout: 2),
-            "Reduce Motion 下仍应显示与下拉阶段相同的灰色加载符号"
-        )
+        guard indicator.waitForExistence(timeout: 2) else {
+            XCTFail("减弱动态效果开启时仍应显示灰色加载符号")
+            return
+        }
         let initialFrame = indicator.frame
         let initialImage = indicator.screenshot().image
         RunLoop.current.run(until: Date().addingTimeInterval(0.35))
@@ -5397,8 +6205,17 @@ final class TiebaPureUITests: XCTestCase {
         )
         XCTAssertTrue(app.buttons["搜索本吧"].exists)
         XCTAssertTrue(waitForHittable(app.buttons["搜索本吧"], expected: true, timeout: 5))
-        XCTAssertTrue(app.buttons["forum-more-menu"].exists)
-        XCTAssertTrue(waitForHittable(app.buttons["forum-more-menu"], expected: true, timeout: 5))
+        // iOS 18 can report the outer SwiftUI Menu as non-hittable even
+        // when its inner button accepts the tap. Verify the actual actions.
+        let more = app.buttons["forum-more-menu"]
+        XCTAssertTrue(more.waitForExistence(timeout: 5))
+        XCTAssertTrue(app.frame.contains(more.frame))
+        more.tap()
+        let refresh = app.buttons["刷新"]
+        XCTAssertTrue(refresh.waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["屏蔽测试吧"].exists)
+        refresh.tap()
+        XCTAssertTrue(refresh.waitForNonExistence(timeout: 5))
 
         let pinnedThread = app.buttons["默认折叠的置顶测试帖"]
         XCTAssertFalse(pinnedThread.exists, "置顶内容默认必须折叠")
@@ -5480,11 +6297,11 @@ final class TiebaPureUITests: XCTestCase {
         for control in [latestMenu, featured] {
             XCTAssertTrue(control.waitForExistence(timeout: 5))
             XCTAssertTrue(waitForHittable(control, expected: true, timeout: 5))
-            XCTAssertGreaterThanOrEqual(control.frame.height, 44)
+            assertMinimumTapTarget(control)
         }
         let categoryPicker = app.otherElements["forum-category-picker"]
         XCTAssertTrue(categoryPicker.waitForExistence(timeout: 5))
-        XCTAssertGreaterThanOrEqual(categoryPicker.frame.height, 44)
+        assertMinimumTapTarget(categoryPicker)
         XCTAssertLessThanOrEqual(
             categoryPicker.frame.height,
             46,
@@ -5734,7 +6551,11 @@ final class TiebaPureUITests: XCTestCase {
             throw XCTSkip("仅在 iPad 设备矩阵中运行。")
         }
         let app = launchApp()
-        rootTab("进吧", in: app).tap()
+        // The top tab strip can appear while the split view is still being installed.
+        XCTAssertTrue(threadRows(in: app).firstMatch.waitForExistence(timeout: 8))
+        let forums = rootTab("进吧", in: app)
+        XCTAssertTrue(waitForHittable(forums, expected: true, timeout: 5))
+        forums.tap()
 
         let forumField = app.textFields["输入吧名"]
         XCTAssertTrue(forumField.waitForExistence(timeout: 8))
@@ -5780,6 +6601,12 @@ final class TiebaPureUITests: XCTestCase {
         resetReadingPreferences: Bool = true,
         disableAnimations: Bool = true
     ) -> XCUIApplication {
+        // A previous interrupted rotation may leave the phone in landscape
+        // even after XCTest relaunches its runner. iPad scenarios choose their
+        // own initial orientation before reaching this helper.
+        if UIDevice.current.userInterfaceIdiom == .phone {
+            XCUIDevice.shared.orientation = .portrait
+        }
         let app = XCUIApplication()
         var launchArguments = [
             "UITEST_USE_FIXTURES",
@@ -5808,6 +6635,29 @@ final class TiebaPureUITests: XCTestCase {
             app.launchEnvironment["TIEBAPURE_FIXTURE_ACCOUNT"] = account
         }
         app.launch()
+        if additionalArguments.contains("UITEST_IMAGE_VIEWER") {
+            // Present from an interactive window, just as a reader does.
+            let source = app.buttons["image-viewer-source-image"]
+            XCTAssertTrue(app.wait(for: .runningForeground, timeout: 8))
+            XCTAssertNotNil(waitForStableFrame(of: source))
+            XCTAssertTrue(waitForHittable(source, expected: true, timeout: 8))
+            if additionalArguments.contains("UICTContentSizeCategoryAccessibilityXXXL") {
+                let capture = XCUIScreen.main.screenshot()
+                let attachment = XCTAttachment(screenshot: capture)
+                attachment.name = "fixture-thumbnail-before-preview-axxxl"
+                attachment.lifetime = .keepAlways
+                add(attachment)
+                let center = CGPoint(x: source.frame.midX, y: source.frame.midY)
+                if let color = screenshotRGB(capture.image, atScreenPoint: center, screenFrame: app.frame) {
+                    // The fixture has a saturated blue center, even in dark mode.
+                    let channels = [color.red, color.green, color.blue]
+                    XCTAssertGreaterThan((channels.max() ?? 0) - (channels.min() ?? 0), 80, "缩略图中心为空白")
+                } else {
+                    XCTFail("无法读取缩略图中心像素")
+                }
+            }
+            source.tap()
+        }
         return app
     }
 
@@ -5862,7 +6712,8 @@ final class TiebaPureUITests: XCTestCase {
         of element: XCUIElement,
         timeout: TimeInterval = 10,
         consecutiveSamples: Int = 5,
-        tolerance: CGFloat = 0.5
+        tolerance: CGFloat = 0.5,
+        matching matches: (CGRect) -> Bool = { _ in true }
     ) -> CGRect? {
         // A frame read may take 0.5–0.75 seconds on a busy GitHub runner because
         // it requires an accessibility snapshot. Keep the requested timeout as
@@ -5885,9 +6736,11 @@ final class TiebaPureUITests: XCTestCase {
             // snapshots per sample. A non-renderable frame is sufficient to
             // detect a temporarily missing/replaced element with one snapshot.
             let frame = element.frame
+            // A stable portrait frame can still be reported while rotation is pending.
             guard frame.isNull == false,
                   frame.isInfinite == false,
-                  frame.isEmpty == false else {
+                  frame.isEmpty == false,
+                  matches(frame) else {
                 previousFrame = nil
                 stableSamples = 0
                 RunLoop.current.run(until: Date().addingTimeInterval(0.05))
@@ -6038,7 +6891,7 @@ final class TiebaPureUITests: XCTestCase {
             .map(String.init)
             .joined()
         XCTAssertEqual(reportedDigits, "\(fullCount)")
-        XCTAssertGreaterThanOrEqual(control.frame.height, 44)
+        assertMinimumTapTarget(control)
         XCTAssertLessThan(
             control.frame.height,
             80,
@@ -6120,8 +6973,19 @@ final class TiebaPureUITests: XCTestCase {
         maxSwipes: Int = 8
     ) -> Bool {
         guard element.waitForExistence(timeout: 2), scrollView.exists else { return false }
-        for _ in 0..<maxSwipes where element.isHittable == false {
-            scrollView.swipeUp()
+        for _ in 0..<maxSwipes {
+            if element.isHittable { return true }
+            // A fling can skip an entire short row. Drag at most a third of
+            // the viewport and reverse direction if the row is now above it.
+            let target = element.frame
+            let movesDown = !target.isEmpty && target.midY < scrollView.frame.midY
+            let start = scrollView.coordinate(
+                withNormalizedOffset: CGVector(dx: 0.5, dy: movesDown ? 0.34 : 0.66)
+            )
+            let end = scrollView.coordinate(
+                withNormalizedOffset: CGVector(dx: 0.5, dy: movesDown ? 0.66 : 0.34)
+            )
+            start.press(forDuration: 0.05, thenDragTo: end, withVelocity: 650, thenHoldForDuration: 0.2)
         }
         return element.isHittable
     }
@@ -6408,5 +7272,26 @@ final class TiebaPureUITests: XCTestCase {
         attachment.name = name
         attachment.lifetime = .keepAlways
         add(attachment)
+    }
+}
+
+@MainActor
+extension XCTestCase {
+    func assertMinimumTapTarget(
+        _ element: XCUIElement, file: StaticString = #filePath, line: UInt = #line
+    ) {
+        // XCTest can return 43.999992 for a 44 pt frame after a transition.
+        let frame = element.frame
+        let precision: CGFloat = 0.001
+        XCTAssertGreaterThanOrEqual(frame.width + precision, 44, file: file, line: line)
+        XCTAssertGreaterThanOrEqual(frame.height + precision, 44, file: file, line: line)
+    }
+
+    func assertProfileName(_ name: String, in app: XCUIApplication, file: StaticString = #filePath, line: UInt = #line) {
+        let profileName = app.descendants(matching: .any)
+            .matching(identifier: "user-profile-name")
+            .matching(NSPredicate(format: "value == %@ OR label == %@", name, name))
+            .firstMatch
+        XCTAssertTrue(profileName.waitForExistence(timeout: 5), "用户主页昵称应为 \(name)", file: file, line: line)
     }
 }

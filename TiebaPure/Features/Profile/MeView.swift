@@ -92,12 +92,12 @@ struct MeView: View {
                             Button {
                                 showsLogin = true
                             } label: {
-                                Label("手机号验证码登录", systemImage: "iphone.gen2")
+                                Label("登录百度账号", systemImage: "person.crop.circle")
                                     .frame(maxWidth: .infinity, alignment: .center)
                             }
                             .buttonStyle(.borderedProminent)
                             .controlSize(.large)
-                            .accessibilityHint("打开百度移动登录页，使用手机号和验证码登录。")
+                            .accessibilityHint("可用账号密码、短信验证码或另一台设备扫码登录。")
                         }
                         .padding(.vertical, TiebaPureTheme.Spacing.xs)
                     }
@@ -169,7 +169,7 @@ struct MeView: View {
             .sheet(isPresented: $showsLogin) {
                 NavigationStack {
                     LoginView()
-                        .navigationTitle("手机号验证码登录")
+                        .navigationTitle("登录百度账号")
                         .navigationBarTitleDisplayMode(.inline)
                         .toolbar {
                             ToolbarItem(placement: .topBarLeading) {

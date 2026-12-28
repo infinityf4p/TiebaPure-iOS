@@ -10,6 +10,13 @@ struct ContentDraft: Equatable, Sendable {
     var updatedAt: Date
 }
 
+/// Compare the version saved by the editor without decoding attachments on the main actor.
+struct ContentDraftRevision: Equatable, Sendable {
+    let updatedAt: Date
+    let title: String
+    let body: String
+}
+
 enum ContentDraftLoadOutcome: Equatable, Sendable {
     case loaded(ContentDraft?)
     case damaged(ContentDraftDamage)
@@ -587,7 +594,7 @@ final class SwiftDataContentDraftPersistenceBackend: ContentDraftMigrationDestin
     private var maintenanceTask: Task<Void, Never>?
 
     init(
-        modelContainer: ModelContainer = AppModelContainer.shared,
+        modelContainer: ModelContainer,
         persistenceAvailability: PersistenceAvailability? = nil
     ) {
         self.modelContainer = modelContainer
@@ -872,16 +879,16 @@ final class SwiftDataContentDraftPersistenceBackend: ContentDraftMigrationDestin
     }
 
     @discardableResult
-    func delete(accountID: String, target: ContentSubmissionTarget) -> Bool {
+    func delete(accountID: String, target: ContentSubmissionTarget, matching revision: ContentDraftRevision?) -> Bool {
         guard requirePersistence(operation: "delete content draft") else { return false }
         do {
             let normalizedAccountID = try normalizedAccountID(accountID)
-            for record in try matchingRecords(
-                accountID: normalizedAccountID,
-                targetKey: target.draftKey
-            ) {
-                modelContext.delete(record)
+            let records = try matchingRecords(accountID: normalizedAccountID, targetKey: target.draftKey)
+            if let revision, let current = preferredRecord(in: records),
+               revision != ContentDraftRevision(updatedAt: current.updatedAt, title: current.title, body: current.body) {
+                return true
             }
+            for record in records { modelContext.delete(record) }
             try modelContext.save()
             markPersistenceSucceeded()
             return true
@@ -1182,18 +1189,34 @@ final class SwiftDataContentDraftPersistenceBackend: ContentDraftMigrationDestin
 
 @MainActor
 final class ContentDraftStore {
-    private let persistence: any ContentDraftPersistenceBackend
+    private var persistence: any ContentDraftPersistenceBackend
+    private let retryBackend: (() -> any ContentDraftPersistenceBackend)?
 
     var persistenceAvailability: PersistenceAvailability {
         persistence.persistenceAvailability
     }
 
-    init(persistence: any ContentDraftPersistenceBackend) {
+    init(
+        persistence: any ContentDraftPersistenceBackend,
+        retryBackend: (() -> any ContentDraftPersistenceBackend)? = nil
+    ) {
         self.persistence = persistence
+        self.retryBackend = retryBackend
     }
 
     convenience init() {
-        self.init(persistence: ContentDraftPersistenceFactory.makeApplicationBackend())
+        self.init(
+            persistence: ContentDraftPersistenceFactory.makeApplicationBackend(),
+            retryBackend: { ContentDraftPersistenceFactory.makeApplicationBackend() }
+        )
+    }
+
+    /// A transient error during launch may have left us with a stub that can
+    /// never load a draft. Re-run the normal authority and migration checks.
+    /// Never swap a real or migrating backend out from under an active writer.
+    func retryOpeningIfUnavailable() {
+        guard persistence is UnavailableContentDraftPersistenceBackend, let retryBackend else { return }
+        persistence = retryBackend()
     }
 
     @available(iOS 17.0, *)
@@ -1276,6 +1299,15 @@ final class ContentDraftStore {
     @discardableResult
     func delete(accountID: String, target: ContentSubmissionTarget) -> Bool {
         persistence.delete(accountID: accountID, target: target)
+    }
+
+    func deleteAfterSending(_ draft: ContentDraft?) -> Bool {
+        guard let draft else { return true }
+        return persistence.delete(
+            accountID: draft.accountID,
+            target: draft.target,
+            matching: ContentDraftRevision(updatedAt: draft.updatedAt, title: draft.title, body: draft.body)
+        )
     }
 
     @discardableResult

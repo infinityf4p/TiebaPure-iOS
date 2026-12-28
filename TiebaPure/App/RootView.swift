@@ -254,7 +254,7 @@ enum AccountTransitionPolicy {
 
 /// Container for externally opened destinations. A cover with its own stack
 /// keeps deep links independent of whichever tab and stack the user was in.
-private struct ExternalRouteView: View {
+struct ExternalRouteView: View {
     let account: Account?
     let route: ExternalRoute
     let onClose: () -> Void
@@ -290,6 +290,8 @@ private struct MainTabView: View {
     let account: Account?
     @State private var selectedTab: RootTab = .home
     @State private var homeRefreshToken = 0
+    @State private var hasRoomForPhoneSplit = false
+    private let isPhone = UIDevice.current.userInterfaceIdiom == .phone
 
     var body: some View {
         Group {
@@ -297,6 +299,18 @@ private struct MainTabView: View {
                 modernTabView
             } else {
                 legacyTabView
+            }
+        }
+        .environment(\.readerSingleColumn, isPhone && !hasRoomForPhoneSplit)
+        .background {
+            if isPhone {
+                Color.clear
+                    .onGeometryChange(for: Bool.self) { proxy in
+                        ReaderSplitColumnWidthPolicy.supportsPhoneSplit(in: proxy.size)
+                    } action: { hasRoomForPhoneSplit = $0 }
+                    .ignoresSafeArea(.keyboard, edges: .bottom)
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
             }
         }
         .background(
@@ -500,12 +514,15 @@ struct TabSelectionObserver: UIViewControllerRepresentable {
         }
 
         override func responds(to aSelector: Selector!) -> Bool {
-            super.responds(to: aSelector) || previousDelegate?.responds(to: aSelector) == true
+            if super.responds(to: aSelector) { return true }
+            guard Thread.isMainThread else { return false }
+            return MainActor.assumeIsolated { previousDelegate?.responds(to: aSelector) == true }
         }
 
         override func forwardingTarget(for aSelector: Selector!) -> Any? {
-            if previousDelegate?.responds(to: aSelector) == true {
-                return previousDelegate
+            if Thread.isMainThread, let delegate = MainActor.assumeIsolated({ previousDelegate }),
+               delegate.responds(to: aSelector) {
+                return delegate
             }
             return super.forwardingTarget(for: aSelector)
         }

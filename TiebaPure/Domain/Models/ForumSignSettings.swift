@@ -9,6 +9,7 @@ final class ForumSignSettingsStore: ObservableObject {
     nonisolated static let lastRunDayKeyPrefix = "dev.infinityf4p.tiebapure.forum-sign.last-run-day."
 
     @Published private(set) var automaticSignEnabled: Bool
+    private(set) var automaticSignGeneration: UInt64 = 0
 
     private let defaults: UserDefaults
     private let automaticKey: String
@@ -38,6 +39,7 @@ final class ForumSignSettingsStore: ObservableObject {
         } else {
             defaults.removeObject(forKey: automaticKey)
         }
+        automaticSignGeneration &+= 1
         automaticSignEnabled = isEnabled
     }
 
@@ -95,6 +97,41 @@ struct ForumSignRunSummary: Equatable, Sendable {
         alreadySignedCount: 0,
         failedForumNames: []
     )
+}
+
+/// Live state of a check-in run.
+///
+/// The run issues one throttled write per forum, so a followed list of any size
+/// spends a long time with nothing on screen but a spinner. `completed` counts
+/// forums the run is done with — including the ones skipped because today's
+/// check-in already happened — so the number matches the followed list the user
+/// is looking at.
+struct ForumSignProgress: Equatable, Sendable {
+    var completed: Int
+    var total: Int
+    var currentForumName: String?
+    var signedCount: Int
+    var alreadySignedCount: Int
+    var failedCount: Int
+
+    var isFinished: Bool { completed >= total }
+}
+
+enum ForumSignProgressText {
+    /// One line for the section header: the counter is what changes while the
+    /// run works through the list.
+    static func counter(for progress: ForumSignProgress) -> String {
+        "\(progress.completed)/\(progress.total)"
+    }
+
+    /// The forum currently being signed, or nil when nothing is in flight.
+    static func currentForum(for progress: ForumSignProgress) -> String? {
+        guard let name = progress.currentForumName,
+              name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false else {
+            return nil
+        }
+        return "正在签到：\(name)"
+    }
 }
 
 enum ForumSignSummaryText {

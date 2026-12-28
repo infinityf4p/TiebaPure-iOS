@@ -18,6 +18,32 @@ final class SavedThreadTests: XCTestCase {
         XCTAssertEqual(snapshot.subpostCount, 2)
     }
 
+    func testUnnumberedNestedRepliesSurviveCaptureAndReopenInServerOrder() async throws {
+        let snapshot = try await SavedThreadCaptureService(api: FixtureTiebaAPI(scenario: .unnumberedSubposts)).capture(
+            account: nil, threadID: FixtureTiebaAPI.threads[0].id, forumID: FixtureTiebaAPI.forum.id
+        )
+        let directory = try makeTemporaryDirectory()
+        try SavedThreadStore(baseDirectoryURL: directory).save(snapshot)
+        let reopened = try XCTUnwrap(SavedThreadStore(baseDirectoryURL: directory).entries.first)
+        let items = try XCTUnwrap(reopened.posts.last?.subposts)
+        XCTAssertEqual(items.map(\.id), (1...35).map { UInt64(4_000 - $0) })
+        XCTAssertTrue(items.allSatisfy { $0.floor == 0 })
+        XCTAssertEqual(reopened.posts.last?.displayPost.subpostCount, 35)
+    }
+
+    func testValidationRejectsNegativeChildFloorZeroIDAndUnnumberedParent() async throws {
+        let original = try await capturedSnapshot()
+        var invalid = original
+        invalid.posts[1].subposts[0].floor = -1
+        XCTAssertThrowsError(try invalid.validated())
+        invalid = original
+        invalid.posts[1].subposts[0].id = 0
+        XCTAssertThrowsError(try invalid.validated())
+        invalid = original
+        invalid.posts[1].post.floor = 0
+        XCTAssertThrowsError(try invalid.validated())
+    }
+
     func testStoreRoundTripsAndUpdatesExistingThreadAtomically() async throws {
         let directory = FileManager.default.temporaryDirectory
             .appendingPathComponent(UUID().uuidString, isDirectory: true)
@@ -45,6 +71,112 @@ final class SavedThreadTests: XCTestCase {
         XCTAssertEqual(updatedStore.entries.count, 1)
         XCTAssertEqual(updatedStore.entries.first?.thread.title, "更新后的本地标题")
         XCTAssertEqual(updatedStore.entries.first?.savedAt, updated.savedAt)
+    }
+
+    func testDeleteOrClearDuringCaptureCannotResurrectSavedThread() async throws {
+        let snapshot = try await capturedSnapshot()
+        for clear in [false, true] {
+            let directory = try makeTemporaryDirectory()
+            let store = SavedThreadStore(baseDirectoryURL: directory)
+            try store.save(snapshot)
+            do {
+                try await store.captureAndSave(threadID: snapshot.id, mode: .textOnly) {
+                    if clear {
+                        try await store.clearWithoutBlocking()
+                    } else {
+                        try await store.removeWithoutBlocking(threadID: snapshot.id)
+                    }
+                    return snapshot
+                }
+                XCTFail("A removed post was written back by an older request")
+            } catch is CancellationError {}
+            XCTAssertNil(store.persistenceError)
+            XCTAssertTrue(store.entries.isEmpty)
+            XCTAssertTrue(SavedThreadStore(baseDirectoryURL: directory).entries.isEmpty)
+        }
+    }
+
+    func testImportOrNewCaptureWinsOverEarlierResponse() async throws {
+        let snapshot = try await capturedSnapshot()
+        var newer = snapshot
+        newer.savedAt = snapshot.savedAt.addingTimeInterval(1)
+        for mode in ["capture", "merge", "replace"] {
+            let directory = try makeTemporaryDirectory()
+            let store = SavedThreadStore(baseDirectoryURL: directory)
+            do {
+                try await store.captureAndSave(threadID: snapshot.id, mode: .textOnly) {
+                    if mode == "capture" {
+                        try await store.captureAndSave(threadID: snapshot.id, mode: .textOnly) { newer }
+                    } else {
+                        try await store.importBackupWithoutBlocking(
+                            snapshots: [newer], mediaFiles: [:], replacingExisting: mode == "replace"
+                        )
+                    }
+                    return snapshot
+                }
+                XCTFail("Older request replaced the winner of \(mode)")
+            } catch is CancellationError {}
+            XCTAssertNil(store.persistenceError)
+            XCTAssertEqual(store.entries.first?.savedAt, newer.savedAt)
+            XCTAssertEqual(SavedThreadStore(baseDirectoryURL: directory).entries.first?.savedAt, newer.savedAt)
+        }
+    }
+
+    func testUnrelatedRemovalDoesNotInvalidateCapture() async throws {
+        let snapshot = try await capturedSnapshot()
+        let store = SavedThreadStore(baseDirectoryURL: try makeTemporaryDirectory())
+        try await store.captureAndSave(threadID: snapshot.id, mode: .textOnly) {
+            try await store.removeWithoutBlocking(threadID: snapshot.id + 1)
+            return snapshot
+        }
+        XCTAssertEqual(store.entries.first?.id, snapshot.id)
+    }
+
+    func testUpdateChecksOnlyModifyTheSameUnchangedSnapshot() async throws {
+        let directory = try makeTemporaryDirectory()
+        let store = SavedThreadStore(baseDirectoryURL: directory)
+        var snapshot = try await capturedSnapshot()
+        try store.save(snapshot)
+        let old = store.entries
+        snapshot.savedAt = snapshot.savedAt.addingTimeInterval(1)
+        try store.save(snapshot)
+        let counts = [snapshot.id: snapshot.thread.replyCount + 7]
+        let skipped = try await store.recordUpdateChecksWithoutBlocking(counts, checking: old)
+        XCTAssertEqual(skipped, 0)
+        XCTAssertNil(store.entries.first?.latestCheckedAt)
+        let current = store.entries
+        let count = try await store.recordUpdateChecksWithoutBlocking(counts, checking: current)
+        XCTAssertEqual(count, 1)
+        let stale = try await store.recordUpdateChecksWithoutBlocking([snapshot.id: 0], checking: current)
+        XCTAssertEqual(stale, 0)
+        XCTAssertEqual(store.entries.first?.newReplyCount, 7)
+        XCTAssertEqual(SavedThreadStore(baseDirectoryURL: directory).entries.first?.newReplyCount, 7)
+    }
+
+    func testValidationRejectsNegativeReplyCountEvenWhenLatestCountIsPresent() async throws {
+        var invalid = try await capturedSnapshot()
+        invalid.thread.replyCount = .min
+        invalid.latestReplyCount = .max
+        XCTAssertThrowsError(try invalid.validated())
+    }
+
+    func testEmptyAndDuplicateBackupsCannotReplaceExistingLibrary() async throws {
+        let snapshot = try await capturedSnapshot()
+        let directory = try makeTemporaryDirectory()
+        let store = SavedThreadStore(baseDirectoryURL: directory)
+        try store.save(snapshot)
+        for entries in [[], [snapshot, snapshot]] {
+            do {
+                try await store.importBackupWithoutBlocking(
+                    snapshots: entries, mediaFiles: [:], replacingExisting: true
+                )
+                XCTFail("Invalid backup was accepted")
+            } catch {
+                XCTAssertEqual(error as? SavedThreadError, .invalidBackup)
+            }
+            XCTAssertEqual(store.entries.map(\.id), [snapshot.id])
+            XCTAssertEqual(SavedThreadStore(baseDirectoryURL: directory).entries.map(\.id), [snapshot.id])
+        }
     }
 
     func testIncompleteMainPostDoesNotProduceSnapshot() async {
@@ -465,6 +597,49 @@ final class SavedThreadTests: XCTestCase {
             snapshot,
             asset: asset
         )))
+    }
+
+    func testMediaPlanDoesNotRetryTheSameURLWhenOriginalAndThumbnailMatch() async throws {
+        var snapshot = try await capturedSnapshot()
+        let url = try XCTUnwrap(URL(string: "https://tiebapic.baidu.com/forum/pic/item/a.jpg"))
+        snapshot.thread.blocks = [image(original: url, thumbnail: url)]
+        snapshot.posts = []
+        let plan = try SavedThreadMediaStore.captureRequests(snapshot: snapshot, mode: .images)
+        let request = try XCTUnwrap(plan.first { $0.kind == .image })
+        XCTAssertEqual(request.candidates, [url])
+        XCTAssertEqual(request.sourceIdentities, [url.absoluteString])
+    }
+
+    func testMediaPlanMergesBridgedAliasesAndPreservesLaterEntriesAndFallbackOrder() async throws {
+        var snapshot = try await capturedSnapshot()
+        let urls = try (0...6).map {
+            try XCTUnwrap(URL(string: "https://tiebapic.baidu.com/forum/pic/item/\($0).jpg"))
+        }
+        snapshot.thread.blocks = [
+            image(original: urls[0], thumbnail: urls[1]),
+            image(original: urls[2], thumbnail: urls[3]),
+            image(original: urls[4], thumbnail: urls[5]),
+            image(original: urls[1], thumbnail: urls[2]),
+            image(original: urls[5], thumbnail: urls[6]),
+            image(original: urls[3], thumbnail: urls[0])
+        ]
+        snapshot.posts = []
+        let requests = try SavedThreadMediaStore.captureRequests(snapshot: snapshot, mode: .images)
+            .filter { $0.kind == .image }
+        XCTAssertEqual(requests.map(\.candidates), [Array(urls[0...3]), Array(urls[4...6])])
+        XCTAssertEqual(requests.flatMap(\.sourceIdentities), urls.map(\.absoluteString))
+    }
+
+    func testMediaPlanRejectsUnusableRequiredImageButAllowsTextOnly() async throws {
+        var snapshot = try await capturedSnapshot()
+        snapshot.thread.blocks = [image(original: nil, thumbnail: nil)]
+        XCTAssertThrowsError(try SavedThreadMediaStore.captureRequests(snapshot: snapshot, mode: .images))
+        XCTAssertTrue(try SavedThreadMediaStore.captureRequests(snapshot: snapshot, mode: .textOnly).isEmpty)
+    }
+
+    private func image(original: URL?, thumbnail: URL?) -> ContentBlock {
+        .image(ImageContent(thumbnailURL: thumbnail, originalURL: original,
+                            width: 100, height: 100, showOriginalButton: false))
     }
 
     private func capturedSnapshot() async throws -> SavedThreadSnapshot {

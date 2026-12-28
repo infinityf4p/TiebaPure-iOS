@@ -16,12 +16,12 @@ protocol LegacyAccountStoreService: Sendable {
     func clearData() async throws
 }
 
-final class AccountStore: ObservableObject {
+final class AccountStore: ObservableObject, Sendable {
     private let service: AccountStoreService
     private let encoder = JSONEncoder()
     private let decoder = JSONDecoder()
     private let operationLock = AccountStoreOperationLock()
-    let accountDidChange = PassthroughSubject<Account?, Never>()
+    @MainActor let accountDidChange = PassthroughSubject<Account?, Never>()
 
     init(service: AccountStoreService) {
         self.service = service

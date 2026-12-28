@@ -2,7 +2,32 @@ import SwiftProtobuf
 import XCTest
 @testable import TiebaPure
 
+extension TiebaRequestBuilder {
+    init(screenScale: Double, screenWidth: Int, screenHeight: Int, clientID: String) {
+        self.init(
+            screenScale: screenScale, screenWidth: screenWidth, screenHeight: screenHeight,
+            clientID: clientID, systemVersion: "18.0", deviceModel: "iPhone"
+        )
+    }
+
+    static let fixture = Self(screenScale: 3, screenWidth: 1179, screenHeight: 2556, clientID: "fixture")
+}
+
 final class MultipartFormDataTests: XCTestCase {
+    func testEveryRequestUsesTheCapturedDeviceValues() {
+        let builder = TiebaRequestBuilder(
+            screenScale: 2, screenWidth: 1640, screenHeight: 2360,
+            clientID: "fixture", systemVersion: "18.3.1", deviceModel: "iPad"
+        )
+        let common = builder.common(account: nil)
+        XCTAssertEqual(common.osVersion, "18.3.1")
+        XCTAssertEqual(common.model, "iPad")
+        for fields in [builder.miniCommonFields(), builder.officialCommonFields()] {
+            XCTAssertEqual(fields["_os_version"], "18.3.1")
+            XCTAssertEqual(fields["model"], "iPad")
+        }
+    }
+
     func testMultipartContainsDataFileAndStoken() throws {
         let body = MultipartFormData(boundary: "--------7da3d81520810*")
         body.addField(name: "_client_version", value: "12.52.1.0")
@@ -99,5 +124,11 @@ final class MultipartFormDataTests: XCTestCase {
         XCTAssertEqual(common.scrW, 1179)
         XCTAssertEqual(common.scrH, 2556)
         XCTAssertEqual(common.scrDip, 3)
+
+        let reader = builder.common(account: account, version: .threadRead)
+        XCTAssertEqual(reader.clientVersion, "22.12.1.0")
+        XCTAssertEqual(reader.userAgent, "tieba/22.12.1.0")
+        XCTAssertEqual(reader.clientID, common.clientID)
+        XCTAssertEqual(reader.bduss, common.bduss)
     }
 }

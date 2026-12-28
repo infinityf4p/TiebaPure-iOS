@@ -1,13 +1,9 @@
 import SwiftProtobuf
 import XCTest
+import os
 @testable import TiebaPure
 
 final class SearchAPITests: XCTestCase {
-    override func tearDown() {
-        SearchMockURLProtocol.handler = nil
-        super.tearDown()
-    }
-
     func testGlobalSearchMapsReplyResultAndMedia() async throws {
         let api = makeAPI { request in
             let components = try XCTUnwrap(URLComponents(url: try XCTUnwrap(request.url), resolvingAgainstBaseURL: false))
@@ -96,15 +92,12 @@ final class SearchAPITests: XCTestCase {
     }
 
     func testLoggedInForumThreadsFallsBackToFormWhenProtobufIsInvalid() async throws {
-        final class RequestCounter {
-            var count = 0
-        }
-        let counter = RequestCounter()
+        let counter = OSAllocatedUnfairLock(initialState: 0)
         let api = makeAPI { request in
-            counter.count += 1
+            let count = counter.withLock { $0 += 1; return $0 }
             let url = try XCTUnwrap(request.url)
 
-            if counter.count == 1 {
+            if count == 1 {
                 XCTAssertEqual(URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?.first { $0.name == "cmd" }?.value, "301001")
                 // CFNetwork drops non-ASCII header values, so the forum name
                 // must travel only in the protobuf body.
@@ -119,10 +112,30 @@ final class SearchAPITests: XCTestCase {
 
         let threads = try await api.forumThreads(account: .preview, forumName: "显卡", page: 1)
 
-        XCTAssertEqual(counter.count, 2)
+        XCTAssertEqual(counter.withLock { $0 }, 2)
         XCTAssertEqual(threads.count, 1)
         XCTAssertEqual(threads.first?.title, "显卡主题")
         XCTAssertEqual(threads.first?.blocks, [.text("正文"), .emoticon(code: "滑稽")])
+    }
+
+    func testReplyPageStopsAtRequestedEndEvenWhenServerOmitsOrRewindsCurrentPage() async throws {
+        for current: Int32 in [0, 1, 3] {
+            let api = makeAPI { request in
+                XCTAssertEqual(request.url?.path, "/c/f/pb/page")
+                XCTAssertEqual(request.value(forHTTPHeaderField: "User-Agent"), "tieba/22.12.1.0")
+                var response = Tieba_PbPage_PbPageResponse()
+                response.data.thread.id = 42
+                response.data.page.currentPage = current
+                response.data.page.totalPage = 3
+                return try response.serializedData()
+            }
+            let last = try await api.threadPage(account: nil, threadID: 42, page: 3)
+            XCTAssertFalse(last.hasMore)
+            // Offline verification must still see the actual server page.
+            XCTAssertEqual(last.currentPage, Int(current))
+            let first = try await api.threadPage(account: nil, threadID: 42, page: 1, postID: 12)
+            XCTAssertEqual(first.hasMore, current < 3)
+        }
     }
 
     func testForumCategoryProtobufRequestEncodesFirstPageAndPaginationFields() async throws {
@@ -136,7 +149,9 @@ final class SearchAPITests: XCTestCase {
             for (page, expectedLoadType) in [(1, Int32(1)), (2, Int32(2))] {
                 let api = makeAPI { request in
                     let url = try XCTUnwrap(request.url)
+                    XCTAssertEqual(url.host, "tiebac.baidu.com")
                     XCTAssertEqual(url.path, "/c/f/frs/page")
+                    XCTAssertEqual(request.value(forHTTPHeaderField: "X-BD-DATA-TYPE"), "protobuf")
                     XCTAssertEqual(
                         URLComponents(url: url, resolvingAgainstBaseURL: false)?
                             .queryItems?
@@ -203,6 +218,60 @@ final class SearchAPITests: XCTestCase {
             )
             XCTAssertTrue(threads.isEmpty)
         }
+    }
+
+    func testForumRowsKeepGoodMediaAndNicknamesWhenOptionalFieldsVary() async throws {
+        let api = makeAPI { _ in
+            Data("""
+            {
+              "error_code": 0,
+              "user_list": [null, {"id": 7, "name": "raw", "name_show": " ", "nick": "公开昵称"}],
+              "thread_list": [
+                false,
+                {"id": 1, "title": "混合媒体", "author_id": 7, "video_info": [],
+                 "media": [null, {"big_pic": "https://tiebapic.baidu.com/image.jpg"}],
+                 "abstract": [null, {"text": "正文"}]},
+                {"id": 2, "title": "内嵌作者", "author": {"id": 8, "name": "abc", "name_show": "小明"},
+                 "video_info": "", "media": {}, "abstract": {"text": "摘要"}},
+                {"id": 3, "title": "广告", "is_ad": "1"},
+                {"id": 4, "title": "推广", "ad_info": {"id": 5}},
+                {"id": 5, "title": "冲突作者", "author_id": 7, "author": {"id": 8, "name_show": "其他用户"}}
+              ]
+            }
+            """.utf8)
+        }
+
+        let threads = try await api.forumThreads(account: nil, forumName: "三国志幻想大陆", page: 1)
+        XCTAssertEqual(threads.map(\.id), [1, 2, 5])
+        XCTAssertEqual(threads.map(\.author.displayNameResolved), ["公开昵称", "小明", "公开昵称"])
+        XCTAssertEqual(threads[0].author.name, "raw")
+        XCTAssertEqual(threads[0].blocks.count, 2)
+        XCTAssertEqual(threads[0].blocks.first, .text("正文"))
+        XCTAssertFalse(threads[0].hasVideo)
+        XCTAssertEqual(threads[1].author.id, 8)
+        XCTAssertEqual(threads[1].blocks, [.text("摘要")])
+    }
+
+    func testMalformedThreadListDoesNotMasqueradeAsEmptyForum() async throws {
+        for invalid in ["false", "[1, null]", "{ \"unexpected\": 1 }"] {
+            let api = makeAPI { _ in Data("{\"error_code\":0,\"thread_list\":\(invalid)}".utf8) }
+            do {
+                _ = try await api.forumThreads(account: nil, forumName: "测试", page: 1)
+                XCTFail("A malformed thread list must surface a decoding error.")
+            } catch is DecodingError {}
+        }
+    }
+
+    func testForumThreadUsesUserListNicknameWhenEmbeddedAuthorHasOnlyAnID() {
+        var thread = Tieba_ThreadInfo()
+        thread.author.id = 52
+        thread.author.name = "raw"
+        var user = Tieba_User()
+        user.id = 52
+        user.nameShow = "用户昵称"
+        let summary = ThreadMapper.fromThreadInfo(thread, usersByID: [52: user])
+        XCTAssertEqual(summary.author.displayNameResolved, "用户昵称")
+        XCTAssertEqual(summary.author.name, "raw")
     }
 
     func testAnonymousForumThreadsMapsVoiceInfoFromObjectAndArray() async throws {
@@ -335,13 +404,10 @@ final class SearchAPITests: XCTestCase {
         ]
 
         for testCase in cases {
-            final class RequestCounter {
-                var count = 0
-            }
-            let counter = RequestCounter()
+            let counter = OSAllocatedUnfairLock(initialState: 0)
             let api = makeAPI { request in
-                counter.count += 1
-                if counter.count == 1 {
+                let count = counter.withLock { $0 += 1; return $0 }
+                if count == 1 {
                     _ = try Self.forumProtobufRequest(from: request)
                     return Data([0x0A])
                 }
@@ -359,7 +425,7 @@ final class SearchAPITests: XCTestCase {
                 page: 1,
                 category: testCase.category
             )
-            XCTAssertEqual(counter.count, 2)
+            XCTAssertEqual(counter.withLock { $0 }, 2)
             XCTAssertTrue(threads.isEmpty)
         }
     }
@@ -594,12 +660,9 @@ final class SearchAPITests: XCTestCase {
         }
     }
 
-    private func makeAPI(handler: @escaping (URLRequest) throws -> Data) -> TiebaAPI {
-        SearchMockURLProtocol.handler = handler
-        let configuration = URLSessionConfiguration.ephemeral
-        configuration.protocolClasses = [SearchMockURLProtocol.self]
-        let session = URLSession(configuration: configuration)
-        return TiebaAPI(client: TiebaHTTPClient(session: session))
+    private func makeAPI(handler: @escaping @Sendable (URLRequest) throws -> Data) -> TiebaAPI {
+        let session = makeStubSession(handler: handler)
+        return TiebaAPI(client: TiebaHTTPClient(session: session), requestBuilder: .fixture)
     }
 
     private static func forumProtobufRequest(
@@ -754,35 +817,4 @@ final class SearchAPITests: XCTestCase {
       "user_list": []
     }
     """.data(using: .utf8)!
-}
-
-private final class SearchMockURLProtocol: URLProtocol {
-    static var handler: ((URLRequest) throws -> Data)?
-
-    override class func canInit(with request: URLRequest) -> Bool {
-        true
-    }
-
-    override class func canonicalRequest(for request: URLRequest) -> URLRequest {
-        request
-    }
-
-    override func startLoading() {
-        do {
-            let data = try XCTUnwrap(Self.handler)(request)
-            let response = HTTPURLResponse(
-                url: try XCTUnwrap(request.url),
-                statusCode: 200,
-                httpVersion: nil,
-                headerFields: ["Content-Type": "application/json"]
-            )!
-            client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
-            client?.urlProtocol(self, didLoad: data)
-            client?.urlProtocolDidFinishLoading(self)
-        } catch {
-            client?.urlProtocol(self, didFailWithError: error)
-        }
-    }
-
-    override func stopLoading() {}
 }

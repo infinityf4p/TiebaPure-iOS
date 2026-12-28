@@ -121,6 +121,7 @@ struct TiebaVideoDownloadClient: @unchecked Sendable {
             guard SavedThreadMediaAuthorization.shared.allows(safeURL) else {
                 throw TiebaVideoDownloadError.invalidURL
             }
+            try validateVideoFile(safeURL)
             return TiebaVideoFileLease(
                 fileURL: safeURL,
                 fileManager: fileManager,
@@ -138,6 +139,14 @@ struct TiebaVideoDownloadClient: @unchecked Sendable {
         do {
 #if DEBUG
             if TiebaVideoRemotePolicy.isSyntheticFixtureURL(safeURL) {
+                // The UI test bundle owns two small, silent H.264 alignment charts.
+                // The empty file still exercises failure and retry by default.
+                if ProcessInfo.processInfo.arguments.contains("UITEST_READER_MEDIA_POLICY"),
+                   let encoded = ProcessInfo.processInfo.environment["TIEBAPURE_FIXTURE_MOVIE"],
+                   encoded.utf8.count <= 32_768, let data = Data(base64Encoded: encoded) {
+                    try data.write(to: destinationURL)
+                    try validateVideoFile(destinationURL)
+                }
                 return TiebaVideoFileLease(fileURL: destinationURL, fileManager: fileManager)
             }
 #endif
@@ -153,11 +162,13 @@ struct TiebaVideoDownloadClient: @unchecked Sendable {
                 maximumBytes: maximumBytes,
                 fileManager: fileManager
             )
-            return try await withTaskCancellationHandler {
+            let lease = try await withTaskCancellationHandler {
                 try await operation.start(request: request)
             } onCancel: {
                 operation.cancel()
             }
+            try validateVideoFile(lease.fileURL)
+            return lease
         } catch {
             try? fileManager.removeItem(at: destinationURL)
             if Task.isCancelled {
@@ -169,6 +180,35 @@ struct TiebaVideoDownloadClient: @unchecked Sendable {
             throw error
         }
     }
+
+    // A MIME type and .mp4 extension are not enough. Still images can also
+    // use an ISO base media file type box. Read only the prefix, never the movie.
+    private func validateVideoFile(_ url: URL) throws {
+        try Task.checkCancellation()
+        guard let size = try url.resourceValues(forKeys: [.fileSizeKey]).fileSize, size > 0 else {
+            throw TiebaVideoDownloadError.emptyResponse
+        }
+        guard size <= maximumBytes else {
+            throw TiebaVideoDownloadError.responseTooLarge(limit: maximumBytes)
+        }
+        let handle = try FileHandle(forReadingFrom: url)
+        defer { try? handle.close() }
+        let header = try handle.read(upToCount: 32) ?? Data()
+        guard header.count >= 12, header[4..<8].elementsEqual("ftyp".utf8) else {
+            throw TiebaVideoDownloadError.invalidResponse
+        }
+        let boxSize = header.prefix(4).reduce(0) { $0 << 8 | Int($1) }
+        let limit = boxSize == 0 ? header.count : min(header.count, boxSize)
+        guard limit >= 12, boxSize <= size else { throw TiebaVideoDownloadError.invalidResponse }
+        for offset in stride(from: 8, through: limit - 4, by: 4) where offset != 12 {
+            let brand = String(decoding: header[offset..<(offset + 4)], as: UTF8.self)
+            if Self.imageBrands.contains(brand) { throw TiebaVideoDownloadError.invalidResponse }
+        }
+    }
+
+    private static let imageBrands: Set<String> = [
+        "avif", "avis", "heic", "heix", "hevc", "hevx", "heim", "heis", "mif1", "msf1"
+    ]
 }
 
 private final class TiebaVideoStreamDownloadOperation: NSObject,

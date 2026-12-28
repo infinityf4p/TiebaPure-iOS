@@ -1,8 +1,15 @@
 import Foundation
 
-struct TiebaAPI {
+extension TiebaAPI {
+    @MainActor
+    init(client: TiebaHTTPClient) {
+        self.init(client: client, requestBuilder: .live())
+    }
+}
+
+struct TiebaAPI: TiebaAPIService {
     var client: TiebaHTTPClient
-    var requestBuilder = TiebaRequestBuilder.live()
+    var requestBuilder: TiebaRequestBuilder
     var postingBootstrap: any TiebaPostingBootstrapping = TiebaPostingBootstrap.live()
 
     func validateLogin(cookies: BaiduCookies) async throws -> Account {
@@ -37,12 +44,15 @@ struct TiebaAPI {
         }
         try Task.checkCancellation()
 
-        if let account = account(from: loginResponse, nickname: nickname, cookies: cookies) {
+        // A rejected client response may still contain stale identity and token fields.
+        // A successful token-only response remains useful with a verified web identity.
+        let acceptedLogin = loginResponse.flatMap { $0.canSupplyIdentity ? $0 : nil }
+        if let account = account(from: acceptedLogin, nickname: nickname, cookies: cookies) {
             return account
         }
 
         let webInfo = try await webMyInfo(cookies: cookies)
-        guard let account = account(from: webInfo, fallbackTBS: loginResponse?.anti?.tbs, cookies: cookies) else {
+        guard let account = account(from: webInfo, fallbackTBS: acceptedLogin?.anti?.tbs, cookies: cookies) else {
             throw LoginValidationError.missingAccountInfo
         }
         return account
@@ -124,9 +134,8 @@ struct TiebaAPI {
         cookies: BaiduCookies
     ) -> Account? {
         guard let user = login?.user,
-              let tbs = login?.anti?.tbs,
-              user.id.isEmpty == false,
-              tbs.isEmpty == false else {
+              let tbs = firstNonEmpty(login?.anti?.tbs).nonEmpty,
+              user.id.isEmpty == false else {
             return nil
         }
 
@@ -148,9 +157,10 @@ struct TiebaAPI {
         fallbackTBS: String?,
         cookies: BaiduCookies
     ) -> Account? {
-        guard let data = webInfo.data,
+        guard (webInfo.no ?? 0) == 0, let data = webInfo.data,
               data.isLogin != false,
               let uid = firstNonEmpty(data.uid, data.id).nonEmpty,
+              (Int64(uid) ?? 0) > 0,
               let tbs = firstNonEmpty(fallbackTBS, data.tbs, data.itbTbs).nonEmpty else {
             return nil
         }
@@ -175,7 +185,7 @@ struct TiebaAPI {
     }
 }
 
-struct LoginResponseDTO: Decodable {
+struct LoginResponseDTO: Decodable, RedactedAccountValue {
     struct User: Decodable {
         var id: String
         var name: String
@@ -189,13 +199,13 @@ struct LoginResponseDTO: Decodable {
 
         init(from decoder: Decoder) throws {
             let container = try decoder.container(keyedBy: CodingKeys.self)
-            id = container.decodeStringIfPresent(forKey: .id) ?? ""
+            id = container.decodeStringIfPresent(forKey: .id)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
             name = container.decodeStringIfPresent(forKey: .name) ?? ""
             portrait = container.decodeStringIfPresent(forKey: .portrait) ?? ""
         }
     }
 
-    struct Anti: Decodable {
+    struct Anti: Decodable, RedactedAccountValue {
         var tbs: String
 
         enum CodingKeys: String, CodingKey {
@@ -213,6 +223,14 @@ struct LoginResponseDTO: Decodable {
     var errorCode: String?
     var errorMessage: String?
 
+    var statusCode: Int { Int(errorCode ?? "0") ?? -1 }
+
+    var canSupplyIdentity: Bool {
+        guard statusCode == 0 else { return false }
+        guard let id = user?.id, !id.isEmpty else { return true }
+        return (Int64(id) ?? 0) > 0
+    }
+
     enum CodingKeys: String, CodingKey {
         case user
         case anti
@@ -224,7 +242,9 @@ struct LoginResponseDTO: Decodable {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         user = try? container.decodeIfPresent(User.self, forKey: .user)
         anti = try? container.decodeIfPresent(Anti.self, forKey: .anti)
-        errorCode = container.decodeStringIfPresent(forKey: .errorCode)
+        errorCode = container.contains(.errorCode)
+            ? (container.decodeStringIfPresent(forKey: .errorCode) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            : nil
         errorMessage = container.decodeStringIfPresent(forKey: .errorMessage)
     }
 }
@@ -251,8 +271,8 @@ struct InitNicknameResponseDTO: Decodable {
     }
 }
 
-struct WebMyInfoResponseDTO: Decodable {
-    struct DataDTO: Decodable {
+struct WebMyInfoResponseDTO: Decodable, RedactedAccountValue {
+    struct DataDTO: Decodable, RedactedAccountValue {
         var id: String?
         var uid: String?
         var name: String?
@@ -286,8 +306,14 @@ struct WebMyInfoResponseDTO: Decodable {
             tbs = container.decodeStringIfPresent(forKey: .tbs)
             itbTbs = container.decodeStringIfPresent(forKey: .itbTbs)
             isLogin = try? container.decodeIfPresent(Bool.self, forKey: .isLogin)
-            if isLogin == nil, let text = container.decodeStringIfPresent(forKey: .isLogin) {
-                isLogin = text != "0" && text.lowercased() != "false"
+            if isLogin == nil, container.contains(.isLogin) {
+                let text = container.decodeStringIfPresent(forKey: .isLogin)?
+                    .trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                switch text {
+                case "1", "true": isLogin = true
+                case "0", "false": isLogin = false
+                default: throw LoginValidationError.missingAccountInfo
+                }
             }
         }
     }
@@ -295,6 +321,23 @@ struct WebMyInfoResponseDTO: Decodable {
     var no: Int?
     var error: String?
     var data: DataDTO?
+
+    private enum CodingKeys: String, CodingKey {
+        case no, error, data
+    }
+
+    init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        if values.contains(.no) {
+            guard let code = values.decodeStringIfPresent(forKey: .no),
+                  let parsed = Int(code.trimmingCharacters(in: .whitespacesAndNewlines)) else {
+                throw LoginValidationError.missingAccountInfo
+            }
+            no = parsed
+        }
+        error = values.decodeStringIfPresent(forKey: .error)
+        data = try values.decodeIfPresent(DataDTO.self, forKey: .data)
+    }
 }
 
 enum LoginValidationError: Error, Equatable, CustomStringConvertible {
@@ -341,23 +384,39 @@ extension TiebaAPI {
         request.data = requestData
 
         let multipart = try requestBuilder.multipart(protobuf: request, account: account, includeSToken: false)
-        let response = try await client.postProtobuf(
-            .personalized,
-            body: multipart.body,
-            contentType: multipart.contentType,
-            headers: [
-                "X-BD-DATA-TYPE": "protobuf",
-                "Cookie": "ka=open"
-            ],
-            as: Tieba_PersonalizedResponse.self
-        )
+        do {
+            let response = try await client.postProtobuf(
+                .personalized,
+                body: multipart.body,
+                contentType: multipart.contentType,
+                headers: [
+                    "X-BD-DATA-TYPE": "protobuf",
+                    "Cookie": TiebaFeedCookie.value(for: account)
+                ],
+                as: Tieba_PersonalizedResponse.self
+            )
 
-        try validateTiebaError(response.error)
-        guard response.hasData else { throw TiebaAPIError.emptyResponse }
+            try validateTiebaError(response.error)
+            guard response.hasData else { throw TiebaAPIError.emptyResponse }
 
-        return response.data.threadList
-            .filter(TiebaContentFilter.shouldMap(thread:))
-            .map { ThreadMapper.fromThreadInfo($0, usersByID: [:]) }
+            let threads = response.data.threadList
+                .filter(TiebaContentFilter.shouldMap(thread:))
+                .map { ThreadMapper.fromThreadInfo($0, usersByID: [:]) }
+            await AppLog.shared.record(
+                .info,
+                "首页推荐",
+                "第\(requestPage)页 loadType=\(loadType) 已登录=\(account != nil) "
+                    + "原始\(response.data.threadList.count)条 保留\(threads.count)条"
+            )
+            return threads
+        } catch {
+            await AppLog.shared.recordError(
+                "首页推荐",
+                "第\(requestPage)页 loadType=\(loadType) 失败",
+                error: error
+            )
+            throw error
+        }
     }
 
     func followedForums(account: Account) async throws -> [Forum] {
@@ -447,6 +506,7 @@ extension TiebaAPI {
             .frsPage,
             body: multipart.body,
             contentType: multipart.contentType,
+            headers: ["X-BD-DATA-TYPE": "protobuf"],
             as: Tieba_FrsPage_FrsPageResponse.self
         )
         try validateTiebaError(response.error)
@@ -502,9 +562,10 @@ extension TiebaAPI {
 
         try validateResponseCode(response.errorCode, message: response.errorMessage)
 
+        let usersByID = response.usersByID
         return response.threadList
             .filter(\.shouldKeep)
-            .map { $0.threadSummary(usersByID: response.usersByID, forumName: forumName) }
+            .map { $0.threadSummary(usersByID: usersByID, forumName: forumName) }
     }
 }
 
@@ -520,7 +581,7 @@ extension TiebaAPI {
     ) async throws -> ThreadPage {
         let requestPage = try TiebaRequestValuePolicy.signedPage(page)
         var requestData = Tieba_PbPage_PbPageRequestData()
-        requestData.common = requestBuilder.common(account: account)
+        requestData.common = requestBuilder.common(account: account, version: .threadRead)
         requestData.kz = threadID
         requestData.pn = requestPage
         requestData.r = Int32(sortType.rawValue)
@@ -553,11 +614,12 @@ extension TiebaAPI {
             .pbPage,
             body: multipart.body,
             contentType: multipart.contentType,
+            headers: ["User-Agent": requestData.common.userAgent],
             as: Tieba_PbPage_PbPageResponse.self
         )
         try validateTiebaError(response.error)
         guard response.hasData else { throw TiebaAPIError.emptyResponse }
-        return PostMapper.threadPage(from: response)
+        return PostMapper.threadPage(from: response, requestedPage: page)
     }
 
     func subposts(
@@ -567,12 +629,12 @@ extension TiebaAPI {
         forumID: Int64,
         page: Int,
         subpostID: UInt64 = 0
-    ) async throws -> [Subpost] {
+    ) async throws -> SubpostPage {
         let requestPage = try TiebaRequestValuePolicy.signedPage(page)
         let requestPostID = try TiebaRequestValuePolicy.signedIdentifier(postID)
         let requestSubpostID = try TiebaRequestValuePolicy.signedIdentifier(subpostID)
         var requestData = Tieba_PbFloor_PbFloorRequestData()
-        requestData.common = requestBuilder.common(account: account)
+        requestData.common = requestBuilder.common(account: account, version: .threadRead)
         requestData.forumID = forumID
         requestData.kz = threadID
         requestData.pid = requestPostID
@@ -592,24 +654,13 @@ extension TiebaAPI {
             .pbFloor,
             body: multipart.body,
             contentType: multipart.contentType,
+            headers: ["User-Agent": requestData.common.userAgent],
             as: Tieba_PbFloor_PbFloorResponse.self
         )
         try validateTiebaError(response.error)
         guard response.hasData else { throw TiebaAPIError.emptyResponse }
-        let protos = response.data.subpostList
-        var usersByID: [Int64: Tieba_User] = [:]
-        for proto in protos where proto.hasAuthor && proto.author.id > 0 {
-            usersByID[proto.author.id] = proto.author
-        }
-        if response.data.hasPost,
-           response.data.post.hasAuthor,
-           response.data.post.author.id > 0 {
-            usersByID[response.data.post.author.id] = response.data.post.author
-        }
-        // Keep the service page cardinality intact. The presentation layer
-        // applies the current blocklist after using this raw count to decide
-        // whether the next page may exist.
-        return protos.map { PostMapper.subpost($0, usersByID: usersByID) }
+        try TiebaResponseValidator.validateParent(response.data, threadID: threadID, postID: postID)
+        return PostMapper.subpostPage(from: response, requestedPage: page)
     }
 
     static func shouldFallbackFromForumProtobuf(_ error: Error) -> Bool {
@@ -620,7 +671,7 @@ extension TiebaAPI {
             || TiebaProtobufErrorClassifier.isDecodeFailure(error)
     }
 
-    private func validateTiebaError(_ error: Tieba_Error) throws {
+    func validateTiebaError(_ error: Tieba_Error) throws {
         try validateResponseCode(
             Int(error.errorCode),
             message: error.userMsg.isEmpty ? error.errorMsg : error.userMsg
@@ -679,7 +730,7 @@ private struct MiniForumPageDTO: Decodable {
 
     var usersByID: [Int64: UserDTO] {
         var result: [Int64: UserDTO] = [:]
-        for user in userList {
+        for user in userList where user.id > 0 {
             result[user.id] = user
         }
         return result
@@ -696,8 +747,20 @@ private struct MiniForumPageDTO: Decodable {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         errorCode = Int(container.decodeStringIfPresent(forKey: .errorCode) ?? "") ?? 0
         errorMessage = container.decodeStringIfPresent(forKey: .errorMessage) ?? ""
-        threadList = try container.decodeIfPresent([ThreadDTO].self, forKey: .threadList) ?? []
-        userList = try container.decodeIfPresent([UserDTO].self, forKey: .userList) ?? []
+        guard errorCode == 0 else {
+            // Preserve the business error even if the server sent a malformed payload.
+            threadList = []
+            userList = []
+            return
+        }
+        let rows = try container.decodeIfPresent([ForumItem<ThreadDTO>].self, forKey: .threadList) ?? []
+        threadList = rows.compactMap(\.value)
+        if !rows.isEmpty, threadList.isEmpty {
+            throw DecodingError.dataCorruptedError(
+                forKey: .threadList, in: container, debugDescription: "No decodable threads"
+            )
+        }
+        userList = container.forumItems(UserDTO.self, forKey: .userList)
     }
 
     struct UserDTO: Decodable {
@@ -718,9 +781,9 @@ private struct MiniForumPageDTO: Decodable {
             let container = try decoder.container(keyedBy: CodingKeys.self)
             id = Int64(container.decodeStringIfPresent(forKey: .id) ?? "") ?? 0
             name = container.decodeStringIfPresent(forKey: .name) ?? ""
-            displayName = container.decodeStringIfPresent(forKey: .nameShow)
-                ?? container.decodeStringIfPresent(forKey: .nick)
-                ?? name
+            displayName = [CodingKeys.nameShow, .nick]
+                .compactMap { container.decodeStringIfPresent(forKey: $0)?.trimmingCharacters(in: .whitespacesAndNewlines) }
+                .first { !$0.isEmpty } ?? ""
             portrait = container.decodeStringIfPresent(forKey: .portrait) ?? ""
         }
     }
@@ -734,6 +797,7 @@ private struct MiniForumPageDTO: Decodable {
         var lastReplyAt: Date?
         var createdAt: Date?
         var authorID: Int64
+        var author: UserDTO?
         var isTop: Bool
         var isGood: Bool
         var abstractText: String
@@ -756,6 +820,7 @@ private struct MiniForumPageDTO: Decodable {
             case lastTimeInt = "last_time_int"
             case createTime = "create_time"
             case authorID = "author_id"
+            case author
             case isTop = "is_top"
             case isGood = "is_good"
             case abstractBlocks = "abstract"
@@ -783,20 +848,17 @@ private struct MiniForumPageDTO: Decodable {
                     ?? container.decodeStringIfPresent(forKey: .likeCountCamel)
                     ?? ""
             ) ?? 0
-            authorID = Int64(container.decodeStringIfPresent(forKey: .authorID) ?? "") ?? 0
+            let embedded = try? container.decode(UserDTO.self, forKey: .author)
+            let listedID = Int64(container.decodeStringIfPresent(forKey: .authorID) ?? "") ?? 0
+            authorID = listedID > 0 ? listedID : embedded?.id ?? 0
+            author = embedded?.id == 0 || embedded?.id == authorID ? embedded : nil
             isTop = container.decodeStringIfPresent(forKey: .isTop) == "1"
             isGood = container.decodeStringIfPresent(forKey: .isGood) == "1"
             lastReplyAt = container.decodeDateIfPresent(forKey: .lastTimeInt)
             createdAt = container.decodeDateIfPresent(forKey: .createTime)
-            media = try container.decodeIfPresent([MediaDTO].self, forKey: .media) ?? []
-            videoInfo = try container.decodeIfPresent(VideoDTO.self, forKey: .videoInfo)
-            if let voices = try? container.decode([VoiceDTO].self, forKey: .voiceInfo) {
-                voiceInfo = voices
-            } else if let voice = try? container.decode(VoiceDTO.self, forKey: .voiceInfo) {
-                voiceInfo = [voice]
-            } else {
-                voiceInfo = []
-            }
+            media = container.forumItems(MediaDTO.self, forKey: .media)
+            videoInfo = container.forumItems(VideoDTO.self, forKey: .videoInfo).first { $0.videoBlock != nil }
+            voiceInfo = container.forumItems(VoiceDTO.self, forKey: .voiceInfo)
             isVoiceThread = container.decodeStringIfPresent(forKey: .isVoiceThread) == "1"
             isDeleted = container.decodeStringIfPresent(forKey: .isDeleted) == "1"
             hasAdvertisement = container.decodeStringIfPresent(forKey: .adThread) == "1"
@@ -806,7 +868,7 @@ private struct MiniForumPageDTO: Decodable {
             if let text = container.decodeStringIfPresent(forKey: .abstractBlocks) {
                 abstractText = text
             } else {
-                let blocks = try container.decodeIfPresent([AbstractDTO].self, forKey: .abstractBlocks) ?? []
+                let blocks = container.forumItems(AbstractDTO.self, forKey: .abstractBlocks)
                 abstractText = blocks.map(\.text).joined()
             }
         }
@@ -821,6 +883,9 @@ private struct MiniForumPageDTO: Decodable {
 
         func threadSummary(usersByID: [Int64: UserDTO], forumName: String) -> ThreadSummary {
             let user = usersByID[authorID]
+            let name = [user?.name, author?.name].compactMap { $0 }.first { !$0.isEmpty } ?? ""
+            let displayName = [user?.displayName, author?.displayName].compactMap { $0 }.first { !$0.isEmpty } ?? name
+            let portrait = [user?.portrait, author?.portrait].compactMap { $0 }.first { !$0.isEmpty } ?? ""
             var blocks: [ContentBlock] = []
             if abstractText.isEmpty == false {
                 blocks.append(contentsOf: TiebaEmoticon.blocks(from: abstractText))
@@ -846,9 +911,9 @@ private struct MiniForumPageDTO: Decodable {
                 title: title,
                 author: UserSummary(
                     id: authorID,
-                    name: user?.name ?? "",
-                    displayName: user?.displayName ?? "",
-                    portrait: user?.portrait ?? ""
+                    name: name,
+                    displayName: displayName,
+                    portrait: portrait
                 ),
                 forumName: forumName,
                 replyCount: replyCount,
@@ -1022,6 +1087,20 @@ enum TiebaAPIError: Error, Equatable, CustomStringConvertible {
 }
 
 enum TiebaResponseValidator {
+    static func validateParent(
+        _ data: Tieba_PbFloor_PbFloorResponseData,
+        threadID: Int64,
+        postID: UInt64
+    ) throws {
+        // Older payloads omit some IDs. Never attach a response that
+        // explicitly identifies a different thread or parent.
+        guard data.post.id == 0 || data.post.id == postID,
+              data.post.tid == 0 || data.post.tid == threadID,
+              data.thread.id == 0 || data.thread.id == threadID else {
+            throw TiebaHTTPError.invalidResponse
+        }
+    }
+
     static func validate(code: Int, message: String) throws {
         guard code != 0 else { return }
         if TiebaAPIError.isSessionExpired(code: code, message: message) {
@@ -1059,15 +1138,25 @@ enum TiebaRequestValuePolicy {
     }
 }
 
-enum TiebaPaginationPolicy {
-    static func nextPage(requestedPage: Int, responseCurrentPage: Int) -> Int? {
-        let currentPage = max(requestedPage, responseCurrentPage)
-        guard currentPage > 0, currentPage < Int(Int32.max) else { return nil }
-        return currentPage + 1
+/// Some optional mini-client fields alternate between one object, a list and
+/// an empty scalar. Isolate a malformed child without losing the rest of a page.
+private struct ForumItem<Value: Decodable>: Decodable {
+    let value: Value?
+
+    init(from decoder: Decoder) {
+        value = try? Value(from: decoder)
     }
 }
 
 private extension KeyedDecodingContainer {
+    func forumItems<T: Decodable>(_ type: T.Type, forKey key: Key) -> [T] {
+        if let items = try? decode([ForumItem<T>].self, forKey: key) {
+            return items.compactMap(\.value)
+        }
+        if let item = try? decode(type, forKey: key) { return [item] }
+        return []
+    }
+
     func decodeStringIfPresent(forKey key: Key) -> String? {
         if let value = try? decodeIfPresent(String.self, forKey: key) {
             return value

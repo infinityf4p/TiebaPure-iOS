@@ -9,13 +9,8 @@ final class MessageAPITests: XCTestCase {
         clientID: "message-test-client"
     )
 
-    override func tearDown() {
-        MessageMockURLProtocol.handler = nil
-        super.tearDown()
-    }
-
     func testReplyMessagesPostsSignedFormToReplyMePath() async throws {
-        let api = makeAPI { request in
+        let api = makeAPI { [builder] request in
             let url = try XCTUnwrap(request.url)
             XCTAssertEqual(url.host, "c.tieba.baidu.com")
             XCTAssertEqual(url.path, "/c/u/feed/replyme")
@@ -25,7 +20,7 @@ final class MessageAPITests: XCTestCase {
                 "application/x-www-form-urlencoded"
             )
             XCTAssertEqual(request.value(forHTTPHeaderField: "User-Agent"), "bdtb for Android 8.2.2")
-            XCTAssertEqual(request.value(forHTTPHeaderField: "cuid"), self.builder.miniCUID)
+            XCTAssertEqual(request.value(forHTTPHeaderField: "cuid"), builder.miniCUID)
             XCTAssertEqual(request.value(forHTTPHeaderField: "Cookie"), "ka=open")
 
             var fields = try Self.formFields(request)
@@ -145,6 +140,13 @@ final class MessageAPITests: XCTestCase {
             MessagePaginationPolicy.state(after: page, requestedPage: 3),
             MessagePaginationState(nextPage: 4, hasMore: true)
         )
+    }
+
+    func testMessagePaginationStopsAtThePageNumberLimit() {
+        let page = MessagesPage(items: [], currentPage: Int(Int32.max), hasMore: true)
+        let result = MessagePaginationPolicy.state(after: page, requestedPage: 3)
+        XCTAssertFalse(result.hasMore)
+        XCTAssertEqual(result.nextPage, 3)
     }
 
     func testMessagesTreatsMissingSelectedListFieldAsEmpty() async throws {
@@ -332,12 +334,10 @@ final class MessageAPITests: XCTestCase {
         )
     }
 
-    private func makeAPI(handler: @escaping (URLRequest) throws -> Data) -> TiebaAPI {
-        MessageMockURLProtocol.handler = handler
-        let configuration = URLSessionConfiguration.ephemeral
-        configuration.protocolClasses = [MessageMockURLProtocol.self]
+    private func makeAPI(handler: @escaping @Sendable (URLRequest) throws -> Data) -> TiebaAPI {
+        let session = makeStubSession(handler: handler)
         return TiebaAPI(
-            client: TiebaHTTPClient(session: URLSession(configuration: configuration)),
+            client: TiebaHTTPClient(session: session),
             requestBuilder: builder
         )
     }
@@ -437,35 +437,4 @@ final class MessageAPITests: XCTestCase {
       "page": {"current_page": "1", "has_more": "0", "has_prev": "0"}
     }
     """.utf8)
-}
-
-private final class MessageMockURLProtocol: URLProtocol {
-    static var handler: ((URLRequest) throws -> Data)?
-
-    override class func canInit(with request: URLRequest) -> Bool {
-        true
-    }
-
-    override class func canonicalRequest(for request: URLRequest) -> URLRequest {
-        request
-    }
-
-    override func startLoading() {
-        do {
-            let data = try XCTUnwrap(Self.handler)(request)
-            let response = HTTPURLResponse(
-                url: try XCTUnwrap(request.url),
-                statusCode: 200,
-                httpVersion: nil,
-                headerFields: ["Content-Type": "application/json"]
-            )!
-            client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
-            client?.urlProtocol(self, didLoad: data)
-            client?.urlProtocolDidFinishLoading(self)
-        } catch {
-            client?.urlProtocol(self, didFailWithError: error)
-        }
-    }
-
-    override func stopLoading() {}
 }

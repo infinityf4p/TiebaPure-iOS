@@ -6,9 +6,10 @@ enum VideoPreviewPlaybackPolicy {
     static func shouldPlay(
         presentationFinished: Bool,
         dismissalStarted: Bool,
-        applicationIsActive: Bool
+        applicationIsActive: Bool,
+        autoplayRequested: Bool
     ) -> Bool {
-        presentationFinished && dismissalStarted == false && applicationIsActive
+        autoplayRequested && presentationFinished && !dismissalStarted && applicationIsActive
     }
 
     static func keepsPosterVisible(
@@ -31,65 +32,6 @@ enum VideoPreviewLoadingIndicatorPolicy {
             && firstFrameReady == false
             && hasFailure == false
             && dismissalStarted == false
-    }
-}
-
-enum VideoPreviewDismissAxis: Equatable {
-    case horizontalRight
-    case vertical
-}
-
-enum VideoPreviewDismissGesturePolicy {
-    private static let horizontalDominance: CGFloat = 1.15
-
-    static func axis(velocity: CGPoint) -> VideoPreviewDismissAxis? {
-        let horizontalSpeed = abs(velocity.x)
-        let verticalSpeed = abs(velocity.y)
-        guard horizontalSpeed > 0 || verticalSpeed > 0 else { return nil }
-
-        if horizontalSpeed > verticalSpeed * horizontalDominance {
-            return velocity.x > 0 ? .horizontalRight : nil
-        }
-        return .vertical
-    }
-
-    static func adjustedTranslation(
-        _ translation: CGPoint,
-        for axis: VideoPreviewDismissAxis
-    ) -> CGPoint {
-        switch axis {
-        case .horizontalRight:
-            return CGPoint(x: max(translation.x, 0), y: translation.y)
-        case .vertical:
-            return translation
-        }
-    }
-
-    static func shouldDismiss(
-        translation: CGPoint,
-        velocity: CGPoint,
-        axis: VideoPreviewDismissAxis,
-        viewportSize: CGSize
-    ) -> Bool {
-        switch axis {
-        case .horizontalRight:
-            let distanceThreshold = min(max(viewportSize.width * 0.24, 88), 160)
-            return translation.x >= distanceThreshold
-                || (translation.x >= 44 && velocity.x >= 900)
-        case .vertical:
-            let distanceThreshold = min(max(viewportSize.height * 0.18, 120), 180)
-            return abs(translation.y) >= distanceThreshold
-                || (abs(translation.y) >= 60 && abs(velocity.y) >= 1_000)
-        }
-    }
-
-    static func backgroundOpacity(
-        translation: CGPoint,
-        viewportSize: CGSize
-    ) -> CGFloat {
-        let diagonal = hypot(translation.x, translation.y)
-        let reference = max(min(viewportSize.width, viewportSize.height) * 0.65, 1)
-        return max(0.28, 1 - min(diagonal / reference, 1) * 0.72)
     }
 }
 
@@ -473,6 +415,7 @@ private final class VideoPreviewController: UIViewController,
     private let audioSessionLifecycle: VideoAudioSessionLifecycle
     private let posterView = UIImageView()
     private let loadingIndicator = UIActivityIndicatorView(style: .medium)
+    private let unavailableCloseButton = UIButton(type: .system)
     private let failureView = UIView()
     private let failureLabel = UILabel()
     private let retryButton = UIButton(type: .system)
@@ -484,11 +427,8 @@ private final class VideoPreviewController: UIViewController,
     private var readyObservation: NSKeyValueObservation?
     private var timeControlObservation: NSKeyValueObservation?
     private var itemStatusObservation: NSKeyValueObservation?
-    private var failedToPlayObserver: NSObjectProtocol?
-    private var voicePlaybackObserver: NSObjectProtocol?
-    private var backgroundObserver: NSObjectProtocol?
-    private var routeChangeObserver: NSObjectProtocol?
-    private var interruptionObserver: NSObjectProtocol?
+    private var failedToPlayObserver: MainQueueObservation?
+    private var playbackObservers: [MainQueueObservation] = []
     private var posterAnimator: UIViewPropertyAnimator?
     private var gestureRestoreAnimator: UIViewPropertyAnimator?
     private var dismissalInteractionGate: MediaPreviewDismissalInteractionGate?
@@ -502,11 +442,14 @@ private final class VideoPreviewController: UIViewController,
     private var firstFrameReady = false
     private var isPreparingVideo = false
     private var hasPlaybackFailure = false
-    private lazy var dismissPanGestureRecognizer = UIPanGestureRecognizer(
+    // Opening or retrying requests one start. A late download must not undo
+    // an interruption, a background transition or another audio source.
+    private var autoplayRequested = true
+    private lazy var dismissPanGestureRecognizer = MediaPreviewDismissPanGestureRecognizer(
         target: self,
         action: #selector(handleDismissPan(_:))
     )
-    private var activeDismissAxis: VideoPreviewDismissAxis?
+    private var activeDismissAxis: MediaPreviewDismissAxis?
 
     init(
         session: VideoPreviewSession,
@@ -536,6 +479,7 @@ private final class VideoPreviewController: UIViewController,
         super.viewDidLoad()
         view.backgroundColor = .black
         view.isOpaque = false
+        view.accessibilityViewIsModal = true
 
         playerController.player = player
         playerController.showsPlaybackControls = true
@@ -553,7 +497,10 @@ private final class VideoPreviewController: UIViewController,
 
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
-        playerController.view.frame = view.bounds
+        // A dismiss drag can be in flight during rotation. Setting frame on a
+        // transformed view can displace it again after the drag is cancelled.
+        playerController.view.bounds.size = view.bounds.size
+        playerController.view.center = CGPoint(x: view.bounds.midX, y: view.bounds.midY)
     }
 
     override func viewDidAppear(_ animated: Bool) {
@@ -720,9 +667,19 @@ private final class VideoPreviewController: UIViewController,
         dismissalInteractionGate?.cancel()
         dismissalInteractionGate = nil
         restoreVideoAfterCancelledDismissal(animated: false)
-        playerController.showsPlaybackControls = true
-        updatePosterVisibility(animated: false)
-        startVideoPreparation()
+        if let item = player.currentItem, !hasPlaybackFailure {
+            // A cancelled transition still owns its item and its file. Keep
+            // the current position and recheck events missed while dismissing.
+            isPreparingVideo = !firstFrameReady
+            handlePlayerItemStatus(item.status)
+            updateLoadingIndicator()
+            updatePosterVisibility(animated: false)
+            updatePlaybackState()
+        } else if hasPlaybackFailure {
+            updateLoadingIndicator()
+        } else {
+            startVideoPreparation()
+        }
         onDismissalCancelled(session.id)
     }
 
@@ -740,13 +697,22 @@ private final class VideoPreviewController: UIViewController,
         return true
     }
 
+    override func accessibilityPerformEscape() -> Bool {
+        requestDismissal()
+    }
+
+    @objc
+    private func closeUnavailableVideo() {
+        requestDismissal()
+    }
+
     @objc
     private func retryPlayback() {
         guard didReleasePlayer == false,
               dismissalLifecycle.phase == .active else {
             return
         }
-        failureView.isHidden = true
+        autoplayRequested = true
         startVideoPreparation()
     }
 
@@ -762,8 +728,21 @@ private final class VideoPreviewController: UIViewController,
         posterView.translatesAutoresizingMaskIntoConstraints = false
         overlay.addSubview(posterView)
 
-        failureView.backgroundColor = UIColor.black.withAlphaComponent(0.72)
-        failureView.layer.cornerRadius = 8
+        // AVKit supplies its own Close button only while content is playable.
+        // Keep an exit reachable during a slow download or a failed attempt.
+        unavailableCloseButton.setImage(UIImage(systemName: "xmark"), for: .normal)
+        unavailableCloseButton.tintColor = .white
+        unavailableCloseButton.backgroundColor = UIColor.black.withAlphaComponent(0.64)
+        unavailableCloseButton.layer.cornerRadius = 22
+        unavailableCloseButton.accessibilityIdentifier = "video-unavailable-close"
+        unavailableCloseButton.accessibilityLabel = "关闭视频"
+        unavailableCloseButton.addTarget(self, action: #selector(closeUnavailableVideo), for: .touchUpInside)
+        unavailableCloseButton.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(unavailableCloseButton)
+
+        failureView.backgroundColor = UIColor.black.withAlphaComponent(0.80)
+        failureView.layer.cornerCurve = .continuous
+        failureView.layer.cornerRadius = 16
         failureView.isHidden = true
         failureView.accessibilityIdentifier = "video-playback-failure"
         failureView.translatesAutoresizingMaskIntoConstraints = false
@@ -779,6 +758,7 @@ private final class VideoPreviewController: UIViewController,
 
         failureLabel.text = "视频加载失败\n请检查网络后重试"
         failureLabel.font = .preferredFont(forTextStyle: .body)
+        failureLabel.adjustsFontForContentSizeCategory = true
         failureLabel.textColor = .white
         failureLabel.textAlignment = .center
         failureLabel.numberOfLines = 0
@@ -797,6 +777,10 @@ private final class VideoPreviewController: UIViewController,
         failureView.addSubview(retryButton)
 
         NSLayoutConstraint.activate([
+            unavailableCloseButton.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: 8),
+            unavailableCloseButton.leadingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.leadingAnchor, constant: 16),
+            unavailableCloseButton.widthAnchor.constraint(equalToConstant: 44),
+            unavailableCloseButton.heightAnchor.constraint(equalToConstant: 44),
             posterView.leadingAnchor.constraint(equalTo: overlay.leadingAnchor),
             posterView.trailingAnchor.constraint(equalTo: overlay.trailingAnchor),
             posterView.topAnchor.constraint(equalTo: overlay.topAnchor),
@@ -806,11 +790,11 @@ private final class VideoPreviewController: UIViewController,
             failureView.centerXAnchor.constraint(equalTo: overlay.centerXAnchor),
             failureView.centerYAnchor.constraint(equalTo: overlay.centerYAnchor),
             failureView.leadingAnchor.constraint(
-                greaterThanOrEqualTo: overlay.leadingAnchor,
+                greaterThanOrEqualTo: overlay.safeAreaLayoutGuide.leadingAnchor,
                 constant: 24
             ),
             failureView.trailingAnchor.constraint(
-                lessThanOrEqualTo: overlay.trailingAnchor,
+                lessThanOrEqualTo: overlay.safeAreaLayoutGuide.trailingAnchor,
                 constant: -24
             ),
             failureLabel.leadingAnchor.constraint(equalTo: failureView.leadingAnchor, constant: 20),
@@ -818,6 +802,7 @@ private final class VideoPreviewController: UIViewController,
             failureLabel.topAnchor.constraint(equalTo: failureView.topAnchor, constant: 18),
             retryButton.topAnchor.constraint(equalTo: failureLabel.bottomAnchor, constant: 14),
             retryButton.centerXAnchor.constraint(equalTo: failureView.centerXAnchor),
+            retryButton.leadingAnchor.constraint(greaterThanOrEqualTo: failureView.leadingAnchor, constant: 20),
             retryButton.widthAnchor.constraint(greaterThanOrEqualToConstant: 88),
             retryButton.heightAnchor.constraint(greaterThanOrEqualToConstant: 44),
             retryButton.bottomAnchor.constraint(equalTo: failureView.bottomAnchor, constant: -18)
@@ -832,7 +817,8 @@ private final class VideoPreviewController: UIViewController,
     }
 
     private func startVideoPreparation() {
-        cancelVideoPreparation(removePreparedFile: true, clearsPlayerItem: true)
+        cancelPendingPreparation()
+        detachPlayerItem()
         failureLabel.text = "视频加载失败\n请检查网络后重试"
         failureView.isHidden = true
         firstFrameReady = false
@@ -846,6 +832,17 @@ private final class VideoPreviewController: UIViewController,
         videoPreparationTask = Task { @MainActor [weak self] in
             guard let self else { return }
             do {
+#if DEBUG
+                if TiebaVideoRemotePolicy.isSyntheticFixtureURL(videoURL),
+                   ProcessInfo.processInfo.arguments.contains("UITEST_VIDEO_WAIT_FOR_FOREGROUND") {
+                    // Exercise a slow download without relying on a network or a timer.
+                    let activations = NotificationCenter.default.notifications(
+                        named: UIApplication.didBecomeActiveNotification
+                    ).map { _ in () }
+                    for await _ in activations { break }
+                    try Task.checkCancellation()
+                }
+#endif
                 let lease = try await TiebaVideoDownloadClient.shared.download(from: videoURL)
                 try Task.checkCancellation()
                 guard didReleasePlayer == false,
@@ -878,20 +875,13 @@ private final class VideoPreviewController: UIViewController,
     }
 
     private func installPlayerItem(fileURL: URL) {
-        itemStatusObservation?.invalidate()
-        itemStatusObservation = nil
-        if let failedToPlayObserver {
-            NotificationCenter.default.removeObserver(failedToPlayObserver)
-            self.failedToPlayObserver = nil
-        }
-
         let item = AVPlayerItem(url: fileURL)
         player.replaceCurrentItem(with: item)
         itemStatusObservation = item.observe(
             \.status,
             options: [.initial, .new]
         ) { [weak self, weak item] _, _ in
-            DispatchQueue.main.async {
+            DispatchQueue.main.async { [weak self, weak item] in
                 guard let self, let item,
                       self.player.currentItem === item else {
                     return
@@ -899,18 +889,10 @@ private final class VideoPreviewController: UIViewController,
                 self.handlePlayerItemStatus(item.status)
             }
         }
-        failedToPlayObserver = NotificationCenter.default.addObserver(
-            forName: .AVPlayerItemFailedToPlayToEndTime,
-            object: item,
-            queue: .main
-        ) { [weak self, weak item] _ in
-            Task { @MainActor in
-                guard let self, let item,
-                      self.player.currentItem === item else {
-                    return
-                }
-                self.showPlaybackFailure()
-            }
+        failedToPlayObserver = MainQueueObservation(.AVPlayerItemFailedToPlayToEndTime, object: item) {
+            [weak self, weak item] in
+            guard let self, let item, self.player.currentItem === item else { return }
+            self.showPlaybackFailure()
         }
     }
 
@@ -918,77 +900,54 @@ private final class VideoPreviewController: UIViewController,
         readyObservation = playerController.observe(
             \.isReadyForDisplay,
             options: [.initial, .new]
-        ) { [weak self] controller, _ in
-            guard controller.isReadyForDisplay else { return }
-            DispatchQueue.main.async {
-                self?.receiveFirstFrameReady()
+        ) { [weak self] _, change in
+            guard change.newValue == true else { return }
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.playerController.isReadyForDisplay else { return }
+                self.receiveFirstFrameReady()
             }
         }
         timeControlObservation = player.observe(
             \.timeControlStatus,
             options: [.new]
-        ) { [weak self] player, change in
+        ) { [weak self] _, change in
             guard let status = change.newValue else { return }
-            DispatchQueue.main.async {
-                guard player.timeControlStatus == status else { return }
-                self?.handleTimeControlStatus(status)
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.player.timeControlStatus == status else { return }
+                self.handleTimeControlStatus(status)
             }
         }
-        voicePlaybackObserver = NotificationCenter.default.addObserver(
-            forName: .tiebaVoicePlaybackWillStart,
-            object: nil,
-            queue: .main
-        ) { [weak self] _ in
-            MainActor.assumeIsolated {
+        playbackObservers = [
+            MainQueueObservation(.tiebaVoicePlaybackWillStart) { [weak self] in
                 guard let self else { return }
+                self.autoplayRequested = false
                 self.player.pause()
                 _ = self.audioSessionLifecycle.relinquishForExternalPlayback()
+            },
+            MainQueueObservation(UIApplication.didEnterBackgroundNotification) { [weak self] in
+                self?.pauseAndDeactivateAudio()
+            },
+            MainQueueObservation(
+                AVAudioSession.routeChangeNotification,
+                extract: { AudioSessionEvent.routeChange(from: $0) }
+            ) { [weak self] reason in
+                guard VideoAudioSessionPlaybackPolicy.shouldPauseForRouteChange(reason) else { return }
+                self?.pauseAndDeactivateAudio()
+            },
+            MainQueueObservation(
+                AVAudioSession.interruptionNotification,
+                extract: { AudioSessionEvent.interruption(from: $0) }
+            ) { [weak self] event in
+                guard case .began = event else { return }
+                self?.pauseAndDeactivateAudio()
             }
-        }
-        backgroundObserver = NotificationCenter.default.addObserver(
-            forName: UIApplication.didEnterBackgroundNotification,
-            object: nil,
-            queue: .main
-        ) { [weak self] _ in
-            MainActor.assumeIsolated {
-                guard let self else { return }
-                self.player.pause()
-                self.audioSessionLifecycle.deactivate()
-            }
-        }
-        routeChangeObserver = NotificationCenter.default.addObserver(
-            forName: AVAudioSession.routeChangeNotification,
-            object: nil,
-            queue: .main
-        ) { [weak self] notification in
-            MainActor.assumeIsolated {
-                guard let rawReason = (notification.userInfo?[AVAudioSessionRouteChangeReasonKey]
-                    as? NSNumber)?.uintValue,
-                    let reason = AVAudioSession.RouteChangeReason(rawValue: rawReason),
-                    VideoAudioSessionPlaybackPolicy.shouldPauseForRouteChange(reason) else {
-                    return
-                }
-                guard let self else { return }
-                self.player.pause()
-                self.audioSessionLifecycle.deactivate()
-            }
-        }
-        interruptionObserver = NotificationCenter.default.addObserver(
-            forName: AVAudioSession.interruptionNotification,
-            object: nil,
-            queue: .main
-        ) { [weak self] notification in
-            MainActor.assumeIsolated {
-                guard let rawType = (notification.userInfo?[AVAudioSessionInterruptionTypeKey]
-                    as? NSNumber)?.uintValue,
-                    AVAudioSession.InterruptionType(rawValue: rawType) == .began else {
-                    return
-                }
-                guard let self else { return }
-                self.player.pause()
-                self.audioSessionLifecycle.deactivate()
-            }
-        }
+        ]
+    }
+
+    private func pauseAndDeactivateAudio() {
+        autoplayRequested = false
+        player.pause()
+        audioSessionLifecycle.deactivate()
     }
 
     private func handleTimeControlStatus(_ status: AVPlayer.TimeControlStatus) {
@@ -1016,9 +975,8 @@ private final class VideoPreviewController: UIViewController,
     }
 
     private func showPlaybackFailure(message: String? = nil) {
-        guard didReleasePlayer == false else { return }
-        player.pause()
-        audioSessionLifecycle.deactivate()
+        guard !didReleasePlayer, !dismissalLifecycle.dismissalStarted else { return }
+        pauseAndDeactivateAudio()
         isPreparingVideo = false
         hasPlaybackFailure = true
         updateLoadingIndicator()
@@ -1029,7 +987,8 @@ private final class VideoPreviewController: UIViewController,
     }
 
     private func receiveFirstFrameReady() {
-        guard didReleasePlayer == false else { return }
+        guard !didReleasePlayer, !hasPlaybackFailure,
+              !dismissalLifecycle.dismissalStarted, player.currentItem != nil else { return }
         firstFrameReady = true
         isPreparingVideo = false
         hasPlaybackFailure = false
@@ -1042,14 +1001,16 @@ private final class VideoPreviewController: UIViewController,
         guard VideoPreviewPlaybackPolicy.shouldPlay(
             presentationFinished: didFinishPresentation,
             dismissalStarted: dismissalLifecycle.dismissalStarted,
-            applicationIsActive: UIApplication.shared.applicationState == .active
-        ), didReleasePlayer == false,
+            applicationIsActive: UIApplication.shared.applicationState == .active,
+            autoplayRequested: autoplayRequested
+        ), !didReleasePlayer, !hasPlaybackFailure,
            player.currentItem != nil else {
             player.pause()
             audioSessionLifecycle.deactivate()
             return
         }
         guard activateAudioSessionIfNeeded() else { return }
+        autoplayRequested = false
         player.play()
     }
 
@@ -1098,6 +1059,7 @@ private final class VideoPreviewController: UIViewController,
     }
 
     private func updateLoadingIndicator() {
+        unavailableCloseButton.isHidden = dismissalLifecycle.dismissalStarted || (!isPreparingVideo && !hasPlaybackFailure)
         if VideoPreviewLoadingIndicatorPolicy.shouldAnimate(
             isPreparing: isPreparingVideo,
             firstFrameReady: firstFrameReady,
@@ -1117,7 +1079,8 @@ private final class VideoPreviewController: UIViewController,
         posterAnimator = nil
         isPreparingVideo = false
         updateLoadingIndicator()
-        cancelVideoPreparation(removePreparedFile: true, clearsPlayerItem: false)
+        cancelPendingPreparation()
+        autoplayRequested = autoplayRequested || player.timeControlStatus != .paused
         player.pause()
         audioSessionLifecycle.deactivate()
         playerController.showsPlaybackControls = false
@@ -1142,7 +1105,7 @@ private final class VideoPreviewController: UIViewController,
               didReleasePlayer == false else {
             return false
         }
-        activeDismissAxis = VideoPreviewDismissGesturePolicy.axis(
+        activeDismissAxis = MediaPreviewDismissGesturePolicy.axis(
             velocity: dismissPanGestureRecognizer.velocity(in: view)
         )
         return activeDismissAxis != nil
@@ -1165,10 +1128,10 @@ private final class VideoPreviewController: UIViewController,
     }
 
     @objc
-    private func handleDismissPan(_ recognizer: UIPanGestureRecognizer) {
+    private func handleDismissPan(_ recognizer: MediaPreviewDismissPanGestureRecognizer) {
         guard let axis = activeDismissAxis else { return }
-        let translation = VideoPreviewDismissGesturePolicy.adjustedTranslation(
-            recognizer.translation(in: view),
+        let translation = MediaPreviewDismissGesturePolicy.adjustedTranslation(
+            recognizer.previewTranslation,
             for: axis
         )
         switch recognizer.state {
@@ -1181,13 +1144,13 @@ private final class VideoPreviewController: UIViewController,
                 translationX: translation.x,
                 y: translation.y
             )
-            let opacity = VideoPreviewDismissGesturePolicy.backgroundOpacity(
+            let opacity = MediaPreviewDismissGesturePolicy.backgroundOpacity(
                 translation: translation,
                 viewportSize: view.bounds.size
             )
             view.backgroundColor = UIColor.black.withAlphaComponent(opacity)
         case .ended:
-            let shouldDismiss = VideoPreviewDismissGesturePolicy.shouldDismiss(
+            let shouldDismiss = MediaPreviewDismissGesturePolicy.shouldDismiss(
                 translation: translation,
                 velocity: recognizer.velocity(in: view),
                 axis: axis,
@@ -1240,53 +1203,30 @@ private final class VideoPreviewController: UIViewController,
         posterAnimator = nil
         isPreparingVideo = false
         updateLoadingIndicator()
-        cancelVideoPreparation(removePreparedFile: true, clearsPlayerItem: false)
+        cancelPendingPreparation()
         readyObservation?.invalidate()
         readyObservation = nil
         timeControlObservation?.invalidate()
         timeControlObservation = nil
-        itemStatusObservation?.invalidate()
-        itemStatusObservation = nil
-        if let failedToPlayObserver {
-            NotificationCenter.default.removeObserver(failedToPlayObserver)
-            self.failedToPlayObserver = nil
-        }
-        if let voicePlaybackObserver {
-            NotificationCenter.default.removeObserver(voicePlaybackObserver)
-            self.voicePlaybackObserver = nil
-        }
-        if let backgroundObserver {
-            NotificationCenter.default.removeObserver(backgroundObserver)
-            self.backgroundObserver = nil
-        }
-        if let routeChangeObserver {
-            NotificationCenter.default.removeObserver(routeChangeObserver)
-            self.routeChangeObserver = nil
-        }
-        if let interruptionObserver {
-            NotificationCenter.default.removeObserver(interruptionObserver)
-            self.interruptionObserver = nil
-        }
-        player.pause()
+        playbackObservers.removeAll()
+        detachPlayerItem()
         audioSessionLifecycle.deactivate()
-        player.replaceCurrentItem(with: nil)
         playerController.player = nil
     }
 
-    private func cancelVideoPreparation(
-        removePreparedFile: Bool,
-        clearsPlayerItem: Bool
-    ) {
+    private func cancelPendingPreparation() {
         videoPreparationTask?.cancel()
         videoPreparationTask = nil
         videoPreparationID = nil
-        if clearsPlayerItem {
-            player.pause()
-            player.replaceCurrentItem(with: nil)
-        }
-        if removePreparedFile {
-            videoFileLease?.release()
-            videoFileLease = nil
-        }
+    }
+
+    private func detachPlayerItem() {
+        itemStatusObservation?.invalidate()
+        itemStatusObservation = nil
+        failedToPlayObserver = nil
+        player.pause()
+        player.replaceCurrentItem(with: nil)
+        videoFileLease?.release()
+        videoFileLease = nil
     }
 }

@@ -1,4 +1,5 @@
 import Foundation
+import os
 
 struct SavedThreadPost: Identifiable, Equatable, Codable, Sendable {
     var post: Post
@@ -34,7 +35,8 @@ struct SavedThreadSnapshot: Identifiable, Equatable, Codable, Sendable {
     var effectiveMediaMode: SavedThreadMediaMode { mediaMode ?? .textOnly }
     var effectiveMediaAssets: [SavedThreadMediaAsset] { mediaAssets ?? [] }
     var newReplyCount: Int {
-        max((latestReplyCount ?? thread.replyCount) - thread.replyCount, 0)
+        guard let latestReplyCount, latestReplyCount > 0 else { return 0 }
+        return max(latestReplyCount - max(thread.replyCount, 0), 0)
     }
 
     func validated() throws -> SavedThreadSnapshot {
@@ -52,10 +54,13 @@ struct SavedThreadSnapshot: Identifiable, Equatable, Codable, Sendable {
                   savedPost.post.id > 0
                       && savedPost.post.threadID == thread.id
                       && savedPost.post.floor > 0
-                      && savedPost.subposts.allSatisfy { $0.id > 0 && $0.floor > 0 }
+                      // pb/floor omits child floor numbers on ordinary replies.
+                      // The positive ID still identifies each child uniquely.
+                      && savedPost.subposts.allSatisfy { $0.id > 0 && $0.floor >= 0 }
                       && Set(savedPost.subposts.map(\.id)).count == savedPost.subposts.count
               }),
-              (latestReplyCount ?? thread.replyCount) >= 0 else {
+              thread.replyCount >= 0,
+              (latestReplyCount ?? 0) >= 0 else {
             throw SavedThreadError.incompleteThread
         }
         let postIDs = posts.map(\.post.id)
@@ -154,7 +159,6 @@ enum SavedThreadPolicy {
     static let maximumSavedThreads = 100
     static let maximumThreadPages = 10_000
     static let maximumSubpostPages = 10_000
-    static let subpostPageSize = 10
     static let maximumStorageByteCount = 128 * 1_024 * 1_024
     static let maximumMediaBytesPerThread = 512 * 1_024 * 1_024
     // FileDocument materializes package contents while handing them to the
@@ -170,13 +174,44 @@ final class SavedThreadStore: ObservableObject {
     private struct MutationResult: Sendable {
         var entries: [SavedThreadSnapshot]
         var revision: Int
+        var updatedThreads = 0
     }
 
+    // The asynchronous actor and the synchronous startup path both use this
+    // writer. The file, media rotation and publication revision form one unit.
     private final class MutationCoordinator: @unchecked Sendable {
         private let lock = NSLock()
         private var revision = 0
 
-        func perform(
+        private let file: SecureCodableFile<[SavedThreadSnapshot]>
+        private let mediaStore: SavedThreadMediaStore
+        // Never hold the file lock during network or media capture. A newer
+        // request for this same thread supersedes the old one immediately.
+        private let pending = OSAllocatedUnfairLock(initialState: [Int64: UUID]())
+
+        init(file: SecureCodableFile<[SavedThreadSnapshot]>, mediaStore: SavedThreadMediaStore) {
+            self.file = file
+            self.mediaStore = mediaStore
+        }
+
+        func beginSave(threadID: Int64) -> UUID {
+            let token = UUID()
+            pending.withLock { $0[threadID] = token }
+            return token
+        }
+
+        func checkSave(threadID: Int64, token: UUID) throws {
+            try Task.checkCancellation()
+            guard pending.withLock({ $0[threadID] == token }) else { throw CancellationError() }
+        }
+
+        func finishSave(threadID: Int64, token: UUID) {
+            pending.withLock { requests in
+                if requests[threadID] == token { requests[threadID] = nil }
+            }
+        }
+
+        private func perform(
             _ body: () throws -> [SavedThreadSnapshot]
         ) rethrows -> MutationResult {
             lock.lock()
@@ -185,30 +220,15 @@ final class SavedThreadStore: ObservableObject {
             revision &+= 1
             return MutationResult(entries: entries, revision: revision)
         }
-    }
-
-    private actor MutationActor {
-        private let file: SecureCodableFile<[SavedThreadSnapshot]>
-        private let mediaStore: SavedThreadMediaStore
-        private let coordinator: MutationCoordinator
-
-        init(
-            file: SecureCodableFile<[SavedThreadSnapshot]>,
-            mediaStore: SavedThreadMediaStore,
-            coordinator: MutationCoordinator
-        ) {
-            self.file = file
-            self.mediaStore = mediaStore
-            self.coordinator = coordinator
-        }
 
         func save(
             _ snapshot: SavedThreadSnapshot,
-            preparedMedia: PreparedSavedThreadMedia?
+            preparedMedia: PreparedSavedThreadMedia?,
+            token: UUID
         ) throws -> MutationResult {
-            try coordinator.perform {
+            try perform {
                 do {
-                    try Task.checkCancellation()
+                    try checkSave(threadID: snapshot.id, token: token)
                     let validated = try snapshot.validated()
                     try preparedMedia?.commit()
                     let updated = try file.update(default: []) { values in
@@ -234,28 +254,36 @@ final class SavedThreadStore: ObservableObject {
 
         func recordUpdateChecks(
             _ latestReplyCounts: [Int64: Int],
+            checking baselines: [Int64: SavedThreadSnapshot],
             checkedAt: Date
         ) throws -> MutationResult {
-            try coordinator.perform {
+            var updated = 0
+            var result = try perform {
                 try Task.checkCancellation()
                 return try file.update(default: []) { values in
                     for index in values.indices {
-                        guard let latest = latestReplyCounts[values[index].id] else { continue }
+                        let value = values[index]
+                        guard let latest = latestReplyCounts[value.id],
+                              baselines[value.id] == value else { continue }
+                        if latest > value.thread.replyCount { updated += 1 }
                         values[index].latestCheckedAt = checkedAt
                         values[index].latestReplyCount = max(latest, values[index].thread.replyCount)
                     }
                     values = try SavedThreadStore.normalized(values)
                 }
             }
+            result.updatedThreads = updated
+            return result
         }
 
         func remove(threadID: Int64) throws -> MutationResult {
-            try coordinator.perform {
+            try perform {
                 try Task.checkCancellation()
                 let updated = try file.update(default: []) { values in
                     values.removeAll { $0.id == threadID }
                     values = try SavedThreadStore.normalized(values)
                 }
+                pending.withLock { $0[threadID] = nil }
                 try? mediaStore.remove(threadID: threadID)
                 mediaStore.removeOrphans(keeping: Set(updated.map(\.id)))
                 return updated
@@ -263,22 +291,39 @@ final class SavedThreadStore: ObservableObject {
         }
 
         func clear() throws -> MutationResult {
-            try coordinator.perform {
+            try perform {
                 try Task.checkCancellation()
                 try file.replace([])
+                pending.withLock { $0.removeAll() }
                 try? mediaStore.clear()
                 return []
             }
         }
 
         func importBackup(
-            imported: [SavedThreadSnapshot],
-            prepared: [PreparedSavedThreadMedia],
+            snapshots: [SavedThreadSnapshot],
+            mediaFiles: [Int64: [String: Data]],
             replacingExisting: Bool
         ) throws -> MutationResult {
-            try coordinator.perform {
+            try Task.checkCancellation()
+            guard (1...SavedThreadPolicy.maximumSavedThreads).contains(snapshots.count),
+                  Set(snapshots.map(\.id)).count == snapshots.count else {
+                throw SavedThreadError.invalidBackup
+            }
+            // Validate and stage on the mutation actor, outside the file lock.
+            // Cancellation of the caller also stops preparation between posts.
+            let imported = try SavedThreadStore.normalized(snapshots)
+            var prepared: [PreparedSavedThreadMedia] = []
+            defer { prepared.reversed().forEach { $0.rollback() } }
+            for snapshot in imported {
                 try Task.checkCancellation()
-                guard imported.count == prepared.count else { throw SavedThreadError.invalidBackup }
+                prepared.append(try mediaStore.prepareImport(
+                    snapshot: snapshot,
+                    files: mediaFiles[snapshot.id] ?? [:]
+                ))
+            }
+            return try perform {
+                try Task.checkCancellation()
                 let existing = try SavedThreadStore.normalized(file.load() ?? [])
                 let plan = try SavedThreadStore.backupImportPlan(
                     imported: imported,
@@ -296,6 +341,13 @@ final class SavedThreadStore: ObservableObject {
                 do {
                     try selected.forEach { try $0.commit() }
                     try file.replace(plan.entries)
+                    pending.withLock { requests in
+                        if replacingExisting {
+                            requests.removeAll()
+                        } else {
+                            for id in plan.importedThreadIDs { requests[id] = nil }
+                        }
+                    }
                     selected.forEach { $0.finish() }
                     plan.entries
                         .filter { $0.effectiveMediaMode == .textOnly }
@@ -310,11 +362,23 @@ final class SavedThreadStore: ObservableObject {
         }
     }
 
+    private actor MutationActor {
+        let writer: MutationCoordinator
+
+        init(writer: MutationCoordinator) {
+            self.writer = writer
+        }
+
+        func perform(
+            _ operation: @Sendable (MutationCoordinator) throws -> MutationResult
+        ) rethrows -> MutationResult {
+            try operation(writer)
+        }
+    }
+
     @Published private(set) var entries: [SavedThreadSnapshot] = []
     @Published private(set) var persistenceError: String?
 
-    private var file: SecureCodableFile<[SavedThreadSnapshot]>?
-    private var mutationCoordinator: MutationCoordinator?
     private var mutationActor: MutationActor?
     private var appliedMutationRevision = 0
     let mediaStore: SavedThreadMediaStore
@@ -343,14 +407,7 @@ final class SavedThreadStore: ObservableObject {
                 fileManager: fileManager,
                 maximumByteCount: SavedThreadPolicy.maximumStorageByteCount
             )
-            self.file = file
-            let coordinator = MutationCoordinator()
-            mutationCoordinator = coordinator
-            mutationActor = MutationActor(
-                file: file,
-                mediaStore: mediaStore,
-                coordinator: coordinator
-            )
+            mutationActor = MutationActor(writer: MutationCoordinator(file: file, mediaStore: mediaStore))
             entries = try Self.normalized(file.load() ?? [])
             do {
                 try mediaStore.repairStorage(snapshots: entries)
@@ -358,8 +415,6 @@ final class SavedThreadStore: ObservableObject {
                 persistenceError = error.localizedDescription
             }
         } catch {
-            file = nil
-            mutationCoordinator = nil
             mutationActor = nil
             persistenceError = error.localizedDescription
         }
@@ -373,58 +428,68 @@ final class SavedThreadStore: ObservableObject {
         entries.first { $0.id == threadID }
     }
 
-    func save(_ snapshot: SavedThreadSnapshot) throws {
-        try save(snapshot, preparedMedia: nil)
+    private func perform(
+        _ operation: @Sendable (MutationCoordinator) throws -> MutationResult
+    ) async throws -> MutationResult {
+        guard let mutationActor else { throw SavedThreadError.persistenceUnavailable }
+        do {
+            let result = try await mutationActor.perform(operation)
+            apply(result)
+            return result
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch {
+            persistenceError = error.localizedDescription
+            throw error
+        }
     }
 
-    func save(
-        _ snapshot: SavedThreadSnapshot,
-        preparedMedia: PreparedSavedThreadMedia?
-    ) throws {
-        guard let file, let mutationCoordinator else {
+    @discardableResult
+    func captureAndSave(
+        threadID: Int64,
+        mode: SavedThreadMediaMode,
+        capture: () async throws -> SavedThreadSnapshot
+    ) async throws -> SavedThreadSnapshot {
+        guard let writer = mutationActor?.writer else { throw SavedThreadError.persistenceUnavailable }
+        try Task.checkCancellation()
+        let token = writer.beginSave(threadID: threadID)
+        defer { writer.finishSave(threadID: threadID, token: token) }
+        var snapshot = try await capture()
+        try writer.checkSave(threadID: threadID, token: token)
+        guard snapshot.id == threadID else { throw SavedThreadError.inconsistentPagination }
+        let prepared = try await mediaStore.prepareCapture(snapshot: snapshot, mode: mode)
+        defer { prepared.rollback() }
+        snapshot.mediaMode = mode
+        snapshot.mediaAssets = prepared.assets
+        snapshot.latestCheckedAt = nil
+        snapshot.latestReplyCount = nil
+        _ = try await perform { [snapshot] in
+            try $0.save(snapshot, preparedMedia: prepared, token: token)
+        }
+        return snapshot
+    }
+
+    func save(_ snapshot: SavedThreadSnapshot, preparedMedia: PreparedSavedThreadMedia? = nil) throws {
+        guard let writer = mutationActor?.writer else {
             preparedMedia?.rollback()
             throw SavedThreadError.persistenceUnavailable
         }
-        let result = try mutationCoordinator.perform {
-            do {
-                let validated = try snapshot.validated()
-                try preparedMedia?.commit()
-                let updated = try file.update(default: []) { values in
-                    values.removeAll { $0.id == validated.id }
-                    values.insert(validated, at: 0)
-                    values = Array(
-                        try Self.normalized(values)
-                            .prefix(SavedThreadPolicy.maximumSavedThreads)
-                    )
-                }
-                preparedMedia?.finish()
-                if validated.effectiveMediaMode == .textOnly {
-                    try? mediaStore.remove(threadID: validated.id)
-                }
-                mediaStore.removeOrphans(keeping: Set(updated.map(\.id)))
-                return updated
-            } catch {
-                preparedMedia?.rollback()
-                throw error
-            }
-        }
-        apply(result)
+        let token = writer.beginSave(threadID: snapshot.id)
+        defer { writer.finishSave(threadID: snapshot.id, token: token) }
+        apply(try writer.save(snapshot, preparedMedia: preparedMedia, token: token))
     }
 
     func saveWithoutBlocking(
         _ snapshot: SavedThreadSnapshot,
         preparedMedia: PreparedSavedThreadMedia?
     ) async throws {
-        guard let mutationActor else {
+        guard let writer = mutationActor?.writer else {
             preparedMedia?.rollback()
             throw SavedThreadError.persistenceUnavailable
         }
-        do {
-            apply(try await mutationActor.save(snapshot, preparedMedia: preparedMedia))
-        } catch {
-            persistenceError = error.localizedDescription
-            throw error
-        }
+        let token = writer.beginSave(threadID: snapshot.id)
+        defer { writer.finishSave(threadID: snapshot.id, token: token) }
+        _ = try await perform { try $0.save(snapshot, preparedMedia: preparedMedia, token: token) }
     }
 
     func recordUpdateCheck(
@@ -432,63 +497,25 @@ final class SavedThreadStore: ObservableObject {
         latestReplyCount: Int,
         checkedAt: Date = Date()
     ) throws {
-        guard let file, let mutationCoordinator else {
-            throw SavedThreadError.persistenceUnavailable
-        }
-        let result = try mutationCoordinator.perform {
-            try file.update(default: []) { values in
-                guard let index = values.firstIndex(where: { $0.id == threadID }) else { return }
-                values[index].latestCheckedAt = checkedAt
-                values[index].latestReplyCount = max(latestReplyCount, values[index].thread.replyCount)
-                values = try Self.normalized(values)
-            }
-        }
-        apply(result)
+        guard let writer = mutationActor?.writer else { throw SavedThreadError.persistenceUnavailable }
+        guard let entry = snapshot(threadID: threadID) else { return }
+        apply(try writer.recordUpdateChecks(
+            [threadID: latestReplyCount], checking: [threadID: entry], checkedAt: checkedAt
+        ))
     }
 
+    @discardableResult
     func recordUpdateChecksWithoutBlocking(
         _ latestReplyCounts: [Int64: Int],
+        checking snapshots: [SavedThreadSnapshot],
         checkedAt: Date = Date()
-    ) async throws {
-        guard latestReplyCounts.isEmpty == false else { return }
-        guard let mutationActor else { throw SavedThreadError.persistenceUnavailable }
-        do {
-            apply(try await mutationActor.recordUpdateChecks(
-                latestReplyCounts,
-                checkedAt: checkedAt
-            ))
-        } catch {
-            persistenceError = error.localizedDescription
-            throw error
+    ) async throws -> Int {
+        guard !latestReplyCounts.isEmpty else { return 0 }
+        let baselines = Dictionary(snapshots.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        let result = try await perform {
+            try $0.recordUpdateChecks(latestReplyCounts, checking: baselines, checkedAt: checkedAt)
         }
-    }
-
-    func importBackup(
-        snapshots: [SavedThreadSnapshot],
-        mediaFiles: [Int64: [String: Data]],
-        replacingExisting: Bool
-    ) throws {
-        let imported = try Self.normalized(snapshots)
-        guard imported.count <= SavedThreadPolicy.maximumSavedThreads else {
-            throw SavedThreadError.invalidBackup
-        }
-        var prepared: [PreparedSavedThreadMedia] = []
-        do {
-            for snapshot in imported {
-                prepared.append(try mediaStore.prepareImport(
-                    snapshot: snapshot,
-                    files: mediaFiles[snapshot.id] ?? [:]
-                ))
-            }
-            try commitBackupImport(
-                imported: imported,
-                prepared: prepared,
-                replacingExisting: replacingExisting
-            )
-        } catch {
-            prepared.reversed().forEach { $0.rollback() }
-            throw error
-        }
+        return result.updatedThreads
     }
 
     func importBackupWithoutBlocking(
@@ -496,89 +523,24 @@ final class SavedThreadStore: ObservableObject {
         mediaFiles: [Int64: [String: Data]],
         replacingExisting: Bool
     ) async throws {
-        let imported = try Self.normalized(snapshots)
-        guard imported.count <= SavedThreadPolicy.maximumSavedThreads else {
-            throw SavedThreadError.invalidBackup
+        _ = try await perform {
+            try $0.importBackup(
+                snapshots: snapshots, mediaFiles: mediaFiles, replacingExisting: replacingExisting
+            )
         }
-        let mediaStore = mediaStore
-        let prepared = try await Task.detached(priority: .userInitiated) {
-            var values: [PreparedSavedThreadMedia] = []
-            do {
-                for snapshot in imported {
-                    try Task.checkCancellation()
-                    values.append(try mediaStore.prepareImport(
-                        snapshot: snapshot,
-                        files: mediaFiles[snapshot.id] ?? [:]
-                    ))
-                }
-                return values
-            } catch {
-                values.reversed().forEach { $0.rollback() }
-                throw error
-            }
-        }.value
-        guard let mutationActor else {
-            prepared.reversed().forEach { $0.rollback() }
-            throw SavedThreadError.persistenceUnavailable
-        }
-        do {
-            apply(try await mutationActor.importBackup(
-                imported: imported,
-                prepared: prepared,
-                replacingExisting: replacingExisting
-            ))
-        } catch {
-            prepared.reversed().forEach { $0.rollback() }
-            persistenceError = error.localizedDescription
-            throw error
-        }
-    }
-
-    func remove(threadID: Int64) throws {
-        guard let file, let mutationCoordinator else {
-            throw SavedThreadError.persistenceUnavailable
-        }
-        let result = try mutationCoordinator.perform {
-            let updated = try file.update(default: []) { values in
-                values.removeAll { $0.id == threadID }
-                values = try Self.normalized(values)
-            }
-            try mediaStore.remove(threadID: threadID)
-            return updated
-        }
-        apply(result)
     }
 
     func removeWithoutBlocking(threadID: Int64) async throws {
-        guard let mutationActor else { throw SavedThreadError.persistenceUnavailable }
-        do {
-            apply(try await mutationActor.remove(threadID: threadID))
-        } catch {
-            persistenceError = error.localizedDescription
-            throw error
-        }
+        _ = try await perform { try $0.remove(threadID: threadID) }
     }
 
     func clear() throws {
-        guard let file, let mutationCoordinator else {
-            throw SavedThreadError.persistenceUnavailable
-        }
-        let result = try mutationCoordinator.perform {
-            try file.replace([])
-            try? mediaStore.clear()
-            return []
-        }
-        apply(result)
+        guard let writer = mutationActor?.writer else { throw SavedThreadError.persistenceUnavailable }
+        apply(try writer.clear())
     }
 
     func clearWithoutBlocking() async throws {
-        guard let mutationActor else { throw SavedThreadError.persistenceUnavailable }
-        do {
-            apply(try await mutationActor.clear())
-        } catch {
-            persistenceError = error.localizedDescription
-            throw error
-        }
+        _ = try await perform { try $0.clear() }
     }
 
     private func apply(_ result: MutationResult) {
@@ -586,48 +548,6 @@ final class SavedThreadStore: ObservableObject {
         appliedMutationRevision = result.revision
         entries = result.entries
         persistenceError = nil
-    }
-
-    private func commitBackupImport(
-        imported: [SavedThreadSnapshot],
-        prepared: [PreparedSavedThreadMedia],
-        replacingExisting: Bool
-    ) throws {
-        guard let file, let mutationCoordinator else {
-            throw SavedThreadError.persistenceUnavailable
-        }
-        guard imported.count == prepared.count else { throw SavedThreadError.invalidBackup }
-        let result = try mutationCoordinator.perform {
-            // Preparation can run off the main actor. Recompute the winner
-            // against the latest committed store state.
-            let plan = try Self.backupImportPlan(
-                imported: imported,
-                existing: try Self.normalized(file.load() ?? []),
-                replacingExisting: replacingExisting
-            )
-            let preparedBySnapshot = Array(zip(imported, prepared))
-            let selected = preparedBySnapshot.compactMap { snapshot, media in
-                plan.importedThreadIDs.contains(snapshot.id) ? media : nil
-            }
-            preparedBySnapshot
-                .filter { plan.importedThreadIDs.contains($0.0.id) == false }
-                .forEach { $0.1.rollback() }
-
-            do {
-                try selected.forEach { try $0.commit() }
-                try file.replace(plan.entries)
-                selected.forEach { $0.finish() }
-                plan.entries
-                    .filter { $0.effectiveMediaMode == .textOnly }
-                    .forEach { try? mediaStore.remove(threadID: $0.id) }
-                mediaStore.removeOrphans(keeping: Set(plan.entries.map(\.id)))
-                return plan.entries
-            } catch {
-                selected.reversed().forEach { $0.rollback() }
-                throw error
-            }
-        }
-        apply(result)
     }
 
     nonisolated private static func backupImportPlan(
@@ -700,6 +620,7 @@ struct SavedThreadCaptureService {
             )
         }
         guard firstPage.thread.id == threadID,
+              firstPage.currentPage == 1,
               firstPage.totalPage > 0,
               firstPage.totalPage <= SavedThreadPolicy.maximumThreadPages,
               let mainPost = ThreadPageMainPostPolicy.mainPost(in: firstPage),
@@ -723,6 +644,7 @@ struct SavedThreadCaptureService {
                 )
                 guard page.thread.id == threadID,
                       page.currentPage == pageNumber,
+                      page.forum.id == 0 || page.forum.id == firstPage.forum.id,
                       page.totalPage == firstPage.totalPage else {
                     throw SavedThreadError.inconsistentPagination
                 }
@@ -797,17 +719,20 @@ struct SavedThreadCaptureService {
                 subpostID: 0
             )
             let previousCount = result.count
-            appendUnique(loaded, to: &result, knownIDs: &knownIDs)
-            if loaded.count < SavedThreadPolicy.subpostPageSize {
+            appendUnique(loaded.items, to: &result, knownIDs: &knownIDs)
+            if loaded.nextPage == nil {
                 guard result.count >= max(post.subpostCount, post.previewSubposts.count) else {
                     throw SavedThreadError.incompleteThread
                 }
+                // Preserve page order when the server has not numbered every
+                // child. Sorting by ID would reorder these conversations.
+                guard result.allSatisfy({ $0.floor > 0 }) else { return result }
                 return result.sorted {
                     if $0.floor == $1.floor { return $0.id < $1.id }
                     return $0.floor < $1.floor
                 }
             }
-            guard result.count > previousCount else {
+            guard loaded.nextPage == page + 1, result.count > previousCount else {
                 throw SavedThreadError.inconsistentPagination
             }
         }

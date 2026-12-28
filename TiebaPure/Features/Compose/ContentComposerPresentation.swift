@@ -33,10 +33,18 @@ private enum ContentComposerPresentationError: LocalizedError {
 enum ContentComposerDraftLoadState: Equatable {
     case loading
     case loaded
+    case temporary
     case unavailable
     case damaged(ContentDraftDamage)
     case deletingDamaged(ContentDraftDamage)
     case damagedDeleteFailed(ContentDraftDamage)
+
+    var allowsDraftChanges: Bool { self == .loaded }
+
+    /// Temporary editing must leave even an unreadable draft untouched.
+    func cleanUpAfterSending(_ delete: () -> Bool) -> Bool {
+        !allowsDraftChanges || delete()
+    }
 
     static func afterDamagedDraftDeletion(
         damage: ContentDraftDamage,
@@ -84,17 +92,22 @@ struct ContentComposerPresentation: View {
     @State private var fixtureDraftLoadAttempts = 0
 #endif
 
+    private var saveDraftAction: ContentComposerView.SaveDraftAction? {
+        guard draftLoadState.allowsDraftChanges else { return nil }
+        return saveDraft
+    }
+
     var body: some View {
         Group {
             switch draftLoadState {
-            case .loaded:
+            case .loaded, .temporary:
                 ContentComposerView(
                     target: target,
                     initialTitle: draft?.title ?? "",
                     initialBody: draft?.body ?? "",
                     initialImages: draft?.images ?? [],
                     onCancel: close,
-                    onSaveDraft: saveDraft,
+                    onSaveDraft: saveDraftAction,
                     onSend: submit,
                     onSent: finish
                 )
@@ -105,13 +118,16 @@ struct ContentComposerPresentation: View {
                 }
             case .unavailable:
                 draftStateNavigation {
-                    ReaderStateView.error(
-                        title: "无法恢复草稿",
-                        message: "本机草稿读取失败。为避免覆盖已有内容，编辑器已暂停打开。",
-                        actionTitle: "重试",
-                        action: retryDraftLoad
-                    )
-                    .accessibilityIdentifier("content-composer-draft-load-error")
+                    ScrollView {
+                        ReaderStateView.error(
+                            title: "无法恢复草稿",
+                            message: "本机草稿读取失败。可以重试，或临时编辑并保留原草稿。",
+                            actionTitle: "重试",
+                            action: retryDraftLoad
+                        )
+                        .accessibilityIdentifier("content-composer-draft-load-error")
+                        temporaryEditingButton
+                    }
                 }
             case let .damaged(damage):
                 damagedDraftNavigation(
@@ -132,7 +148,7 @@ struct ContentComposerPresentation: View {
             }
         }
         .task {
-            await loadDraft()
+            if draftLoadState == .loading { await loadDraft() }
         }
         .alert("实验性发布功能", isPresented: $showsRiskConfirmation) {
             Button("取消", role: .cancel) {
@@ -175,27 +191,44 @@ struct ContentComposerPresentation: View {
         }
     }
 
+    private var temporaryEditingButton: some View {
+        Button("临时编辑，不保存草稿") {
+            draft = nil
+            draftLoadState = .temporary
+            presentRiskConfirmationIfNeeded()
+        }
+        .accessibilityIdentifier("content-composer-temporary-edit")
+        .minTouchTarget()
+    }
+
     private func damagedDraftNavigation(
         damage: ContentDraftDamage,
         deletionFailed: Bool
     ) -> some View {
         draftStateNavigation {
-            ReaderStateView.error(
-                title: deletionFailed ? "删除草稿失败" : "草稿已损坏",
-                message: deletionFailed
-                    ? "损坏草稿仍保留在本机，编辑器不会覆盖它。请重试删除或稍后再试。"
-                    : damage.userFacingMessage,
-                actionTitle: deletionFailed ? "重试删除" : "删除草稿并继续",
-                action: {
-                    showsDamagedDraftDeletionConfirmation = true
-                }
-            )
-            .accessibilityIdentifier(
-                deletionFailed
-                    ? "content-composer-draft-delete-failed"
-                    : "content-composer-draft-damaged"
-            )
+            ScrollView {
+                damagedDraftNotice(damage: damage, deletionFailed: deletionFailed)
+                temporaryEditingButton
+            }
         }
+    }
+
+    private func damagedDraftNotice(damage: ContentDraftDamage, deletionFailed: Bool) -> some View {
+        ReaderStateView.error(
+            title: deletionFailed ? "删除草稿失败" : "草稿已损坏",
+            message: deletionFailed
+                ? "损坏草稿仍保留在本机，编辑器不会覆盖它。请重试删除或稍后再试。"
+                : damage.userFacingMessage,
+            actionTitle: deletionFailed ? "重试删除" : "删除草稿并继续",
+            action: {
+                showsDamagedDraftDeletionConfirmation = true
+            }
+        )
+        .accessibilityIdentifier(
+            deletionFailed
+                ? "content-composer-draft-delete-failed"
+                : "content-composer-draft-damaged"
+        )
     }
 
     @MainActor
@@ -235,7 +268,9 @@ struct ContentComposerPresentation: View {
     }
 
     private func retryDraftLoad() {
+        guard draftLoadState == .unavailable else { return }
         draftLoadState = .loading
+        environment.contentDraftStore.retryOpeningIfUnavailable()
         Task {
             await loadDraft()
         }
@@ -269,6 +304,9 @@ struct ContentComposerPresentation: View {
     }
 
     private func saveDraft(_ request: ContentSubmissionRequest) async throws {
+        guard draftLoadState.allowsDraftChanges else {
+            throw ContentComposerPresentationError.draftPersistenceUnavailable
+        }
         let updatedAt = Date()
         do {
             try await environment.contentDraftStore.saveAsync(
@@ -302,8 +340,10 @@ struct ContentComposerPresentation: View {
     }
 
     private func finish(_ receipt: ContentSubmissionReceipt) {
+        let didDeleteDraft = draftLoadState.cleanUpAfterSending {
+            environment.contentDraftStore.deleteAfterSending(draft)
+        }
         draft = nil
-        let didDeleteDraft = environment.contentDraftStore.delete(accountID: account.id, target: target)
         onSent(receipt)
         DispatchQueue.main.async {
             close()

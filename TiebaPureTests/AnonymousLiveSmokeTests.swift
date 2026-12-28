@@ -7,6 +7,109 @@ import XCTest
 /// CI deliberately skips this test because the deterministic fixture suite is the
 /// source of truth there. Run it explicitly with `RUN_ANONYMOUS_LIVE_SMOKE=1`.
 final class AnonymousLiveSmokeTests: XCTestCase {
+    func testAnonymousHotFeedAndTopicCursor() async throws {
+        guard ProcessInfo.processInfo.environment["RUN_ANONYMOUS_LIVE_SMOKE"] == "1" else {
+            throw XCTSkip("按需验证公开热点和话题。")
+        }
+        let session = SecureRemoteURLSession.make(
+            configuration: Self.sessionConfiguration(),
+            redirectScope: .baiduHTTPS
+        )
+        defer { session.invalidateAndCancel() }
+        let api = await TiebaAPI(client: TiebaHTTPClient(session: session))
+        let hot = try await api.hotThreads(account: nil, tabCode: HotTab.allCode)
+        XCTAssertFalse(hot.threads.isEmpty)
+        XCTAssertEqual(Set(hot.threads.map(\.id)).count, hot.threads.count)
+        XCTAssertEqual(Set(hot.tabs.map(\.id)).count, hot.tabs.count)
+        XCTAssertEqual(Set(hot.topics.map(\.id)).count, hot.topics.count)
+        print("Public feed tabs \(hot.tabs.count), topics \(hot.topics.count), threads \(hot.threads.count)")
+        let topic = try XCTUnwrap(hot.topics.first)
+        var feed = TopicFeed()
+        for page in 1...2 {
+            let result = try await api.topicThreads(
+                account: nil,
+                topicID: topic.id,
+                topicName: topic.name,
+                cursor: feed.nextCursor,
+                page: page
+            )
+            feed.accept(result, replacing: page == 1)
+            print("Public topic page \(page), total unique threads \(feed.threads.count)")
+            if !feed.hasMore { break }
+        }
+        XCTAssertFalse(feed.threads.isEmpty)
+        XCTAssertEqual(Set(feed.threads.map(\.id)).count, feed.threads.count)
+    }
+
+    func testAnonymousForumWithMixedMediaLoadsAuthors() async throws {
+        guard ProcessInfo.processInfo.environment["RUN_ANONYMOUS_LIVE_SMOKE"] == "1" else {
+            throw XCTSkip("仅在手动启用时读取公开吧页。")
+        }
+        let session = SecureRemoteURLSession.make(
+            configuration: Self.sessionConfiguration(),
+            redirectScope: .baiduHTTPS
+        )
+        defer { session.invalidateAndCancel() }
+        let threads = try await TiebaAPI(client: TiebaHTTPClient(session: session))
+            .forumThreads(account: nil, forumName: "三国志幻想大陆", page: 1)
+        XCTAssertFalse(threads.isEmpty)
+        XCTAssertTrue(threads.contains { $0.author.id > 0 && !$0.author.displayName.isEmpty })
+    }
+
+    @MainActor
+    func testAnonymousTargetedFloorAndAllNestedPages() async throws {
+        guard ProcessInfo.processInfo.environment["RUN_ANONYMOUS_LIVE_SMOKE"] == "1" else {
+            throw XCTSkip("仅在手动启用时读取公开楼层。")
+        }
+        let session = SecureRemoteURLSession.make(
+            configuration: Self.sessionConfiguration(),
+            redirectScope: .baiduHTTPS
+        )
+        defer { session.invalidateAndCancel() }
+        let api = TiebaAPI(client: TiebaHTTPClient(session: session))
+        let threadID: Int64 = 9_734_562_888
+        let postID: UInt64 = 152_136_707_565
+        let page = try await api.threadPage(
+            account: nil, threadID: threadID, page: 1, forumID: nil,
+            postID: postID, seeLz: false, sortType: .ascending
+        )
+        let post = try XCTUnwrap(page.posts.first { $0.id == postID })
+        XCTAssertEqual(post.floor, 9)
+        XCTAssertEqual(post.author.id, page.thread.author.id)
+        var replies: [Subpost] = []
+        var sizes: [Int] = []
+        var next: Int? = 1
+        while let number = next, sizes.count < 10 {
+            let loaded = try await api.subposts(
+                account: nil, threadID: threadID, postID: postID, forumID: page.forum.id, page: number
+            )
+            sizes.append(loaded.items.count)
+            replies.mergePage(loaded.items, replacing: false)
+            next = loaded.nextPage
+        }
+        print("Public nested reply page sizes \(sizes), unique \(replies.count), expected \(post.subpostCount)")
+        XCTAssertNil(next)
+        XCTAssertGreaterThan(sizes.count, 1)
+        XCTAssertGreaterThanOrEqual(replies.count, post.subpostCount)
+
+        // Validate the selected floor and its replies on disk without fetching
+        // the entire public thread or touching the app's saved library.
+        let main = try XCTUnwrap(ThreadPageMainPostPolicy.mainPost(in: page))
+        let sample = SavedThreadSnapshot(
+            thread: page.thread, forum: page.forum,
+            posts: [SavedThreadPost(post: main, subposts: []), SavedThreadPost(post: post, subposts: replies)],
+            savedAt: Date()
+        )
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        try SavedThreadStore(baseDirectoryURL: directory).save(sample)
+        let reopened = try XCTUnwrap(SavedThreadStore(baseDirectoryURL: directory).entries.first)
+        let saved = try XCTUnwrap(reopened.posts.first { $0.id == postID })
+        XCTAssertEqual(saved.subposts.map(\.id), replies.map(\.id))
+        print("Reopened \(saved.subposts.count) children, \(saved.subposts.filter { $0.floor == 0 }.count) unnumbered")
+    }
+
     func testAnonymousDescendingRepliesStartFromLatestPage() async throws {
         guard ProcessInfo.processInfo.environment["RUN_ANONYMOUS_LIVE_SMOKE"] == "1" else {
             throw XCTSkip("发布前按需运行；日常与 CI 测试不访问贴吧线上服务。")
@@ -17,35 +120,30 @@ final class AnonymousLiveSmokeTests: XCTestCase {
             redirectScope: .baiduHTTPS
         )
         defer { session.invalidateAndCancel() }
-        let api = TiebaAPI(client: TiebaHTTPClient(session: session))
-        let threads = try await api.forumThreads(
-            account: nil,
-            forumName: "iphone",
-            page: 1,
-            category: .replyTime
-        )
-        let thread = try XCTUnwrap(
-            threads.first(where: { $0.replyCount >= 30 }),
-            "公开吧页应提供一个至少 30 条回复的帖子用于倒序契约验证"
-        )
+        let api = await TiebaAPI(client: TiebaHTTPClient(session: session))
+        // Reply counts include nested replies. A busy thread on the first
+        // forum page may still have only a single page of top-level posts.
+        // Use the known, multi-page public regression sample instead.
+        let threadID: Int64 = 9_734_562_888
         let ascending = try await api.threadPage(
             account: nil,
-            threadID: thread.id,
+            threadID: threadID,
             page: 1,
-            forumID: thread.forumID,
+            forumID: nil,
             postID: nil,
             seeLz: false,
             sortType: .ascending
         )
+        XCTAssertGreaterThan(ascending.totalPage, 1)
         let latestServerPage = ThreadDescendingPaginationPolicy.serverPage(
             logicalPage: 1,
             totalPage: ascending.totalPage
         )
         let latest = try await api.threadPage(
             account: nil,
-            threadID: thread.id,
+            threadID: threadID,
             page: latestServerPage,
-            forumID: thread.forumID,
+            forumID: ascending.forum.id,
             postID: nil,
             seeLz: false,
             sortType: .ascending
@@ -84,7 +182,7 @@ final class AnonymousLiveSmokeTests: XCTestCase {
             mediaSession.invalidateAndCancel()
         }
 
-        let api = TiebaAPI(client: TiebaHTTPClient(session: apiSession))
+        let api = await TiebaAPI(client: TiebaHTTPClient(session: apiSession))
 
         let home = try await api.personalizedThreads(account: nil, page: 1, loadType: 1)
         XCTAssertFalse(home.isEmpty, "匿名首页应返回至少一个帖子")

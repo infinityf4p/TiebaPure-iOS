@@ -4,22 +4,7 @@ import UniformTypeIdentifiers
 import XCTest
 @testable import TiebaPure
 
-protocol StateRegressionScratchDefaultsProviding: AnyObject {}
-
-extension StateRegressionScratchDefaultsProviding where Self: XCTestCase {
-    func makeScratchDefaults(function: String = #function) throws -> UserDefaults {
-        let suiteName = "\(function).\(UUID().uuidString)"
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
-        defaults.removePersistentDomain(forName: suiteName)
-        addTeardownBlock {
-            defaults.removePersistentDomain(forName: suiteName)
-        }
-        return defaults
-    }
-}
-
-final class CrossVersionStateRegressionTests: XCTestCase,
-    StateRegressionScratchDefaultsProviding {
+final class CrossVersionStateRegressionTests: XCTestCase {
     private enum ExpectedPersistenceError: Error {
         case writeFailed
     }
@@ -440,6 +425,8 @@ final class CrossVersionStateRegressionTests: XCTestCase,
 
         store.select(lineSpacing: .relaxed)
         store.select(defaultReplySort: .descending)
+        store.select(mediaLoading: .originalOnOpen)
+        XCTAssertEqual(ReadingPreferencesStore(defaults: defaults, keys: keys).preferences.mediaLoading, .originalOnOpen)
         store.select(mediaLoading: .manual)
         XCTAssertEqual(
             ReadingPreferencesStore(defaults: defaults, keys: keys).preferences,
@@ -625,6 +612,40 @@ final class CrossVersionStateRegressionTests: XCTestCase,
     }
 
     @MainActor
+    func testInvalidFontImportLeavesPreexistingDestinationIntact() async throws {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = ReaderFontStore(baseDirectoryURL: directory)
+        for _ in 0..<200 where !store.isReady {
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+        XCTAssertTrue(store.isReady)
+        XCTAssertNil(store.persistenceError)
+        let data = Data("existing file".utf8)
+        let digest = SecurePersistenceDigest.sha256(data)
+        let destination = try SecurePersistenceLocation.applicationSupport(baseDirectoryURL: directory)
+            .directoryURL.appendingPathComponent("reader-fonts/\(digest).ttf")
+        try data.write(to: destination)
+        let prepared = PreparedReaderFontImport(
+            data: Data("mismatched data".utf8),
+            fileExtension: "ttf",
+            postScriptName: "ReaderTest",
+            displayName: "ReaderTest",
+            sha256: digest
+        )
+        do {
+            try await store.importFont(prepared)
+            XCTFail("Expected an invalid font error")
+        } catch {
+            XCTAssertEqual(error as? ReaderFontStoreError, .invalidFont)
+        }
+        XCTAssertEqual(try Data(contentsOf: destination), data)
+        XCTAssertTrue(store.entries.isEmpty)
+    }
+
+    @MainActor
     func testMissingImportedReaderFontSelectionFallsBackToSystem() throws {
         let defaults = try makeScratchDefaults()
         let keys = ReadingPreferencesStore.StorageKeys(
@@ -682,6 +703,7 @@ final class CrossVersionStateRegressionTests: XCTestCase,
     }
 
     func testReaderMediaRequestPolicyControlsAutomaticAndFallbackRequests() {
+        XCTAssertEqual(ReaderMediaRequestPolicy.resolve(.originalOnOpen), ReaderMediaRequestPolicy.resolve(.automatic))
         XCTAssertEqual(
             ReaderMediaRequestPolicy.resolve(.automatic),
             ReaderMediaRequestPolicy(loadsAutomatically: true, allowsFallback: true)

@@ -223,7 +223,7 @@ final class VoicePlaybackCoordinator: ObservableObject {
     private let playerFactory: any VoiceAudioPlayerCreating
     private let audioSession: any VoiceAudioSessionControlling
     private let notificationCenter: NotificationCenter
-    private var notificationTokens: [NSObjectProtocol] = []
+    private var observations: [MainQueueObservation] = []
     private var loadTask: Task<Void, Never>?
     private var progressTask: Task<Void, Never>?
     private var audioSessionReleaseRetryTask: Task<Void, Never>?
@@ -255,7 +255,6 @@ final class VoicePlaybackCoordinator: ObservableObject {
         loadTask?.cancel()
         progressTask?.cancel()
         audioSessionReleaseRetryTask?.cancel()
-        notificationTokens.forEach(notificationCenter.removeObserver)
     }
 
     func state(forMD5 md5: String) -> VoicePlaybackState {
@@ -736,69 +735,36 @@ final class VoicePlaybackCoordinator: ObservableObject {
     }
 
     private func observeSystemEvents() {
-        notificationTokens.append(notificationCenter.addObserver(
-            forName: AVAudioSession.interruptionNotification,
-            object: nil,
-            queue: .main
-        ) { [weak self] notification in
-            MainActor.assumeIsolated {
-                self?.receiveInterruption(notification)
-            }
-        })
-        notificationTokens.append(notificationCenter.addObserver(
-            forName: AVAudioSession.routeChangeNotification,
-            object: nil,
-            queue: .main
-        ) { [weak self] notification in
-            MainActor.assumeIsolated {
-                self?.receiveRouteChange(notification)
-            }
-        })
-        notificationTokens.append(notificationCenter.addObserver(
-            forName: UIApplication.didEnterBackgroundNotification,
-            object: nil,
-            queue: .main
-        ) { [weak self] _ in
-            MainActor.assumeIsolated {
+        observations = [
+            MainQueueObservation(
+                AVAudioSession.interruptionNotification,
+                center: notificationCenter,
+                extract: { AudioSessionEvent.interruption(from: $0) }
+            ) { [weak self] event in
+                switch event {
+                case .began(let reason):
+                    self?.handleInterruptionBegan(reason: reason)
+                case .ended(let shouldResume):
+                    self?.handleInterruptionEnded(shouldResume: shouldResume)
+                }
+            },
+            MainQueueObservation(
+                AVAudioSession.routeChangeNotification,
+                center: notificationCenter,
+                extract: { AudioSessionEvent.routeChange(from: $0) }
+            ) { [weak self] reason in
+                self?.handleRouteChange(reason: reason)
+            },
+            MainQueueObservation(
+                UIApplication.didEnterBackgroundNotification, center: notificationCenter
+            ) { [weak self] in
                 self?.handleApplicationDidEnterBackground()
-            }
-        })
-        notificationTokens.append(notificationCenter.addObserver(
-            forName: UIApplication.willEnterForegroundNotification,
-            object: nil,
-            queue: .main
-        ) { [weak self] _ in
-            MainActor.assumeIsolated {
+            },
+            MainQueueObservation(
+                UIApplication.willEnterForegroundNotification, center: notificationCenter
+            ) { [weak self] in
                 self?.handleApplicationWillEnterForeground()
             }
-        })
-    }
-
-    private func receiveInterruption(_ notification: Notification) {
-        guard let rawType = (notification.userInfo?[AVAudioSessionInterruptionTypeKey] as? NSNumber)?.uintValue,
-              let type = AVAudioSession.InterruptionType(rawValue: rawType) else {
-            return
-        }
-        switch type {
-        case .began:
-            let rawReason = (notification.userInfo?[AVAudioSessionInterruptionReasonKey] as? NSNumber)?.uintValue
-            let reason = rawReason.flatMap(AVAudioSession.InterruptionReason.init(rawValue:))
-            handleInterruptionBegan(reason: reason)
-        case .ended:
-            let rawOptions = (notification.userInfo?[AVAudioSessionInterruptionOptionKey] as? NSNumber)?.uintValue ?? 0
-            handleInterruptionEnded(
-                shouldResume: AVAudioSession.InterruptionOptions(rawValue: rawOptions).contains(.shouldResume)
-            )
-        @unknown default:
-            break
-        }
-    }
-
-    private func receiveRouteChange(_ notification: Notification) {
-        guard let rawReason = (notification.userInfo?[AVAudioSessionRouteChangeReasonKey] as? NSNumber)?.uintValue,
-              let reason = AVAudioSession.RouteChangeReason(rawValue: rawReason) else {
-            return
-        }
-        handleRouteChange(reason: reason)
+        ]
     }
 }

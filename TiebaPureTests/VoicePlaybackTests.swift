@@ -1,6 +1,7 @@
 import AVFoundation
 import UIKit
 import XCTest
+import os
 @testable import TiebaPure
 
 final class VoiceAudioClientTests: XCTestCase {
@@ -81,11 +82,11 @@ final class VoiceAudioClientTests: XCTestCase {
 
     func testClientAcceptsAudioAndOctetStreamMIMETypes() async throws {
         for mimeType in ["audio/mpeg", "audio/amr", "application/octet-stream"] {
-            VoiceAudioURLProtocol.mimeType = mimeType
-            VoiceAudioURLProtocol.payload = Data([0x01, 0x02, 0x03])
+            VoiceAudioURLProtocol.response.mimeType = mimeType
+            VoiceAudioURLProtocol.response.payload = Data([0x01, 0x02, 0x03])
             let payload = try await makeClient().load(md5: md5, onProgress: nil)
 
-            XCTAssertEqual(payload.data, VoiceAudioURLProtocol.payload)
+            XCTAssertEqual(payload.data, VoiceAudioURLProtocol.response.payload)
             XCTAssertEqual(payload.mimeType, mimeType)
             XCTAssertEqual(VoiceAudioURLProtocol.lastRequest?.url?.host, "tiebac.baidu.com")
             XCTAssertEqual(
@@ -111,8 +112,8 @@ final class VoiceAudioClientTests: XCTestCase {
     func testClientRejectsHTMLAndMissingMIMEType() async throws {
         let progressRecorder = VoiceProgressRecorder()
         for mimeType in ["text/html", "application/json", "audio/", ""] {
-            VoiceAudioURLProtocol.mimeType = mimeType
-            VoiceAudioURLProtocol.payload = Data("not audio".utf8)
+            VoiceAudioURLProtocol.response.mimeType = mimeType
+            VoiceAudioURLProtocol.response.payload = Data("not audio".utf8)
             do {
                 _ = try await makeClient().load(md5: md5) { _ in
                     await progressRecorder.record()
@@ -130,9 +131,9 @@ final class VoiceAudioClientTests: XCTestCase {
     }
 
     func testClientRejectsDeclaredAndStreamedOverflow() async throws {
-        VoiceAudioURLProtocol.mimeType = "audio/mpeg"
-        VoiceAudioURLProtocol.payload = Data(repeating: 0x01, count: 9)
-        VoiceAudioURLProtocol.declaredContentLength = 9
+        VoiceAudioURLProtocol.response.mimeType = "audio/mpeg"
+        VoiceAudioURLProtocol.response.payload = Data(repeating: 0x01, count: 9)
+        VoiceAudioURLProtocol.response.declaredContentLength = 9
         do {
             _ = try await makeClient(maximumBytes: 8).load(md5: md5, onProgress: nil)
             XCTFail("Expected declared response limit")
@@ -140,7 +141,7 @@ final class VoiceAudioClientTests: XCTestCase {
             XCTAssertEqual(error as? TiebaHTTPError, .responseTooLarge(limit: 8))
         }
 
-        VoiceAudioURLProtocol.declaredContentLength = nil
+        VoiceAudioURLProtocol.response.declaredContentLength = nil
         do {
             _ = try await makeClient(maximumBytes: 8).load(md5: md5, onProgress: nil)
             XCTFail("Expected streamed response limit")
@@ -151,9 +152,9 @@ final class VoiceAudioClientTests: XCTestCase {
 
     func testClientRejectsBadStatusAndEmptyAudio() async throws {
         let progressRecorder = VoiceProgressRecorder()
-        VoiceAudioURLProtocol.statusCode = 503
-        VoiceAudioURLProtocol.mimeType = "audio/mpeg"
-        VoiceAudioURLProtocol.payload = Data([0x01])
+        VoiceAudioURLProtocol.response.statusCode = 503
+        VoiceAudioURLProtocol.response.mimeType = "audio/mpeg"
+        VoiceAudioURLProtocol.response.payload = Data([0x01])
         do {
             _ = try await makeClient().load(md5: md5) { _ in
                 await progressRecorder.record()
@@ -165,8 +166,8 @@ final class VoiceAudioClientTests: XCTestCase {
         let rejectedProgressCount = await progressRecorder.count()
         XCTAssertEqual(rejectedProgressCount, 0, "错误状态码不得开始流式读取")
 
-        VoiceAudioURLProtocol.statusCode = 200
-        VoiceAudioURLProtocol.payload = Data()
+        VoiceAudioURLProtocol.response.statusCode = 200
+        VoiceAudioURLProtocol.response.payload = Data()
         do {
             _ = try await makeClient().load(md5: md5, onProgress: nil)
             XCTFail("Expected empty response failure")
@@ -241,6 +242,44 @@ final class VoicePlaybackCoordinatorTests: XCTestCase {
         XCTAssertTrue(playerFactory.players.isEmpty)
         XCTAssertEqual(audioSession.activationCount, 0)
         XCTAssertEqual(audioSession.deactivationCount, 0)
+    }
+
+    func testObservationIgnoresUnrelatedObjectsAndStopsWhenReleased() {
+        let center = NotificationCenter()
+        let name = Notification.Name("test-playback-event")
+        let item = NSObject()
+        var calls = 0
+        var observation: MainQueueObservation? = MainQueueObservation(
+            name, object: item, center: center
+        ) {
+            calls += 1
+        }
+        center.post(name: name, object: NSObject())
+        XCTAssertEqual(calls, 0)
+        center.post(name: name, object: item)
+        XCTAssertEqual(calls, 1)
+        XCTAssertNotNil(observation)
+        observation = nil
+        center.post(name: name, object: item)
+        XCTAssertEqual(calls, 1)
+    }
+
+    func testPlaybackEventExtractionIgnoresMissingValuesAndHandlesRouteChanges() {
+        let empty = Notification(name: AVAudioSession.interruptionNotification)
+        XCTAssertNil(AudioSessionEvent.interruption(from: empty))
+        XCTAssertNil(AudioSessionEvent.routeChange(from: empty))
+        let change = Notification(
+            name: AVAudioSession.routeChangeNotification,
+            userInfo: [AVAudioSessionRouteChangeReasonKey: AVAudioSession.RouteChangeReason.oldDeviceUnavailable.rawValue]
+        )
+        XCTAssertEqual(AudioSessionEvent.routeChange(from: change), .oldDeviceUnavailable)
+        let ended = Notification(
+            name: AVAudioSession.interruptionNotification,
+            userInfo: [AVAudioSessionInterruptionTypeKey: AVAudioSession.InterruptionType.ended.rawValue]
+        )
+        guard case .ended(false) = AudioSessionEvent.interruption(from: ended) else {
+            return XCTFail("An interruption without options must not restart playback")
+        }
     }
 
     func testBackgroundNotificationSynchronouslyCancelsLoading() async throws {
@@ -944,42 +983,50 @@ final class VoicePlaybackCoordinatorTests: XCTestCase {
 }
 
 private final class VoiceAudioURLProtocol: URLProtocol {
-    static var payload = Data()
-    static var mimeType = "audio/mpeg"
-    static var statusCode = 200
-    static var declaredContentLength: Int?
-    static var lastRequest: URLRequest?
+    struct Response: Sendable {
+        var payload = Data()
+        var mimeType = "audio/mpeg"
+        var statusCode = 200
+        var declaredContentLength: Int?
+    }
+
+    private static let configured = OSAllocatedUnfairLock(initialState: Response())
+    private static let recorded = OSAllocatedUnfairLock<URLRequest?>(initialState: nil)
+    static var response: Response {
+        get { configured.withLock { $0 } }
+        set { configured.withLock { $0 = newValue } }
+    }
+    static var lastRequest: URLRequest? { recorded.withLock { $0 } }
 
     static func reset() {
-        payload = Data()
-        mimeType = "audio/mpeg"
-        statusCode = 200
-        declaredContentLength = nil
-        lastRequest = nil
+        response = Response()
+        recorded.withLock { $0 = nil }
     }
 
     override class func canInit(with request: URLRequest) -> Bool { true }
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
 
     override func startLoading() {
-        Self.lastRequest = request
+        let request = request
+        let stub = Self.response
+        Self.recorded.withLock { $0 = request }
         guard let url = request.url else { return }
         var headers: [String: String] = [:]
-        if Self.mimeType.isEmpty == false {
-            headers["Content-Type"] = Self.mimeType
+        if stub.mimeType.isEmpty == false {
+            headers["Content-Type"] = stub.mimeType
         }
-        if let declaredContentLength = Self.declaredContentLength {
+        if let declaredContentLength = stub.declaredContentLength {
             headers["Content-Length"] = "\(declaredContentLength)"
         }
         let response = HTTPURLResponse(
             url: url,
-            statusCode: Self.statusCode,
+            statusCode: stub.statusCode,
             httpVersion: nil,
             headerFields: headers
         )!
         client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
-        if Self.payload.isEmpty == false {
-            client?.urlProtocol(self, didLoad: Self.payload)
+        if stub.payload.isEmpty == false {
+            client?.urlProtocol(self, didLoad: stub.payload)
         }
         client?.urlProtocolDidFinishLoading(self)
     }

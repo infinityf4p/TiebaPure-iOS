@@ -7,20 +7,33 @@ struct SettingsView: View {
     @EnvironmentObject private var forumSignSettingsStore: ForumSignSettingsStore
     @EnvironmentObject private var forumSignCoordinator: ForumSignCoordinator
     @Environment(\.colorScheme) private var effectiveColorScheme
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     let account: Account?
 
     @State private var confirmsLogout = false
     @State private var isLoggingOut = false
     @State private var logoutErrorMessage: String?
+    /// Mirrored into view state so the footer text follows the switch: a custom
+    /// `Binding` writing straight to `UserDefaults` would leave the rest of the
+    /// form showing the old value.
+    @State private var isDiagnosticLogEnabled = DiagnosticLogSettings().isEnabled
 
     var body: some View {
         Form {
             Section {
                 Picker("显示模式", selection: appearanceSelection) {
                     ForEach(AppAppearance.allCases) { appearance in
-                        Label(appearance.title, systemImage: appearance.systemImage)
-                            .tag(appearance)
-                            .accessibilityIdentifier("appearance-option-\(appearance.rawValue)")
+                        Group {
+                            if dynamicTypeSize.isAccessibilitySize {
+                                // Leave space for the inline picker's checkmark
+                                // without shrinking the selected system font.
+                                Text(appearance.title)
+                            } else {
+                                Label(appearance.title, systemImage: appearance.systemImage)
+                            }
+                        }
+                        .tag(appearance)
+                        .accessibilityIdentifier("appearance-option-\(appearance.rawValue)")
                     }
                 }
                 .pickerStyle(.inline)
@@ -35,7 +48,6 @@ struct SettingsView: View {
                     Spacer(minLength: TiebaPureTheme.Spacing.sm)
 
                     Text(effectiveAppearanceTitle)
-                        .foregroundStyle(.secondary)
                         .lineLimit(1)
                         .layoutPriority(1)
                         .accessibilityLabel("当前显示为\(effectiveAppearanceTitle)")
@@ -43,7 +55,7 @@ struct SettingsView: View {
                 }
                 .frame(maxWidth: .infinity)
             } footer: {
-                Text("选择后会立即应用；跟随系统会随 iPhone 的外观设置自动切换。")
+                Text("选择后立即生效。「跟随系统」会随设备外观自动切换。")
             }
 
             Section {
@@ -92,6 +104,26 @@ struct SettingsView: View {
                 Text("内容")
             } footer: {
                 Text("发帖和回帖使用非官方实验接口。开启并使用后，可能触发贴吧风控，造成内容被隐藏或删除、账号功能受限；极端情况下账号可能被冻结。请确认能够承担风险后再使用。关闭点赞后仍会显示点赞数量；设置和屏蔽规则仅保存在本机。")
+            }
+
+            Section {
+                Toggle(isOn: diagnosticLogSelection) {
+                    Label("记录诊断日志", systemImage: "record.circle")
+                }
+                .accessibilityHint("关闭后停止记录并清空日志")
+                .accessibilityIdentifier("settings-diagnostics-logging-toggle")
+
+                NavigationLink {
+                    DiagnosticsLogView()
+                } label: {
+                    Label("诊断日志", systemImage: "doc.text.magnifyingglass")
+                }
+                .accessibilityHint("查看或导出首页、话题、进吧和签到等操作的诊断摘要")
+                .accessibilityIdentifier("settings-diagnostics-entry")
+            } header: {
+                Text("诊断")
+            } footer: {
+                Text(diagnosticLogFooterText)
             }
 
             if let account {
@@ -211,11 +243,30 @@ struct SettingsView: View {
         )
     }
 
+    private var diagnosticLogSelection: Binding<Bool> {
+        Binding(
+            get: { isDiagnosticLogEnabled },
+            set: { enabled in
+                DiagnosticLogSettings().setEnabled(enabled)
+                isDiagnosticLogEnabled = enabled
+                if !enabled { Task { await AppLog.shared.clear() } }
+            }
+        )
+    }
+
+    private var diagnosticLogFooterText: String {
+        if isDiagnosticLogEnabled {
+            return "记录请求结果、条目数、错误类型和耗时，帮助排查加载或签到问题。"
+                + "记录只保存在内存中，关闭记录即清空。分享前请检查导出内容。"
+        }
+        return "默认关闭。需要排查问题时，可临时开启并复现问题。"
+    }
+
     private var signFooterText: String {
         if let message = signStatusMessage {
             return message
         }
-        return "签到会按关注列表逐个请求，需要几秒到几十秒；同一天只会自动执行一次。"
+        return "今天已签到的贴吧会直接跳过，只对还没签的吧逐个请求；同一天只会自动执行一次。"
     }
 
     private var signStatusMessage: String? {

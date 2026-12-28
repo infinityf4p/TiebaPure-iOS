@@ -38,17 +38,21 @@ final class ContentFilterTests: XCTestCase {
         XCTAssertFalse(TiebaContentFilter.shouldKeep(content: voice))
     }
 
-    func testFilterDropsAdAndFoldedPostsEvenWithValidFloors() {
-        var ad = Tieba_Post()
-        ad.advertisement = Tieba_Advertisement()
-        ad.floor = 2
-
-        var folded = Tieba_Post()
-        folded.isFold = 1
-        folded.floor = 3
-
-        XCTAssertFalse(TiebaContentFilter.shouldKeep(post: ad))
-        XCTAssertFalse(TiebaContentFilter.shouldKeep(post: folded))
+    func testAdvertisementMetadataDoesNotHideRepliesButFoldingStillDoes() {
+        var post = Tieba_Post()
+        post.floor = 9
+        post.advertisement = Tieba_Advertisement()
+        XCTAssertFalse(TiebaContentFilter.shouldKeep(post: post), "An empty placeholder still has no content")
+        post.subPostNumber = 35
+        XCTAssertTrue(TiebaContentFilter.shouldKeep(post: post))
+        post.advertisement.advertisementID = "advertisement_test1"
+        post.subPostNumber = 0
+        var body = Tieba_PbContent()
+        body.text = "普通回复"
+        post.content = [body]
+        XCTAssertTrue(TiebaContentFilter.shouldKeep(post: post))
+        post.isFold = 1
+        XCTAssertFalse(TiebaContentFilter.shouldKeep(post: post))
     }
 
     func testFilterKeepsValidVoiceFloorsAndDropsInvalidOrEmptyFloors() {
@@ -280,13 +284,16 @@ final class ContentFilterTests: XCTestCase {
         live.alaInfo = Tieba_AlaLiveInfo()
         XCTAssertFalse(TiebaContentFilter.shouldKeep(thread: live))
 
-        var ad = Tieba_Post()
-        ad.advertisement = Tieba_Advertisement()
-        ad.floor = 2
+        var reply = Tieba_Post()
+        reply.advertisement.advertisementID = "metadata"
+        reply.floor = 2
         var text = Tieba_PbContent()
         text.text = "普通内容"
-        ad.content = [text]
-        XCTAssertFalse(TiebaContentFilter.shouldKeep(post: ad))
+        reply.content = [text]
+        XCTAssertTrue(TiebaContentFilter.shouldKeep(post: reply))
+        TiebaContentFilter.updateBlocklist(BlocklistSnapshot(keywords: ["普通"]))
+        XCTAssertFalse(TiebaContentFilter.shouldKeep(post: reply))
+        XCTAssertTrue(TiebaContentFilter.shouldMap(post: reply))
     }
 
     func testStructuralPostFilterKeepsBlocklistedFirstFloorForThreadDetail() {

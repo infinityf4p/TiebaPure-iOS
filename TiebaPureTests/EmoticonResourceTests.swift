@@ -1,6 +1,7 @@
 import Foundation
 import UIKit
 import XCTest
+import os
 @testable import TiebaPure
 
 final class EmoticonResourceTests: XCTestCase {
@@ -519,25 +520,21 @@ private final class EmoticonTestClock: @unchecked Sendable {
 }
 
 private final class EmoticonURLProtocol: URLProtocol {
-    private static let lock = NSLock()
-    private static var responseData = Data()
-    private static var responseMIMEType = "image/png"
-    private static var responseDeclaredLength: Int?
-    private static var requests = 0
-
-    static var requestCount: Int {
-        lock.lock()
-        defer { lock.unlock() }
-        return requests
+    private struct Response: Sendable {
+        let data: Data
+        let mimeType: String
+        let declaredLength: Int?
+        var requests = 0
     }
 
+    private static let response = OSAllocatedUnfairLock(
+        initialState: Response(data: Data(), mimeType: "image/png", declaredLength: nil)
+    )
+
+    static var requestCount: Int { response.withLock { $0.requests } }
+
     static func configure(data: Data, mimeType: String, declaredLength: Int? = nil) {
-        lock.lock()
-        responseData = data
-        responseMIMEType = mimeType
-        responseDeclaredLength = declaredLength
-        requests = 0
-        lock.unlock()
+        response.withLock { $0 = Response(data: data, mimeType: mimeType, declaredLength: declaredLength) }
     }
 
     static func reset() {
@@ -548,12 +545,10 @@ private final class EmoticonURLProtocol: URLProtocol {
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
 
     override func startLoading() {
-        Self.lock.lock()
-        let data = Self.responseData
-        let mimeType = Self.responseMIMEType
-        let declaredLength = Self.responseDeclaredLength
-        Self.requests += 1
-        Self.lock.unlock()
+        let (data, mimeType, declaredLength) = Self.response.withLock { response in
+            response.requests += 1
+            return (response.data, response.mimeType, response.declaredLength)
+        }
 
         guard let url = request.url else {
             client?.urlProtocol(self, didFailWithError: URLError(.badURL))

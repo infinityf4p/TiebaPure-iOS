@@ -12,10 +12,13 @@ enum FixtureScenario: String {
     case expired
     case slow
     case paginationFailure
+    case accountPaginationFailure
     case longContent
     case textClipping
+    case readerLinks
     case largeLikeCount
     case subpostReference
+    case unnumberedSubposts
     case imageGesture
     case privateProfile
     case profileManagement
@@ -23,8 +26,14 @@ enum FixtureScenario: String {
     case forumIDOnly
     case forumCategories
     case forumCategoryRace
+    case hotCategories
     case voicePlayback
     case signFailure
+    case signAlreadyDone
+    case signAllDone
+    case signGuideExpired
+    case signTokenExpired
+    case loginFailureOnce
     case readingPosition
     case scrollPerformance
     case layoutPreview
@@ -48,11 +57,63 @@ struct FixtureTiebaAPI: TiebaAPIService {
 
     func validateLogin(cookies: BaiduCookies) async throws -> Account {
         try await prepare()
+        if scenario == .loginFailureOnce, await state.isFirstLoginAttempt() {
+            throw URLError(.timedOut)
+        }
         return Self.account
+    }
+
+    func hotThreads(account: Account?, tabCode: String) async throws -> HotFeed {
+        try await prepare()
+        if scenario == .hotCategories {
+            let tabs: [HotTab] = [
+                .all,
+                HotTab(code: "tech", name: "数码"),
+                HotTab(code: "gone", name: "已撤分类")
+            ]
+            switch tabCode {
+            case "tech":
+                if await state.isFirstTechRequest() { throw URLError(.timedOut) }
+                return HotFeed(tabs: tabs, threads: [Self.threads[2]])
+            case "gone":
+                return HotFeed(tabs: Array(tabs.prefix(2)), threads: [Self.threads[1]])
+            default:
+                return HotFeed(
+                    tabs: tabs,
+                    topics: [
+                        HotTopic(id: 7, name: "这是一条用于核对换行与讨论数对齐的长话题", discussCount: 1_234_500),
+                        HotTopic(id: 8, name: "横竖屏切换", discussCount: 90_500),
+                        HotTopic(id: 9, name: "阅读进度", discussCount: 20)
+                    ],
+                    threads: [Self.threads[0]]
+                )
+            }
+        }
+        return HotFeed(
+            tabs: [.all],
+            topics: [HotTopic(id: 7, name: "分页验证", discussCount: 20)],
+            threads: Self.threads
+        )
+    }
+
+    func topicThreads(
+        account: Account?, topicID: Int64, topicName: String,
+        cursor: String, page: Int, pageSize: Int
+    ) async throws -> TopicThreadPage {
+        try await prepare(page: page)
+        let first = Self.threads[0]
+        // Repeated rows within and across pages, followed by a stale cursor.
+        return TopicThreadPage(
+            info: nil,
+            threads: cursor.isEmpty ? [first, first] : [first, Self.threads[2]],
+            hasMore: true,
+            nextCursor: "next"
+        )
     }
 
     func personalizedThreads(account: Account?, page: Int, loadType: Int) async throws -> [ThreadSummary] {
         try await prepare(page: page)
+        await AppLog.shared.record(.info, "首页推荐", "模拟数据")
         guard scenario != .empty else { return [] }
         if scenario == .slowHomeRefresh, page == 1 {
             let requestNumber = await state.nextPersonalizedPageOneRequestNumber()
@@ -66,7 +127,9 @@ struct FixtureTiebaAPI: TiebaAPIService {
             return [duplicate]
         }
         if scenario == .slowPaginationRefresh, page > 1 {
-            try await Task.sleep(nanoseconds: 10_000_000_000)
+            // A four-row feed prefetches as soon as the first row appears.
+            // Leave enough time for accessibility to attach on a cold simulator.
+            try await Task.sleep(nanoseconds: 60_000_000_000)
         }
         if (scenario == .refreshUpdate || scenario == .slowPaginationRefresh), page == 1 {
             let requestNumber = await state.nextPersonalizedPageOneRequestNumber()
@@ -281,6 +344,13 @@ struct FixtureTiebaAPI: TiebaAPIService {
                 .text(text),
                 .link(title: "百度贴吧 HTTPS 链接", url: URL(string: "https://tieba.baidu.com"))
             ]
+        if scenario == .readerLinks {
+            mainBlocks = [
+                .link(title: "打开关联回复", url: URL(string: "https://tieba.baidu.com/p/1002?pid=2002")),
+                .text("\n"),
+                .link(title: "普通网页", url: URL(string: "https://fixture.invalid/reader"))
+            ]
+        }
         if scenario == .scrollPerformance {
             switch scrollVariant {
             case "text":
@@ -337,6 +407,8 @@ struct FixtureTiebaAPI: TiebaAPIService {
             replySubposts = Self.largeLikeCountSubpostFixtures
         case .subpostReference:
             replySubposts = Self.referenceSubpostFixtures
+        case .unnumberedSubposts:
+            replySubposts = Array(Self.unnumberedReplies.prefix(4))
         default:
             replySubposts = Self.subpostFixtures
         }
@@ -350,7 +422,7 @@ struct FixtureTiebaAPI: TiebaAPIService {
             blocks: usesVoicePlayback
                 ? [.text("失败与重试夹具"), .voice(Self.failingVoice)]
                 : [.text(replyText), .mention(userID: 1, text: "@合成作者")],
-            subpostCount: replySubposts.count,
+            subpostCount: scenario == .unnumberedSubposts ? Self.unnumberedReplies.count : replySubposts.count,
             likeCount: usesLargeLikeCount ? 123_456 : 3,
             previewSubposts: replySubposts
         )
@@ -390,6 +462,14 @@ struct FixtureTiebaAPI: TiebaAPIService {
         )
     }
 
+    // pb/floor may omit every floor number. IDs need not follow display order.
+    private static let unnumberedReplies: [Subpost] = (1...35).map { index in
+        var item = subpostFixtures[0]
+        item.id = UInt64(4_000 - index)
+        item.floor = 0
+        return item
+    }
+
     func subposts(
         account: Account?,
         threadID: Int64,
@@ -397,9 +477,16 @@ struct FixtureTiebaAPI: TiebaAPIService {
         forumID: Int64,
         page: Int,
         subpostID: UInt64
-    ) async throws -> [Subpost] {
+    ) async throws -> SubpostPage {
         try await prepare(page: page)
-        guard page == 1 else { return [] }
+        if scenario == .unnumberedSubposts, postID == 2_002 {
+            switch page {
+            case 1: return SubpostPage(items: Array(Self.unnumberedReplies.prefix(29)), nextPage: 2)
+            case 2: return SubpostPage(items: Array(Self.unnumberedReplies.dropFirst(29)), nextPage: nil)
+            default: return SubpostPage(items: [], nextPage: nil)
+            }
+        }
+        guard page == 1 else { return SubpostPage(items: [], nextPage: nil) }
         let fixtureSubposts: [Subpost]
         switch scenario {
         case .longContent:
@@ -412,7 +499,7 @@ struct FixtureTiebaAPI: TiebaAPIService {
             fixtureSubposts = Self.subpostFixtures
         }
         let submittedSubposts = await state.submittedSubposts(parentPostID: postID)
-        return fixtureSubposts + submittedSubposts
+        return SubpostPage(items: fixtureSubposts + submittedSubposts, nextPage: nil)
     }
 
     func userProfile(account: Account?, user: UserSummary) async throws -> UserProfile {
@@ -495,6 +582,12 @@ struct FixtureTiebaAPI: TiebaAPIService {
         page: Int
     ) async throws -> UserRelationshipPage {
         try await prepare(page: page)
+        if scenario == .accountPaginationFailure {
+            try await state.checkAccountPage(page)
+            return UserRelationshipPage(
+                users: page == 1 ? [] : [Self.author], currentPage: page, totalCount: 2, hasMore: page == 1
+            )
+        }
         guard scenario != .empty, page == 1 else {
             return UserRelationshipPage(users: [], currentPage: page, totalCount: 0, hasMore: false)
         }
@@ -596,6 +689,47 @@ struct FixtureTiebaAPI: TiebaAPIService {
         )
     }
 
+    /// The write token a check-in run resolves once for the whole list. It is
+    /// counted rather than stubbed away because "how many handshakes did this
+    /// run cost" is the property the coordinator is judged on, and it is
+    /// invisible from the outside otherwise.
+    func signingTBS(account: Account) async throws -> String {
+        _ = account
+        try await prepare()
+        _ = await state.nextSigningTBSRequest()
+        if scenario == .signTokenExpired {
+            throw TiebaAPIError.sessionExpired(code: 110001, message: "登录已失效")
+        }
+        return "fixture-tbs"
+    }
+
+    func signingTBSRequestCount() async -> Int {
+        await state.signingTBSRequests()
+    }
+
+    /// The guide listing the check-in coordinator reads to skip forums that are
+    /// already signed today. Services without that listing reject the call, so
+    /// only the dedicated scenarios answer it: `signAlreadyDone` leaves the
+    /// second forum to sign, `signAllDone` leaves nothing to do at all.
+    func followedForumStatuses(account: Account) async throws -> [FollowedForumStatus] {
+        try await prepare()
+        if scenario == .signGuideExpired {
+            throw TiebaAPIError.sessionExpired(code: 110001, message: "登录已失效")
+        }
+        guard scenario == .signAlreadyDone || scenario == .signAllDone else {
+            throw UserProfileMutationError.unsupportedByService
+        }
+        let everythingSigned = scenario == .signAllDone
+        return [
+            FollowedForumStatus(forumID: Self.forum.id, level: 7, isSignedToday: true),
+            FollowedForumStatus(
+                forumID: Self.forumTwo.id,
+                level: 3,
+                isSignedToday: everythingSigned
+            )
+        ]
+    }
+
     func accountThreadFavorites(account: Account, page: Int) async throws -> AccountThreadFavoritesPage {
         try await prepare(page: page)
         guard scenario != .empty, page == 1 else {
@@ -653,6 +787,10 @@ struct FixtureTiebaAPI: TiebaAPIService {
     func messages(account: Account, kind: MessageKind, page: Int) async throws -> MessagesPage {
         _ = account
         try await prepare(page: page)
+        if scenario == .accountPaginationFailure {
+            try await state.checkAccountPage(page)
+            return MessagesPage(items: page == 1 ? [] : Self.replyMessages, currentPage: page, hasMore: page == 1)
+        }
         guard scenario != .empty, page == 1 else {
             return MessagesPage(items: [], currentPage: page, hasMore: false)
         }
@@ -1231,6 +1369,7 @@ private actor FixtureRequestState {
     private var userFollowStates: [String: Bool] = [:]
     private var forumFollowStates: [String: Bool] = [:]
     private var signedForums: Set<String> = []
+    private var signingTBSRequestCount = 0
     private var threadCollectStates: [String: Bool] = [:]
     private var submittedThreadValues: [Int64: ThreadSummary] = [:]
     private var submittedMainPostValues: [Int64: Post] = [:]
@@ -1240,6 +1379,31 @@ private actor FixtureRequestState {
     private var deletedThreadIDs = Set<Int64>()
     private var nextThreadID: Int64 = 9_001
     private var nextPostID: UInt64 = 19_001
+
+    private var hasRequestedTech = false
+
+    func isFirstTechRequest() -> Bool {
+        defer { hasRequestedTech = true }
+        return !hasRequestedTech
+    }
+
+    private var hasAttemptedLogin = false
+
+    func isFirstLoginAttempt() -> Bool {
+        defer { hasAttemptedLogin = true }
+        return !hasAttemptedLogin
+    }
+
+    // Simulate a filtered page, a timeout and a retry. Refetching page 1
+    // would discard the last successful cursor and restart the sequence.
+    private var accountPageRequests: [Int] = []
+
+    func checkAccountPage(_ page: Int) throws {
+        accountPageRequests.append(page)
+        guard accountPageRequests == [1] || accountPageRequests == [1, 2, 2] else {
+            throw URLError(.timedOut)
+        }
+    }
 
     func shouldFail(page: Int) -> Bool {
         failedPages.insert(page).inserted
@@ -1315,6 +1479,15 @@ private actor FixtureRequestState {
     /// fixture can exercise both the fresh check-in and the repeat.
     func markForumSigned(accountID: String, forumID: Int64) -> Bool {
         signedForums.insert("\(accountID)|\(forumID)").inserted
+    }
+
+    func nextSigningTBSRequest() -> Int {
+        signingTBSRequestCount += 1
+        return signingTBSRequestCount
+    }
+
+    func signingTBSRequests() -> Int {
+        signingTBSRequestCount
     }
 
     func setForumFollowed(_ followed: Bool, accountID: String, forumID: Int64) {

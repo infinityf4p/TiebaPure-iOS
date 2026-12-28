@@ -1038,7 +1038,7 @@ enum AppThreadReadingPositionPersistence {
                     supportsSwiftData: true
                 ) {
                     SwiftDataThreadReadingPositionPersistence(
-                        modelContainer: AppModelContainer.shared
+                        modelContainer: try AppModelContainer.shared
                     )
                 }.make()
                 if let swiftData = persistence as? SwiftDataThreadReadingPositionPersistence {

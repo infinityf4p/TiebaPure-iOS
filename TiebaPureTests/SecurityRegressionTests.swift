@@ -1,16 +1,11 @@
 import SwiftProtobuf
 import XCTest
+import os
 @testable import TiebaPure
 
 final class SecurityRegressionTests: XCTestCase {
     override func tearDown() {
-        SecurityURLProtocol.payload = Data()
-        SecurityURLProtocol.chunks = nil
-        SecurityURLProtocol.mimeType = "application/octet-stream"
-        SecurityURLProtocol.delay = 0
-        SecurityURLProtocol.chunkDelay = 0
-        SecurityURLProtocol.declaredContentLength = nil
-        SecurityURLProtocol.resetMetrics()
+        SecurityURLProtocol.reset()
         super.tearDown()
     }
 
@@ -125,8 +120,8 @@ final class SecurityRegressionTests: XCTestCase {
     }
 
     func testBoundedResponseRejectsDeclaredOverflow() async throws {
-        SecurityURLProtocol.payload = Data(repeating: 0x41, count: 9)
-        SecurityURLProtocol.declaredContentLength = 9
+        SecurityURLProtocol.response.payload = Data(repeating: 0x41, count: 9)
+        SecurityURLProtocol.response.declaredContentLength = 9
         let loader = BoundedURLSession(session: Self.session())
         do {
             _ = try await loader.data(for: URLRequest(url: URL(string: "https://example.com/large")!), maximumBytes: 8)
@@ -137,8 +132,8 @@ final class SecurityRegressionTests: XCTestCase {
     }
 
     func testBoundedResponseRejectsAccumulatedOverflowWithoutDeclaredLength() async throws {
-        SecurityURLProtocol.payload = Data(repeating: 0x41, count: 64 * 1_024)
-        SecurityURLProtocol.declaredContentLength = nil
+        SecurityURLProtocol.response.payload = Data(repeating: 0x41, count: 64 * 1_024)
+        SecurityURLProtocol.response.declaredContentLength = nil
         let loader = BoundedURLSession(session: Self.session())
         do {
             _ = try await loader.data(
@@ -153,13 +148,13 @@ final class SecurityRegressionTests: XCTestCase {
 
     func testBoundedResponseReportsMonotonicProgressForChunkedResponse() async throws {
         let chunkSize = 64 * 1_024
-        SecurityURLProtocol.chunks = [
+        SecurityURLProtocol.response.chunks = [
             Data(repeating: 0x41, count: chunkSize),
             Data(repeating: 0x42, count: chunkSize),
             Data(repeating: 0x43, count: chunkSize)
         ]
-        SecurityURLProtocol.declaredContentLength = chunkSize * 3
-        SecurityURLProtocol.chunkDelay = 0.02
+        SecurityURLProtocol.response.declaredContentLength = chunkSize * 3
+        SecurityURLProtocol.response.chunkDelay = 0.02
         let recorder = ProgressRecorder()
         let loader = BoundedURLSession(session: Self.session())
 
@@ -183,12 +178,12 @@ final class SecurityRegressionTests: XCTestCase {
 
     func testBoundedResponseDoesNotReportProgressPastStreamedLimit() async throws {
         let chunkSize = 64 * 1_024
-        SecurityURLProtocol.chunks = [
+        SecurityURLProtocol.response.chunks = [
             Data(repeating: 0x41, count: chunkSize),
             Data(repeating: 0x42, count: chunkSize)
         ]
-        SecurityURLProtocol.declaredContentLength = nil
-        SecurityURLProtocol.chunkDelay = 0.02
+        SecurityURLProtocol.response.declaredContentLength = nil
+        SecurityURLProtocol.response.chunkDelay = 0.02
         let recorder = ProgressRecorder()
         let loader = BoundedURLSession(session: Self.session())
         let limit = 100_000
@@ -214,13 +209,13 @@ final class SecurityRegressionTests: XCTestCase {
 
     func testBoundedResponseCancellationStopsFurtherProgressUpdates() async throws {
         let chunkSize = 64 * 1_024
-        SecurityURLProtocol.chunks = [
+        SecurityURLProtocol.response.chunks = [
             Data(repeating: 0x41, count: chunkSize),
             Data(repeating: 0x42, count: chunkSize),
             Data(repeating: 0x43, count: chunkSize)
         ]
-        SecurityURLProtocol.declaredContentLength = chunkSize * 3
-        SecurityURLProtocol.chunkDelay = 0.25
+        SecurityURLProtocol.response.declaredContentLength = chunkSize * 3
+        SecurityURLProtocol.response.chunkDelay = 0.25
         let recorder = ProgressRecorder()
         let loader = BoundedURLSession(session: Self.session())
         let task = Task {
@@ -250,8 +245,8 @@ final class SecurityRegressionTests: XCTestCase {
     }
 
     func testImageMIMEValidationRejectsNonImageResponse() async throws {
-        SecurityURLProtocol.payload = Data("not an image".utf8)
-        SecurityURLProtocol.mimeType = "text/html"
+        SecurityURLProtocol.response.payload = Data("not an image".utf8)
+        SecurityURLProtocol.response.mimeType = "text/html"
         let loader = BoundedURLSession(session: Self.session())
         do {
             _ = try await loader.data(
@@ -266,9 +261,9 @@ final class SecurityRegressionTests: XCTestCase {
     }
 
     func testImageMetadataUsesBodyFreeHeadWithoutRangeFallback() async throws {
-        SecurityURLProtocol.payload = Data()
-        SecurityURLProtocol.mimeType = "image/jpeg"
-        SecurityURLProtocol.declaredContentLength = 3_670_016
+        SecurityURLProtocol.response.payload = Data()
+        SecurityURLProtocol.response.mimeType = "image/jpeg"
+        SecurityURLProtocol.response.declaredContentLength = 3_670_016
         let client = TiebaImageMetadataClient(
             session: Self.session(),
             redirectScope: .publicHTTPS
@@ -315,8 +310,8 @@ final class SecurityRegressionTests: XCTestCase {
 
     @MainActor
     func testImagePipelineDownsamplesEachRequestedPreviewTier() async throws {
-        SecurityURLProtocol.payload = try XCTUnwrap(Self.largePNGData())
-        SecurityURLProtocol.mimeType = "image/png"
+        SecurityURLProtocol.response.payload = try XCTUnwrap(Self.largePNGData())
+        SecurityURLProtocol.response.mimeType = "image/png"
         let pipeline = Self.imagePipeline()
         let url = try XCTUnwrap(URL(string: "https://example.com/large-preview.png"))
 
@@ -339,9 +334,9 @@ final class SecurityRegressionTests: XCTestCase {
     }
 
     func testImagePipelineCancelsDownloadAfterLastWaiterLeaves() async throws {
-        SecurityURLProtocol.payload = Self.onePixelPNGData
-        SecurityURLProtocol.mimeType = "image/png"
-        SecurityURLProtocol.delay = 5
+        SecurityURLProtocol.response.payload = Self.onePixelPNGData
+        SecurityURLProtocol.response.mimeType = "image/png"
+        SecurityURLProtocol.response.delay = 5
         let pipeline = Self.imagePipeline()
         let url = try XCTUnwrap(URL(string: "https://example.com/cancelled-preview.png"))
         let task = Task {
@@ -365,9 +360,9 @@ final class SecurityRegressionTests: XCTestCase {
 
     @MainActor
     func testImagePipelineKeepsSharedDownloadUntilEveryWaiterLeaves() async throws {
-        SecurityURLProtocol.payload = Self.onePixelPNGData
-        SecurityURLProtocol.mimeType = "image/png"
-        SecurityURLProtocol.delay = 1
+        SecurityURLProtocol.response.payload = Self.onePixelPNGData
+        SecurityURLProtocol.response.mimeType = "image/png"
+        SecurityURLProtocol.response.delay = 1
         let pipeline = Self.imagePipeline()
         let url = try XCTUnwrap(URL(string: "https://example.com/shared-preview.png"))
         let first = Task {
@@ -405,10 +400,10 @@ final class SecurityRegressionTests: XCTestCase {
     }
 
     func testImageDownloadValidatesDataAndUsesDetectedFileType() async throws {
-        SecurityURLProtocol.payload = try XCTUnwrap(Data(base64Encoded:
+        SecurityURLProtocol.response.payload = try XCTUnwrap(Data(base64Encoded:
             "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
         ))
-        SecurityURLProtocol.mimeType = "image/png"
+        SecurityURLProtocol.response.mimeType = "image/png"
         let client = TiebaImageDownloadClient(
             session: Self.session(),
             redirectScope: .publicHTTPS
@@ -417,16 +412,16 @@ final class SecurityRegressionTests: XCTestCase {
 
         let payload = try await client.download(from: url)
 
-        XCTAssertEqual(payload.data, SecurityURLProtocol.payload)
+        XCTAssertEqual(payload.data, SecurityURLProtocol.response.payload)
         XCTAssertEqual(payload.mimeType, "image/png")
         XCTAssertEqual(payload.fileName, "original.png")
     }
 
     func testImageDownloadUpgradesInsecureSourceAndStillRejectsPrivateTargets() async throws {
-        SecurityURLProtocol.payload = try XCTUnwrap(Data(base64Encoded:
+        SecurityURLProtocol.response.payload = try XCTUnwrap(Data(base64Encoded:
             "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
         ))
-        SecurityURLProtocol.mimeType = "image/png"
+        SecurityURLProtocol.response.mimeType = "image/png"
         let client = TiebaImageDownloadClient(
             session: Self.session(),
             redirectScope: .publicHTTPS
@@ -436,7 +431,7 @@ final class SecurityRegressionTests: XCTestCase {
         // A legacy http source is upgraded to https instead of being dropped;
         // nothing is ever fetched over plain http.
         let payload = try await client.download(from: url)
-        XCTAssertEqual(payload.data, SecurityURLProtocol.payload)
+        XCTAssertEqual(payload.data, SecurityURLProtocol.response.payload)
         XCTAssertEqual(SecurityURLProtocol.lastRequestURL?.scheme, "https")
 
         for rejected in ["http://127.0.0.1/original.jpg", "file:///tmp/original.jpg"] {
@@ -450,9 +445,66 @@ final class SecurityRegressionTests: XCTestCase {
         }
     }
 
+    private func mediaSample(brand: String) -> Data {
+        Data([0, 0, 0, 24]) + Data("ftyp".utf8) + Data(brand.utf8)
+            + Data([0, 0, 0, 0]) + Data("isommp42".utf8)
+    }
+
+    func testVideoDownloadRejectsMislabeledImagesAndTextWithNoLeakedFiles() async throws {
+        let directory = try Self.makeVideoTemporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let client = TiebaVideoDownloadClient(
+            configuration: Self.sessionConfiguration(),
+            temporaryDirectory: directory
+        )
+        let source = try XCTUnwrap(URL(string: "https://tb-video.bdstatic.com/mislabeled.mp4"))
+        for payload in [Data("<html>try again".utf8), mediaSample(brand: "heic"), mediaSample(brand: "avif")] {
+            SecurityURLProtocol.response.payload = payload
+            SecurityURLProtocol.response.mimeType = "video/mp4"
+            do {
+                let lease = try await client.download(from: source)
+                lease.release()
+                XCTFail("A non-video response must not reach the player")
+            } catch {
+                XCTAssertEqual(error as? TiebaVideoDownloadError, .invalidResponse)
+            }
+            XCTAssertTrue(try FileManager.default.contentsOfDirectory(atPath: directory.path).isEmpty)
+        }
+    }
+
+    func testOfflineVideoHonorsTheClientLimitAndNeverDeletesTheSavedFile() async throws {
+        let directory = try Self.makeVideoTemporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        SavedThreadMediaAuthorization.shared.register(rootURL: directory)
+        let source = directory.appendingPathComponent("demo.mp4")
+        let payload = mediaSample(brand: "isom")
+        try payload.write(to: source)
+        let client = TiebaVideoDownloadClient(maximumBytes: payload.count)
+        let lease = try await client.download(from: source)
+        lease.release()
+        XCTAssertEqual(try Data(contentsOf: source), payload)
+        try (payload + Data([0])).write(to: source)
+        do {
+            _ = try await client.download(from: source)
+            XCTFail("The client limit applies to offline playback too")
+        } catch {
+            XCTAssertEqual(error as? TiebaVideoDownloadError, .responseTooLarge(limit: payload.count))
+        }
+        try mediaSample(brand: "avif").write(to: source)
+        do {
+            _ = try await client.download(from: source)
+            XCTFail("An image is not a video")
+        } catch {
+            XCTAssertEqual(error as? TiebaVideoDownloadError, .invalidResponse)
+        }
+        XCTAssertTrue(FileManager.default.fileExists(atPath: source.path))
+    }
+
     func testVideoDownloadStreamsTrustedMP4ToLeaseAndReleaseDeletesFile() async throws {
-        SecurityURLProtocol.payload = Data(repeating: 0x5a, count: 128 * 1_024)
-        SecurityURLProtocol.mimeType = "video/mp4"
+        let sample = mediaSample(brand: "isom") + Data(repeating: 0x5a, count: 128 * 1_024)
+        SecurityURLProtocol.response.payload = sample
+        SecurityURLProtocol.response.chunks = [Data(sample.prefix(7)), Data(sample.dropFirst(7))]
+        SecurityURLProtocol.response.mimeType = "video/mp4"
         let directory = try Self.makeVideoTemporaryDirectory()
         defer { try? FileManager.default.removeItem(at: directory) }
         let client = TiebaVideoDownloadClient(
@@ -467,7 +519,7 @@ final class SecurityRegressionTests: XCTestCase {
         let lease = try await client.download(from: source)
 
         XCTAssertTrue(FileManager.default.fileExists(atPath: lease.fileURL.path))
-        XCTAssertEqual(try Data(contentsOf: lease.fileURL), SecurityURLProtocol.payload)
+        XCTAssertEqual(try Data(contentsOf: lease.fileURL), SecurityURLProtocol.response.payload)
         lease.release()
         XCTAssertFalse(FileManager.default.fileExists(atPath: lease.fileURL.path))
     }
@@ -478,13 +530,13 @@ final class SecurityRegressionTests: XCTestCase {
         ))
 
         for usesDeclaredLength in [true, false] {
-            SecurityURLProtocol.payload = Data(repeating: 0x4d, count: 9)
-            SecurityURLProtocol.chunks = usesDeclaredLength
+            SecurityURLProtocol.response.payload = Data(repeating: 0x4d, count: 9)
+            SecurityURLProtocol.response.chunks = usesDeclaredLength
                 ? nil
                 : [Data(repeating: 0x4d, count: 4), Data(repeating: 0x4e, count: 5)]
-            SecurityURLProtocol.chunkDelay = usesDeclaredLength ? 0 : 0.01
-            SecurityURLProtocol.mimeType = "video/mp4"
-            SecurityURLProtocol.declaredContentLength = usesDeclaredLength ? 9 : nil
+            SecurityURLProtocol.response.chunkDelay = usesDeclaredLength ? 0 : 0.01
+            SecurityURLProtocol.response.mimeType = "video/mp4"
+            SecurityURLProtocol.response.declaredContentLength = usesDeclaredLength ? 9 : nil
             let directory = try Self.makeVideoTemporaryDirectory()
             defer { try? FileManager.default.removeItem(at: directory) }
             let client = TiebaVideoDownloadClient(
@@ -506,15 +558,15 @@ final class SecurityRegressionTests: XCTestCase {
                 try FileManager.default.contentsOfDirectory(atPath: directory.path),
                 []
             )
-            SecurityURLProtocol.chunks = nil
-            SecurityURLProtocol.chunkDelay = 0
-            SecurityURLProtocol.declaredContentLength = nil
+            SecurityURLProtocol.response.chunks = nil
+            SecurityURLProtocol.response.chunkDelay = 0
+            SecurityURLProtocol.response.declaredContentLength = nil
         }
     }
 
     func testVideoDownloadRejectsNonVideoMIMEAndCleansFile() async throws {
-        SecurityURLProtocol.payload = Data("not video".utf8)
-        SecurityURLProtocol.mimeType = "text/html"
+        SecurityURLProtocol.response.payload = Data("not video".utf8)
+        SecurityURLProtocol.response.mimeType = "text/html"
         let directory = try Self.makeVideoTemporaryDirectory()
         defer { try? FileManager.default.removeItem(at: directory) }
         let client = TiebaVideoDownloadClient(
@@ -538,9 +590,9 @@ final class SecurityRegressionTests: XCTestCase {
     }
 
     func testCancellingVideoDownloadStopsRequestAndCleansTemporaryFile() async throws {
-        SecurityURLProtocol.payload = Data(repeating: 0x5a, count: 1_024)
-        SecurityURLProtocol.mimeType = "video/mp4"
-        SecurityURLProtocol.delay = 5
+        SecurityURLProtocol.response.payload = Data(repeating: 0x5a, count: 1_024)
+        SecurityURLProtocol.response.mimeType = "video/mp4"
+        SecurityURLProtocol.response.delay = 5
         let directory = try Self.makeVideoTemporaryDirectory()
         defer { try? FileManager.default.removeItem(at: directory) }
         let client = TiebaVideoDownloadClient(
@@ -569,7 +621,7 @@ final class SecurityRegressionTests: XCTestCase {
     }
 
     func testRequestBuilderRejectsOverflowingRemoteIdentifiersAndPages() async throws {
-        let api = TiebaAPI(client: TiebaHTTPClient(session: Self.session()))
+        let api = TiebaAPI(client: TiebaHTTPClient(session: Self.session()), requestBuilder: .fixture)
 
         do {
             _ = try await api.threadPage(
@@ -595,8 +647,8 @@ final class SecurityRegressionTests: XCTestCase {
     }
 
     func testBoundedResponsePropagatesCancellation() async throws {
-        SecurityURLProtocol.payload = Data("late".utf8)
-        SecurityURLProtocol.delay = 2
+        SecurityURLProtocol.response.payload = Data("late".utf8)
+        SecurityURLProtocol.response.delay = 2
         let loader = BoundedURLSession(session: Self.session())
         let task = Task {
             try await loader.data(
@@ -829,18 +881,25 @@ private final class RecordingArtifactCleaner: SessionArtifactCleaning {
 }
 
 private final class SecurityURLProtocol: URLProtocol {
-    static var payload = Data()
-    static var chunks: [Data]?
-    static var mimeType = "application/octet-stream"
-    static var delay: TimeInterval = 0
-    static var chunkDelay: TimeInterval = 0
-    static var declaredContentLength: Int?
-    static var lastRequestURL: URL?
-    private static let metricsLock = NSLock()
-    private static var recordedStartCount = 0
-    private static var recordedStopCount = 0
-    private static var recordedLastRequestMethod: String?
-    private static var recordedLastRangeHeader: String?
+    struct Response: Sendable {
+        var payload = Data()
+        var chunks: [Data]?
+        var mimeType = "application/octet-stream"
+        var delay: TimeInterval = 0
+        var chunkDelay: TimeInterval = 0
+        var declaredContentLength: Int?
+    }
+
+    private struct Metrics: Sendable {
+        var startCount = 0
+        var stopCount = 0
+        var url: URL?
+        var method: String?
+        var range: String?
+    }
+
+    private static let configured = OSAllocatedUnfairLock(initialState: Response())
+    private static let metrics = OSAllocatedUnfairLock(initialState: Metrics())
     private let stateLock = NSLock()
     private var workItems: [DispatchWorkItem] = []
     private var stopped = false
@@ -848,48 +907,36 @@ private final class SecurityURLProtocol: URLProtocol {
     override class func canInit(with request: URLRequest) -> Bool { true }
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
 
-    static var startCount: Int {
-        metricsLock.withLock { recordedStartCount }
+    static var response: Response {
+        get { configured.withLock { $0 } }
+        set { configured.withLock { $0 = newValue } }
     }
 
-    static var stopCount: Int {
-        metricsLock.withLock { recordedStopCount }
-    }
+    static var startCount: Int { metrics.withLock { $0.startCount } }
+    static var stopCount: Int { metrics.withLock { $0.stopCount } }
+    static var lastRequestURL: URL? { metrics.withLock { $0.url } }
+    static var lastRequestMethod: String? { metrics.withLock { $0.method } }
+    static var lastRangeHeader: String? { metrics.withLock { $0.range } }
 
-    static var lastRequestMethod: String? {
-        metricsLock.withLock { recordedLastRequestMethod }
-    }
-
-    static var lastRangeHeader: String? {
-        metricsLock.withLock { recordedLastRangeHeader }
-    }
-
-    static func resetMetrics() {
-        metricsLock.withLock {
-            recordedStartCount = 0
-            recordedStopCount = 0
-            recordedLastRequestMethod = nil
-            recordedLastRangeHeader = nil
-        }
+    static func reset() {
+        response = Response()
+        metrics.withLock { $0 = Metrics() }
     }
 
     override func startLoading() {
-        Self.metricsLock.withLock {
-            Self.recordedStartCount += 1
-            Self.recordedLastRequestMethod = request.httpMethod
-            Self.recordedLastRangeHeader = request.value(forHTTPHeaderField: "Range")
+        let stub = Self.response
+        let request = request
+        Self.metrics.withLock {
+            $0.startCount += 1
+            $0.url = request.url
+            $0.method = request.httpMethod
+            $0.range = request.value(forHTTPHeaderField: "Range")
         }
-        Self.lastRequestURL = request.url
-        let payload = Self.payload
-        let chunks = Self.chunks ?? [payload]
-        let mimeType = Self.mimeType
-        let declaredContentLength = Self.declaredContentLength
-        let chunkDelay = Self.chunkDelay
+        let chunks = stub.chunks ?? [stub.payload]
         let item = DispatchWorkItem { [weak self] in
             guard let self, self.isActive, let url = self.request.url else { return }
-            var headers = ["Content-Type": Self.mimeType]
-            headers["Content-Type"] = mimeType
-            if let declaredContentLength {
+            var headers = ["Content-Type": stub.mimeType]
+            if let declaredContentLength = stub.declaredContentLength {
                 headers["Content-Length"] = "\(declaredContentLength)"
             }
             let response = HTTPURLResponse(
@@ -907,14 +954,14 @@ private final class SecurityURLProtocol: URLProtocol {
                         self.client?.urlProtocolDidFinishLoading(self)
                     }
                 }
-                self.schedule(chunkItem, after: chunkDelay * Double(index))
+                self.schedule(chunkItem, after: stub.chunkDelay * Double(index))
             }
         }
-        schedule(item, after: Self.delay)
+        schedule(item, after: stub.delay)
     }
 
     override func stopLoading() {
-        Self.metricsLock.withLock { Self.recordedStopCount += 1 }
+        Self.metrics.withLock { $0.stopCount += 1 }
         stateLock.lock()
         stopped = true
         let items = workItems

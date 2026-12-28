@@ -6,6 +6,7 @@ struct ForumThreadsView: View {
     @Environment(\.readerSplitOpenThread) private var readerSplitOpenThread
     @Environment(\.isReaderSplitListColumn) private var isReaderSplitListColumn
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let account: Account?
     let forum: Forum
     private let sortPreferenceStore: ForumThreadSortPreferenceStore
@@ -433,7 +434,7 @@ struct ForumThreadsView: View {
             LazyVStack(spacing: 0) {
                 if presentation.pinnedThreads.isEmpty == false {
                     Button {
-                        withAnimation(.easeInOut(duration: 0.18)) {
+                        withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.18)) {
                             showsPinnedThreads.toggle()
                         }
                     } label: {
@@ -465,7 +466,7 @@ struct ForumThreadsView: View {
                     Divider()
                 }
 
-                ForEach(Array(presentation.visibleThreads.enumerated()), id: \.element.id) { index, thread in
+                ForEach(presentation.visibleThreads.indexedRows, id: \.element.id) { index, thread in
                     ForumThreadRow(
                         thread: thread,
                         showsForumInfo: false,
@@ -642,17 +643,13 @@ struct ForumThreadsView: View {
                   requestedSession == account?.sessionIdentity,
                   requestKey.category == selectedCategory else { return }
             let visibleNext = next.filter(TiebaContentFilter.shouldKeep(thread:))
-            if requestedPage == 1 {
-                threads = visibleNext
-            } else {
-                threads = HomeFeedMerge.append(existing: threads, incoming: visibleNext)
-            }
+            let inserted = threads.mergePage(visibleNext, replacing: requestedPage == 1)
             // Local block rules must not make a non-empty service page look
             // like the end of the forum.
             hasMore = next.isEmpty == false
             page = requestedPage + 1
             continuation = LocallyFilteredPaginationPolicy.decision(
-                visibleItemCount: visibleNext.count,
+                visibleItemCount: inserted.count,
                 serverHasMore: hasMore,
                 consecutiveHiddenPageCount: consecutiveHiddenPageCount
             )
@@ -796,7 +793,7 @@ struct ForumThreadsView: View {
                     sourceFrame: sourceFrame,
                     sourceImage: sourceImage,
                     sourceAnchor: sourceAnchor,
-                    prefetchesAdjacentPages: readingPreferences.mediaLoading != .manual
+                    mediaLoading: readingPreferences.mediaLoading
                 )
             )
         case let .playVideo(video):
@@ -1299,7 +1296,7 @@ struct ForumThreadRow: View {
     }
 
     private var mediaItems: [ReaderMediaItem] {
-        Array(thread.blocks.enumerated()).compactMap { index, block in
+        thread.blocks.enumerated().compactMap { index, block in
             switch block {
             case let .image(image):
                 return ReaderMediaItem(

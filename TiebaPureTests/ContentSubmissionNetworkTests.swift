@@ -1,5 +1,6 @@
 import Foundation
 import XCTest
+import os
 @testable import TiebaPure
 
 final class ContentSubmissionRequestFactoryTests: XCTestCase {
@@ -364,7 +365,7 @@ final class FixtureContentSubmissionTests: XCTestCase {
             subpostID: floorReplyReceipt.postID ?? 0
         )
         let submittedFloorReply = try XCTUnwrap(
-            floorSubposts.first(where: { $0.id == floorReplyReceipt.postID })
+            floorSubposts.items.first(where: { $0.id == floorReplyReceipt.postID })
         )
         XCTAssertEqual(submittedFloorReply.blocks.compactMap(\.plainText).joined(), floorReply.body)
 
@@ -388,7 +389,7 @@ final class FixtureContentSubmissionTests: XCTestCase {
             page: 1,
             subpostID: 0
         )
-        let submittedSubpost = try XCTUnwrap(subposts.first(where: { $0.id == subpostReceipt.postID }))
+        let submittedSubpost = try XCTUnwrap(subposts.items.first(where: { $0.id == subpostReceipt.postID }))
         XCTAssertEqual(
             submittedSubpost.blocks,
             [
@@ -490,7 +491,8 @@ final class ContentSubmissionNetworkIntegrationTests: XCTestCase {
     func testStrictPostingTBSRefreshUsesSignedClientLoginInsteadOfWebEndpoint() async throws {
         for payload in [
             #"{"error_code":"0","anti":{"tbs":" fresh-tbs "}}"#,
-            #"{"error_code":0,"anti":{"tbs":"fresh-tbs"}}"#
+            #"{"error_code":0,"anti":{"tbs":"fresh-tbs"}}"#,
+            #"{"error_code":0,"user":{"id":42},"anti":{"tbs":"fresh-tbs"}}"#
         ] {
             let harness = makeAPI(mode: .tbsResponse(Data(payload.utf8)))
             defer { SubmissionURLProtocol.remove(id: harness.id) }
@@ -534,6 +536,23 @@ final class ContentSubmissionNetworkIntegrationTests: XCTestCase {
                 XCTAssertEqual(error, .sessionExpired)
             } catch {
                 XCTFail("Unexpected error: \(error)")
+            }
+            XCTAssertEqual(SubmissionURLProtocol.paths(id: harness.id), ["/c/s/login"])
+        }
+    }
+
+    func testPostingPreflightRejectsInvalidOrDifferentIdentityBeforeSending() async {
+        for uid in ["0", "invalid", "43"] {
+            let payload = Data(#"{"error_code":0,"user":{"id":"\#(uid)"},"anti":{"tbs":"new"}}"#.utf8)
+            let harness = makeAPI(mode: .tbsResponse(payload))
+            defer { SubmissionURLProtocol.remove(id: harness.id) }
+            do {
+                _ = try await harness.api.submitContent(account: Self.account, request: Self.textReply)
+                XCTFail("A different user's preflight must stop the submission")
+            } catch let error as ContentSubmissionError {
+                XCTAssertEqual(error, .sessionExpired)
+            } catch {
+                XCTFail("Unexpected error: \(type(of: error))")
             }
             XCTAssertEqual(SubmissionURLProtocol.paths(id: harness.id), ["/c/s/login"])
         }
@@ -991,8 +1010,8 @@ final class ContentSubmissionNetworkIntegrationTests: XCTestCase {
     func testWebThreadCancellationAfterDispatchHasUnknownOutcomeWithoutRetry() async throws {
         let harness = makeAPI(mode: .holdFinalRequestUntilCancellation)
         defer { SubmissionURLProtocol.remove(id: harness.id) }
-        let submission = Task {
-            try await harness.api.submitContent(
+        let submission = Task { @Sendable [api = harness.api] in
+            try await api.submitContent(
                 account: Self.account,
                 request: Self.newThreadRequest()
             )
@@ -1403,8 +1422,8 @@ final class ContentSubmissionNetworkIntegrationTests: XCTestCase {
     func testWebReplyCancellationAfterFinalDispatchHasUnknownOutcomeWithoutRetry() async throws {
         let harness = makeAPI(mode: .holdFinalRequestUntilCancellation)
         defer { SubmissionURLProtocol.remove(id: harness.id) }
-        let submission = Task {
-            try await harness.api.submitContent(account: Self.account, request: Self.textReply)
+        let submission = Task { @Sendable [api = harness.api] in
+            try await api.submitContent(account: Self.account, request: Self.textReply)
         }
 
         try await waitForRequest(path: "/mo/q/apubpost", id: harness.id)
@@ -1701,30 +1720,23 @@ private struct SubmissionRecordedRequest: Sendable {
 private final class SubmissionURLProtocol: URLProtocol {
     static let testIDHeader = "X-TiebaPure-Submission-Test-ID"
 
-    private struct Context {
+    private struct Context: Sendable {
         let mode: SubmissionStubMode
         var records: [SubmissionRecordedRequest]
     }
 
-    private static let lock = NSLock()
-    private static var contexts: [String: Context] = [:]
+    private static let contexts = OSAllocatedUnfairLock(initialState: [String: Context]())
 
     static func register(mode: SubmissionStubMode, id: String) {
-        lock.lock()
-        contexts[id] = Context(mode: mode, records: [])
-        lock.unlock()
+        contexts.withLock { $0[id] = Context(mode: mode, records: []) }
     }
 
     static func remove(id: String) {
-        lock.lock()
-        contexts.removeValue(forKey: id)
-        lock.unlock()
+        contexts.withLock { $0[id] = nil }
     }
 
     static func records(id: String) -> [SubmissionRecordedRequest] {
-        lock.lock()
-        defer { lock.unlock() }
-        return contexts[id]?.records ?? []
+        contexts.withLock { $0[id]?.records ?? [] }
     }
 
     static func paths(id: String) -> [String] {
@@ -1818,12 +1830,10 @@ private final class SubmissionURLProtocol: URLProtocol {
             headers: request.allHTTPHeaderFields ?? [:],
             body: requestBody(request)
         )
-        lock.lock()
-        defer { lock.unlock() }
-        guard var context = contexts[id] else { return nil }
-        context.records.append(record)
-        contexts[id] = context
-        return context.mode
+        return contexts.withLock { values in
+            values[id]?.records.append(record)
+            return values[id]?.mode
+        }
     }
 
     private static func requestBody(_ request: URLRequest) -> Data? {

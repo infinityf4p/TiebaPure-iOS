@@ -961,6 +961,12 @@ extension TiebaAPI {
                 message: response.errorMessage ?? ""
             )
         }
+        // Some successful responses contain only the token. When the server
+        // also identifies the user it must still be the active account.
+        if let uid = response.user?.id, !uid.isEmpty,
+           !response.canSupplyIdentity || uid != account.uid {
+            throw ContentSubmissionError.sessionExpired
+        }
         let tbs = response.anti?.tbs.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         guard tbs.isEmpty == false else {
             throw TiebaMutationError.missingTBS

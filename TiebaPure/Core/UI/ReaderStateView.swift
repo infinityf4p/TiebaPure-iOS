@@ -104,13 +104,16 @@ struct ReaderStateView: View {
 /// shared short-distance refresh interaction remains reachable even when
 /// there is no list content yet.
 struct ReaderStateScrollView<Content: View>: View {
+    private let programmaticRefreshToken: Int
     private let refresh: () async -> Void
     private let content: Content
 
     init(
+        programmaticRefreshToken: Int = 0,
         refresh: @escaping () async -> Void,
         @ViewBuilder content: () -> Content
     ) {
+        self.programmaticRefreshToken = programmaticRefreshToken
         self.refresh = refresh
         self.content = content()
     }
@@ -128,8 +131,10 @@ struct ReaderStateScrollView<Content: View>: View {
             .shortPullRefresh(
                 surface: .grouped,
                 accessibilityIdentifier: "reader-state-refresh-animation",
-                action: refresh
-            )
+                programmaticRefreshToken: programmaticRefreshToken
+            ) { _ in
+                await refresh()
+            }
             .background(TiebaPureTheme.ColorToken.readerGroupedBackground)
         }
     }

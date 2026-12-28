@@ -1,3 +1,4 @@
+import JavaScriptCore
 import XCTest
 @testable import TiebaPure
 
@@ -174,7 +175,7 @@ final class TiebaURLTests: XCTestCase {
         )
         XCTAssertEqual(
             ExternalRoute.parse(try XCTUnwrap(URL(string: "https://tieba.baidu.com/f?kw=%E6%B5%8B%E8%AF%95%E5%90%A7"))),
-            .forum(name: "测试")
+            .forum(name: "测试吧")
         )
         XCTAssertEqual(
             ExternalRoute.parse(try XCTUnwrap(URL(string: "https://c.tieba.baidu.com/p/31337"))),
@@ -221,6 +222,40 @@ final class TiebaURLTests: XCTestCase {
         XCTAssertNil(ExternalRoute.parse(try XCTUnwrap(URL(string: "https://faketieba.baidu.com.evil.example/p/1"))))
     }
 
+    func testReaderLinkPreservesCanonicalNameAndPostTarget() throws {
+        func link(_ string: String) throws -> ReaderLink? { ReaderLink(try XCTUnwrap(URL(string: string))) }
+        XCTAssertEqual(try link("https://tieba.baidu.com/f?kw=%E7%BD%91%E5%90%A7"), .tieba(.forum(name: "网吧")))
+        XCTAssertEqual(try link("https://tieba.baidu.com/p/42?post_id=16"), .tieba(.thread(id: 42, postID: 16)))
+        XCTAssertEqual(try link("https://tieba.baidu.com/p/42?pid=1&post_id=2"), .tieba(.thread(id: 42, postID: nil)))
+        for value in [
+            "https://tieba.baidu.com.example/p/42", "https://tieba.baidu.com:444/p/42",
+            "https://tieba.baidu.com/p/42/extra", "https://tieba.baidu.com/f?kw=a&kw=b",
+            "https://tieba.baidu.com/f?kw=%2Ffoo", "https://example.org/article"
+        ] {
+            let url = try XCTUnwrap(URL(string: value))
+            XCTAssertEqual(ReaderLink(url), .website(url))
+        }
+        XCTAssertNil(try link("tiebapure://thread/42"))
+        XCTAssertNil(try link("file:///tmp/thread"))
+        XCTAssertNil(try link("https://127.0.0.1/p/42"))
+        XCTAssertNil(try link("https://user:pass@tieba.baidu.com/p/42"))
+    }
+
+    @MainActor
+    func testReaderLinkOnlyNavigatesOnDefaultAction() throws {
+        let coordinator = InlineContentText.Coordinator(onOpenUser: nil, onPlainTextTap: nil)
+        var navigations: [ReaderLink] = []
+        coordinator.onOpenLink = { navigations.append($0) }
+        let url = try XCTUnwrap(URL(string: "https://tieba.baidu.com/p/42"))
+        let view = InlineContentTextView()
+        let range = NSRange(location: 0, length: 1)
+        XCTAssertTrue(coordinator.textView(view, shouldInteractWith: url, in: range, interaction: .presentActions))
+        XCTAssertTrue(coordinator.textView(view, shouldInteractWith: url, in: range, interaction: .preview))
+        XCTAssertTrue(navigations.isEmpty)
+        XCTAssertFalse(coordinator.textView(view, shouldInteractWith: url, in: range, interaction: .invokeDefaultAction))
+        XCTAssertEqual(navigations, [.tieba(.thread(id: 42, postID: nil))])
+    }
+
     func testExternalRouteBuildsImportURLOnlyForSupportedTiebaPages() throws {
         let threadURL = try XCTUnwrap(URL(string: "https://tieba.baidu.com/p/424242?pid=99"))
         let importedThreadURL = try XCTUnwrap(ExternalRoute.importURL(forWebURL: threadURL))
@@ -245,6 +280,74 @@ final class TiebaURLTests: XCTestCase {
         XCTAssertNil(ExternalRoute.importURL(forWebURL: try XCTUnwrap(URL(
             string: "tiebapure://thread/1"
         ))))
+    }
+
+    @MainActor
+    func testSafariRepliesCompleteEachRequestOnceEvenWhenTheyFinishOutOfOrder() {
+        let first = NSExtensionContext()
+        let second = NSExtensionContext()
+        let earlier = SafariActionReply(context: first)
+        let later = SafariActionReply(context: second)
+        let duplicate = earlier
+
+        XCTAssertTrue(later.takeContext() === second)
+        XCTAssertTrue(earlier.takeContext() === first)
+        XCTAssertNil(duplicate.takeContext())
+        XCTAssertNil(later.takeContext())
+    }
+
+    func testSafariImportRetainsOnlyTheDestinationAndPreservesLiteralForumNames() throws {
+        let items: [(String, ExternalRoute)] = [
+            ("https://c.tieba.baidu.com/p/9734562888?share=private-value&post_id=152136707565#private-value",
+             .thread(id: 9734562888, postID: 152136707565)),
+            ("https://tieba.baidu.com/f?kw=C%2B%2B%26A%252F%E5%90%A7&source=private-value#private-value",
+             .forum(name: "C++&A%2F吧"))
+        ]
+        for (address, expected) in items {
+            let original = try XCTUnwrap(URL(string: address))
+            let wrapped = try XCTUnwrap(ExternalRoute.importURL(forWebURL: original))
+            XCTAssertEqual(ExternalRoute.parse(wrapped), expected)
+            XCTAssertFalse(wrapped.absoluteString.contains("private-value"))
+        }
+    }
+
+    @MainActor
+    func testBundledSafariScriptAndSwiftPayloadRoundTrip() throws {
+        let plugIns = try XCTUnwrap(Bundle.main.builtInPlugInsURL)
+        let bundle = try XCTUnwrap(Bundle(url: plugIns.appendingPathComponent("TiebaPureOpenIn.appex")))
+        let configuration = try XCTUnwrap(bundle.infoDictionary?["NSExtension"] as? [String: Any])
+        let attributes = try XCTUnwrap(configuration["NSExtensionAttributes"] as? [String: Any])
+        let name = try XCTUnwrap(attributes["NSExtensionJavaScriptPreprocessingFile"] as? String)
+        let scriptURL = try XCTUnwrap(bundle.url(forResource: name, withExtension: "js"))
+        let context = try XCTUnwrap(JSContext())
+        context.evaluateScript("""
+            var document = { URL: 'https://tieba.baidu.com/p/9734562888?pid=152136707565' };
+            var received, opened = [], errors = [];
+            var window = {
+                location: { assign: function(url) { opened.push(url); } },
+                alert: function(message) { errors.push(message); }
+            };
+            """)
+        context.evaluateScript(try String(contentsOf: scriptURL, encoding: .utf8))
+        context.evaluateScript("""
+            ExtensionPreprocessingJS.run({completionFunction: function(payload) { received = payload; }});
+            """)
+        XCTAssertNil(context.exception)
+        let url = try XCTUnwrap(context.evaluateScript("received.url")?.toString())
+        let processed = SafariActionPayload.result(from: [
+            NSExtensionJavaScriptPreprocessingResultsKey: ["url": url] as NSDictionary
+        ] as NSDictionary)
+        context.setObject(processed, forKeyedSubscript: "finalized" as NSString)
+        context.evaluateScript("""
+            ExtensionPreprocessingJS.finalize(finalized);
+            ExtensionPreprocessingJS.finalize({deepLink: 'https://example.invalid', errorMessage: 'unsupported'});
+            """)
+        XCTAssertNil(context.exception)
+        XCTAssertEqual(context.evaluateScript("opened.length")?.toInt32(), 1)
+        XCTAssertEqual(context.evaluateScript("errors.join()")?.toString(), "unsupported")
+        let opened = try XCTUnwrap(context.evaluateScript("opened[0]")?.toString())
+        XCTAssertEqual(ExternalRoute.parse(try XCTUnwrap(URL(string: opened))),
+                       .thread(id: 9734562888, postID: 152136707565))
     }
 
     func testSafariActionPayloadMapsPreprocessedPageIntoValidatedDeepLink() throws {

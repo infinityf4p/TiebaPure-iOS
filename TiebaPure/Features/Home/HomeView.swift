@@ -5,13 +5,15 @@ struct HomeView: View {
     @EnvironmentObject private var environment: AppEnvironment
     @EnvironmentObject private var contentSubmissionSettingsStore: ContentSubmissionSettingsStore
     @Environment(\.scenePhase) private var scenePhase
-    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.readerLayoutClass) private var readerLayoutClass
     @Environment(\.readingPreferences) private var readingPreferences
     let account: Account?
     var refreshToken: Int = 0
 
     @ObservedObject private var blocklistStore = BlocklistStore.shared
-    @State private var activeSearch: SearchRoute?
+    @State private var feedSegment: HomeFeedSegment = .recommended
+    @State private var showsSplitSearch = false
     @State private var threads: [ThreadSummary] = []
     @State private var page = 1
     @State private var hasMore = true
@@ -19,9 +21,12 @@ struct HomeView: View {
     @State private var didLoad = false
     @State private var errorMessage: String?
     @State private var navigationPath: [HomeNavigationRoute] = []
-    @State private var programmaticRefreshToken = 0
+    @State private var recommendedRefreshToken = 0
+    @State private var hotRefreshToken = 0
     @State private var lastScenePhase: ScenePhase = .inactive
-    @State private var scrollToTopRequest = 0
+    @State private var recommendedScrollToTopRequest = 0
+    @State private var hotScrollToTopRequest = 0
+    @State private var previewOrigin: HomeImageOrigin?
     @State private var requestGeneration = 0
     @State private var loadTask: Task<[ThreadSummary], Error>?
     @State private var pendingPaginationRequest = false
@@ -43,34 +48,26 @@ struct HomeView: View {
                 // Regular width routes global search into the detail column so
                 // the feed list stays visible and drivable next to it.
                 placeholder
-                    .navigationDestination(isPresented: splitSearchIsActive) {
-                        if let activeSearch {
-                            SearchResultsView(account: account, scope: .global, initialKeyword: activeSearch.keyword)
-                                .interactiveNavigationPopStateSync {
-                                    self.activeSearch = nil
-                                }
-                        }
+                    .navigationDestination(isPresented: $showsSplitSearch) {
+                        SearchResultsView(account: account, scope: .global, initialKeyword: "")
                     }
             }
         )
         .toolbar(.visible, for: .tabBar)
-        .onChange(of: horizontalSizeClass) { sizeClass in
+        .onChange(of: readerLayoutClass) { sizeClass in
             foldNavigationForSizeClassChange(to: sizeClass)
         }
         .onChange(of: refreshToken) { _ in
             // Observe outside the feed's navigation destination so reselecting
             // Home also works while a detail or search view covers the list.
-            if navigationPath.isEmpty == false || activeSearch != nil
+            if navigationPath.isEmpty == false || showsSplitSearch
                 || splitDetailPath.isEmpty == false {
                 navigationPath = []
-                activeSearch = nil
+                showsSplitSearch = false
                 splitDetailPath = []
                 return
             }
-            // Returning to the top must still work during an existing refresh;
-            // the refresh modifier separately coalesces duplicate requests.
-            scrollToTopRequest &+= 1
-            programmaticRefreshToken &+= 1
+            refreshFromTop()
         }
         .alert("提示", isPresented: likeActionErrorIsPresented) {
             Button("好", role: .cancel) { likeActionError = nil }
@@ -79,28 +76,34 @@ struct HomeView: View {
         }
     }
 
+    private func refreshFromTop() {
+        requestScrollToTopForVisibleSegment()
+        requestRefreshForVisibleSegment()
+    }
+
     private var feedColumn: some View {
-        ScrollViewReader { scrollProxy in
-            refreshableScrollView {
-                feedContent
-            }
-            .onChange(of: scrollToTopRequest) { _ in
-                // Feed changes during an animated scroll-to-top can make the
-                // lazy layout update endlessly on iOS 26. Finish the jump in
-                // a transaction that cannot inherit the refresh animation.
-                var transaction = Transaction(animation: nil)
-                transaction.disablesAnimations = true
-                withTransaction(transaction) {
-                    scrollProxy.scrollTo(HomeScrollTarget.top, anchor: .top)
-                }
-            }
+        VStack(spacing: 0) {
+            feedSegmentPicker
+            feedSegmentContent
         }
         .navigationTitle("首页")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
+            ToolbarItem(placement: .topBarLeading) {
+                Button(action: refreshFromTop) {
+                    Image(systemName: "arrow.clockwise")
+                }
+                .minTouchTarget()
+                .accessibilityLabel("刷新首页")
+                .accessibilityIdentifier("home-refresh-button")
+            }
             ToolbarItem(placement: .topBarTrailing) {
                 Button {
-                    activeSearch = SearchRoute(keyword: "")
+                    if usesSplitDetailLayout {
+                        showsSplitSearch = true
+                    } else if navigationPath.last != .globalSearch {
+                        navigationPath.append(.globalSearch)
+                    }
                 } label: {
                     Image(systemName: "magnifyingglass")
                 }
@@ -110,16 +113,10 @@ struct HomeView: View {
                 .accessibilityIdentifier("home-search-button")
             }
         }
-        .navigationDestination(isPresented: searchIsActive) {
-            if let activeSearch {
-                SearchResultsView(account: account, scope: .global, initialKeyword: activeSearch.keyword)
-                    .interactiveNavigationPopStateSync {
-                        self.activeSearch = nil
-                    }
-            }
-        }
         .navigationDestination(for: HomeNavigationRoute.self) { route in
             switch route {
+            case .globalSearch:
+                SearchResultsView(account: account, scope: .global, initialKeyword: "")
             case let .thread(threadRoute):
                 ThreadDetailView(
                     account: account,
@@ -172,6 +169,19 @@ struct HomeView: View {
                 .interactiveNavigationPopStateSync {
                     removeNavigationRouteIfCurrent(route)
                 }
+            case let .topic(id, name):
+                TopicDetailView(
+                    account: account,
+                    topicID: id,
+                    topicName: name,
+                    openThread: { openThread($0) },
+                    openComments: { openThread($0, initialDestination: .replies) },
+                    openForum: openForum,
+                    openUser: { openUser($0, sourceThreadID: nil) }
+                )
+                .interactiveNavigationPopStateSync {
+                    removeNavigationRouteIfCurrent(route)
+                }
             }
         }
         .interactiveNavigationPopRevealSource()
@@ -192,6 +202,7 @@ struct HomeView: View {
             paginationRequestScheduled = false
             errorMessage = nil
             navigationPath = []
+            showsSplitSearch = false
             splitDetailPath = []
             Task { await reload() }
         }
@@ -199,16 +210,19 @@ struct HomeView: View {
             threads.removeAll { TiebaContentFilter.shouldKeep(thread: $0) == false }
         }
         .onChange(of: scenePhase) { newPhase in
+            // Foreground transitions pass through .inactive. Keep the last
+            // stable phase so Control Center alone never causes a refresh.
+            guard newPhase != .inactive else { return }
             let previousPhase = lastScenePhase
             lastScenePhase = newPhase
             guard HomeOpenRefreshPolicy.shouldRefreshOnScenePhaseChange(
                 from: previousPhase,
                 to: newPhase,
-                didLoad: didLoad
+                didLoad: didLoad || feedSegment == .hot
             ) else {
                 return
             }
-            Task { await reload() }
+            requestRefreshForVisibleSegment()
         }
         .onDisappear {
             loadTask?.cancel()
@@ -219,32 +233,109 @@ struct HomeView: View {
         }
     }
 
+    private var feedSegmentPicker: some View {
+        Picker("首页分页", selection: $feedSegment) {
+            ForEach(HomeFeedSegment.allCases) { segment in
+                Text(segment.title)
+                    .tag(segment)
+            }
+        }
+        .pickerStyle(.segmented)
+        .padding(.horizontal, TiebaPureTheme.Spacing.md)
+        .padding(.vertical, TiebaPureTheme.Spacing.xs)
+        .background(TiebaPureTheme.ColorToken.readerGroupedBackground)
+        .accessibilityIdentifier("home-feed-segment-picker")
+    }
+
+    /// Both segments stay in the hierarchy, so switching only changes which one
+    /// is visible: 热点 keeps its listing and scroll position instead of
+    /// re-fetching every time the user swipes back to it. The hidden segment is
+    /// removed from hit testing and from the accessibility tree, so only the
+    /// visible feed is tappable, scrollable and readable.
+    @ViewBuilder
+    private var feedSegmentContent: some View {
+        ZStack {
+            recommendedFeedColumn
+                .homeFeedSwipeGesture { switchHomeFeedSegment() }
+                .opacity(feedSegment == .recommended ? 1 : 0)
+                .allowsHitTesting(feedSegment == .recommended)
+                .accessibilityHidden(feedSegment != .recommended)
+                .zIndex(feedSegment == .recommended ? 1 : 0)
+
+            HotThreadsView(
+                account: account,
+                isActive: feedSegment == .hot,
+                scrollToTopToken: hotScrollToTopRequest,
+                refreshToken: hotRefreshToken,
+                onOpenThread: { openThread($0) },
+                onOpenComments: { openThread($0, initialDestination: .replies) },
+                onOpenForum: openForum,
+                onOpenUser: { openUser($0, sourceThreadID: nil) },
+                onOpenTopic: { openTopic($0) },
+                onHorizontalSwipe: { switchHomeFeedSegment() }
+            )
+            .opacity(feedSegment == .hot ? 1 : 0)
+            .allowsHitTesting(feedSegment == .hot)
+            .accessibilityHidden(feedSegment != .hot)
+            .zIndex(feedSegment == .hot ? 1 : 0)
+        }
+        .animation(reduceMotion ? nil : .easeInOut(duration: 0.16), value: feedSegment)
+    }
+
+    /// A horizontal swipe moves to the other segment. Both feeds keep their own
+    /// vertical scrolling; the segmented picker stays the discoverable and
+    /// accessible way to switch, so the swipe only ever adds a shortcut.
+    private func switchHomeFeedSegment() {
+        feedSegment = HomeFeedSwipePolicy.toggled(feedSegment)
+    }
+
+    /// The home-tab gestures address the segment on screen only; the hidden
+    /// feed keeps its position and is not re-fetched behind the user's back.
+    private func requestScrollToTopForVisibleSegment() {
+        let target = HomeFeedGestureTargetPolicy.targets(
+            forActiveSegment: feedSegment
+        )
+        switch target.scrollToTopSegment {
+        case .recommended:
+            recommendedScrollToTopRequest &+= 1
+        case .hot:
+            hotScrollToTopRequest &+= 1
+        }
+    }
+
+    private func requestRefreshForVisibleSegment() {
+        let target = HomeFeedGestureTargetPolicy.targets(
+            forActiveSegment: feedSegment
+        )
+        switch target.refreshSegment {
+        case .recommended:
+            recommendedRefreshToken &+= 1
+        case .hot:
+            hotRefreshToken &+= 1
+        }
+    }
+
+    private var recommendedFeedColumn: some View {
+        ScrollViewReader { scrollProxy in
+            refreshableScrollView {
+                feedContent
+            }
+            .restoreImageOrigin(previewOrigin, threads: threads, scrollProxy: scrollProxy)
+            .onChange(of: recommendedScrollToTopRequest) { _ in
+                // Feed changes during an animated scroll-to-top can make the
+                // lazy layout update endlessly on iOS 26. Finish the jump in
+                // a transaction that cannot inherit the refresh animation.
+                var transaction = Transaction(animation: nil)
+                transaction.disablesAnimations = true
+                withTransaction(transaction) {
+                    scrollProxy.scrollTo(HomeScrollTarget.top, anchor: .top)
+                }
+            }
+        }
+    }
+
     private var usesSplitDetailLayout: Bool {
-        horizontalSizeClass == .regular
-    }
-
-    // Search presents in exactly one column per layout: the feed stack when
-    // compact, the detail column when the split layout is active.
-    private var searchIsActive: Binding<Bool> {
-        Binding(
-            get: { usesSplitDetailLayout == false && activeSearch != nil },
-            set: { isActive in
-                if isActive == false {
-                    activeSearch = nil
-                }
-            }
-        )
-    }
-
-    private var splitSearchIsActive: Binding<Bool> {
-        Binding(
-            get: { usesSplitDetailLayout && activeSearch != nil },
-            set: { isActive in
-                if isActive == false {
-                    activeSearch = nil
-                }
-            }
-        )
+        readerLayoutClass == .regular
     }
 
     private func removeNavigationRouteIfCurrent(_ route: HomeNavigationRoute) {
@@ -277,7 +368,7 @@ struct HomeView: View {
     private func openThreadInSplitDetail(_ route: ReaderSplitThreadRoute) {
         // A newly selected thread owns the whole detail column; a search page
         // pushed there would otherwise keep covering the new selection.
-        activeSearch = nil
+        showsSplitSearch = false
         splitDetailPath = [route]
     }
 
@@ -304,6 +395,13 @@ struct HomeView: View {
         )
     }
 
+    private func openTopic(_ topic: HotTopic) {
+        navigationPath = HomeNavigationPathPolicy.pushing(
+            .topic(id: topic.id, name: topic.name),
+            onto: navigationPath
+        )
+    }
+
     private func openUser(_ user: UserSummary, sourceThreadID: Int64?) {
         navigationPath = HomeNavigationPathPolicy.pushing(
             .user(user: user, sourceThreadID: sourceThreadID),
@@ -317,9 +415,11 @@ struct HomeView: View {
         let bridged = HomeSplitDetailBridgePolicy.state(
             changingTo: sizeClass,
             navigationPath: navigationPath,
-            splitDetail: splitDetailPath.last
+            splitDetail: splitDetailPath.last,
+            showsSplitSearch: showsSplitSearch
         )
         navigationPath = bridged.navigationPath
+        showsSplitSearch = bridged.showsSplitSearch
         splitDetailPath = bridged.splitDetail.map { [$0] } ?? []
     }
 
@@ -348,7 +448,7 @@ struct HomeView: View {
             .padding(.top, TiebaPureTheme.Spacing.lg)
         } else {
             LazyVStack(spacing: TiebaPureTheme.Spacing.sm, pinnedViews: []) {
-                ForEach(Array(threads.enumerated()), id: \.element.id) { index, thread in
+                ForEach(threads.indexedRows, id: \.element.id) { index, thread in
                     ForumThreadRow(
                         thread: thread,
                         presentation: .homeFeed,
@@ -368,16 +468,17 @@ struct HomeView: View {
                         onOpenMedia: { item, mediaItems, sourceFrame, sourceImage, sourceAnchor in
                             switch HomeMediaActionPolicy.action(for: item, in: mediaItems) {
                             case let .previewImages(images, index):
-                                ImagePreviewCoordinator.shared.present(
-                                    ImagePreviewSession(
-                                        images: images,
-                                        initialIndex: index,
-                                        sourceFrame: sourceFrame,
-                                        sourceImage: sourceImage,
-                                        sourceAnchor: sourceAnchor,
-                                        prefetchesAdjacentPages: readingPreferences.mediaLoading != .manual
-                                    )
+                                let session = ImagePreviewSession(
+                                    images: images,
+                                    initialIndex: index,
+                                    sourceFrame: sourceFrame,
+                                    sourceImage: sourceImage,
+                                    sourceAnchor: sourceAnchor,
+                                    mediaLoading: readingPreferences.mediaLoading
                                 )
+                                if ImagePreviewCoordinator.shared.present(session) {
+                                    previewOrigin = HomeImageOrigin(session: session.id, thread: thread.id)
+                                }
                             case let .playVideo(video):
                                 VideoPreviewCoordinator.shared.present(
                                     VideoPreviewSession(
@@ -410,12 +511,14 @@ struct HomeView: View {
                     }
                     .accessibilityElement(children: .contain)
                     .accessibilityIdentifier("thread-row")
+                }
 
-                    if index == threads.count - 1, isLoading, didLoad {
-                        ProgressView()
-                            .padding(TiebaPureTheme.Spacing.md)
-                            .accessibilityLabel("正在加载更多帖子")
-                    }
+                if isLoading, didLoad, page > 1 {
+                    ProgressView()
+                        .padding(TiebaPureTheme.Spacing.md)
+                        .accessibilityElement(children: .ignore)
+                        .accessibilityLabel("正在加载更多帖子")
+                        .accessibilityIdentifier("home-pagination-loading")
                 }
 
                 if let errorMessage {
@@ -547,7 +650,7 @@ struct HomeView: View {
             isEnabled: didLoad && isLoading == false,
             surface: .grouped,
             accessibilityIdentifier: "home-refresh-animation",
-            programmaticRefreshToken: programmaticRefreshToken
+            programmaticRefreshToken: recommendedRefreshToken
         ) { source in
             if source == .pullGesture {
                 guard isLoading == false else { return }
@@ -609,17 +712,21 @@ struct HomeView: View {
             guard generation == requestGeneration,
                   requestedSession == account?.sessionIdentity else { return }
             let visibleNext = next.filter(TiebaContentFilter.shouldKeep(thread:))
+            let visibleCount: Int
             if requestedPage == 1 {
                 threads = HomeFeedMerge.refresh(existing: threads, incoming: visibleNext)
+                visibleCount = visibleNext.count
             } else {
-                threads = HomeFeedMerge.append(existing: threads, incoming: visibleNext)
+                visibleCount = threads.mergePage(
+                    visibleNext, replacing: false, limit: HomeFeedMerge.maximumItemCount
+                ).count
             }
-            // Pagination follows the service page, not the number left after
-            // applying local block rules.
-            hasMore = next.isEmpty == false
+            // Keep duplicate-only pages eligible for bounded prefetch, but
+            // never fetch into a full feed that cannot append another row.
+            hasMore = !next.isEmpty && threads.count < HomeFeedMerge.maximumItemCount
             page = requestedPage + 1
             continuation = LocallyFilteredPaginationPolicy.decision(
-                visibleItemCount: visibleNext.count,
+                visibleItemCount: visibleCount,
                 serverHasMore: hasMore,
                 consecutiveHiddenPageCount: consecutiveHiddenPageCount
             )
@@ -723,53 +830,6 @@ private enum HomeScrollTarget {
     case top
 }
 
-enum HomeFeedMerge {
-    static let maximumItemCount = 300
-
-    static func refresh(
-        existing: [ThreadSummary],
-        incoming: [ThreadSummary],
-        maximumItemCount: Int = HomeFeedMerge.maximumItemCount
-    ) -> [ThreadSummary] {
-        merge(
-            preferred: incoming,
-            fallback: existing,
-            maximumItemCount: maximumItemCount
-        )
-    }
-
-    static func append(
-        existing: [ThreadSummary],
-        incoming: [ThreadSummary],
-        maximumItemCount: Int = HomeFeedMerge.maximumItemCount
-    ) -> [ThreadSummary] {
-        merge(
-            preferred: existing,
-            fallback: incoming,
-            maximumItemCount: maximumItemCount
-        )
-    }
-
-    private static func merge(
-        preferred: [ThreadSummary],
-        fallback: [ThreadSummary],
-        maximumItemCount: Int
-    ) -> [ThreadSummary] {
-        let boundedCount = max(maximumItemCount, 0)
-        guard boundedCount > 0 else { return [] }
-        var seen = Set<Int64>()
-        var merged: [ThreadSummary] = []
-        merged.reserveCapacity(min(preferred.count + fallback.count, boundedCount))
-
-        for thread in preferred + fallback where seen.insert(thread.id).inserted {
-            merged.append(thread)
-            if merged.count == boundedCount { break }
-        }
-
-        return merged
-    }
-}
-
 enum HomeMediaAction: Equatable {
     case previewImages([ImageContent], index: Int)
     case playVideo(VideoContent)
@@ -796,9 +856,11 @@ enum HomeMediaActionPolicy {
 }
 
 enum HomeNavigationRoute: Hashable {
+    case globalSearch
     case thread(ReaderSplitThreadRoute)
     case forum(id: Int64, name: String, displayName: String, avatarURL: URL?)
     case user(user: UserSummary, sourceThreadID: Int64?)
+    case topic(id: Int64, name: String)
 
     static func fromForum(_ forum: Forum) -> HomeNavigationRoute {
         .forum(
@@ -830,42 +892,69 @@ enum HomeNavigationPathPolicy {
 struct HomeSplitDetailBridgeState: Equatable {
     var navigationPath: [HomeNavigationRoute]
     var splitDetail: ReaderSplitThreadRoute?
+    var showsSplitSearch = false
 }
 
 enum HomeSplitDetailBridgePolicy {
     static func state(
         changingTo sizeClass: UserInterfaceSizeClass?,
         navigationPath: [HomeNavigationRoute],
-        splitDetail: ReaderSplitThreadRoute?
+        splitDetail: ReaderSplitThreadRoute?,
+        showsSplitSearch: Bool = false
     ) -> HomeSplitDetailBridgeState {
+        var state = HomeSplitDetailBridgeState(
+            navigationPath: navigationPath,
+            splitDetail: splitDetail,
+            showsSplitSearch: showsSplitSearch
+        )
+        // In compact layout search belongs to the same typed path as the other destinations.
+        // Transfer the visible page only when the layout changes, preserving the thread beneath.
         switch sizeClass {
         case .compact:
-            guard let splitDetail else {
-                return HomeSplitDetailBridgeState(
-                    navigationPath: navigationPath,
-                    splitDetail: nil
-                )
+            if let splitDetail {
+                state.navigationPath.append(.thread(splitDetail))
+                state.splitDetail = nil
             }
-            return HomeSplitDetailBridgeState(
-                navigationPath: navigationPath + [.thread(splitDetail)],
-                splitDetail: nil
-            )
+            if showsSplitSearch {
+                state.navigationPath.append(.globalSearch)
+                state.showsSplitSearch = false
+            }
         case .regular:
-            guard case let .thread(compactDetail)? = navigationPath.last else {
-                return HomeSplitDetailBridgeState(
-                    navigationPath: navigationPath,
-                    splitDetail: splitDetail
-                )
+            if state.navigationPath.last == .globalSearch {
+                state.navigationPath.removeLast()
+                state.showsSplitSearch = true
             }
-            return HomeSplitDetailBridgeState(
-                navigationPath: Array(navigationPath.dropLast()),
-                splitDetail: compactDetail
-            )
+            if case let .thread(compactDetail)? = state.navigationPath.last {
+                state.navigationPath.removeLast()
+                state.splitDetail = compactDetail
+            }
         default:
-            return HomeSplitDetailBridgeState(
-                navigationPath: navigationPath,
-                splitDetail: splitDetail
-            )
+            break
+        }
+        return state
+    }
+}
+
+struct HomeImageOrigin {
+    let session: UUID
+    let thread: Int64
+}
+
+extension View {
+    /// Reflow above a preview can move the selected source offscreen on rotation.
+    func restoreImageOrigin(
+        _ origin: HomeImageOrigin?, threads: [ThreadSummary], scrollProxy: ScrollViewProxy
+    ) -> some View {
+        onGeometryChange(for: CGFloat.self) { proxy in
+            proxy.size.width.rounded()
+        } action: { _ in
+            guard let origin, ImagePreviewCoordinator.shared.isPresenting(origin.session) else { return }
+            Task { @MainActor in
+                await Task.yield()
+                guard ImagePreviewCoordinator.shared.isPresenting(origin.session),
+                      threads.contains(where: { $0.id == origin.thread }) else { return }
+                scrollProxy.scrollTo(origin.thread, anchor: .center)
+            }
         }
     }
 }
