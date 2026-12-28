@@ -97,7 +97,7 @@ struct MeView: View {
                             }
                             .buttonStyle(.borderedProminent)
                             .controlSize(.large)
-                            .accessibilityHint("打开百度登录页，可选择账号密码或短信验证码等方式。")
+                            .accessibilityHint("可用账号密码、短信验证码或另一台设备扫码登录。")
                         }
                         .padding(.vertical, TiebaPureTheme.Spacing.xs)
                     }

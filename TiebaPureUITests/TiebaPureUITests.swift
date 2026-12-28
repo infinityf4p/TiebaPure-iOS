@@ -2687,6 +2687,78 @@ final class TiebaPureUITests: XCTestCase {
         XCTAssertFalse(alert.exists)
     }
 
+    private func assertScanTargetIsVisible(_ target: XCUIElement, in app: XCUIApplication) {
+        // Match the size and desktop alignment of the website's card in the
+        // fixture. A tap must never be needed to scroll the code into view.
+        let frame = target.frame
+        XCTAssertTrue(target.isHittable)
+        XCTAssertGreaterThanOrEqual(frame.width, 120)
+        XCTAssertGreaterThanOrEqual(frame.height, 120)
+        XCTAssertTrue(app.webViews.firstMatch.frame.contains(frame))
+    }
+
+    func testCompactQRLoginCanFallBackToAccountAfterValidationFailure() {
+        let app = launchApp(
+            scenario: "loginFailureOnce",
+            additionalArguments: ["UITEST_LOGIN_REDIRECT_FIXTURE"]
+        )
+        rootTab("我的", in: app).tap()
+        app.buttons["登录百度账号"].tap()
+        let scan = app.segmentedControls.buttons["扫码登录"]
+        guard scan.waitForExistence(timeout: 8) else { return XCTFail("缺少扫码选项") }
+        scan.tap()
+        XCUIDevice.shared.orientation = .landscapeLeft
+        defer { XCUIDevice.shared.orientation = .portrait }
+        let refresh = app.buttons["刷新二维码"]
+        guard refresh.waitForExistence(timeout: 8) else { return XCTFail("横屏下应能刷新") }
+        refresh.tap()
+        let confirm = app.buttons["模拟扫码确认"]
+        guard confirm.waitForExistence(timeout: 8) else { return XCTFail("未打开扫码页") }
+        assertScanTargetIsVisible(confirm, in: app)
+        confirm.tap()
+        let fallback = app.alerts["登录失败"].buttons["改用账号登录"]
+        guard fallback.waitForExistence(timeout: 8) else { return XCTFail("没有切换登录方式的操作") }
+        fallback.tap()
+        let account = app.links["跳过设置密码"]
+        guard account.waitForExistence(timeout: 8) else { return XCTFail("未切回账号登录") }
+        XCTAssertFalse(refresh.exists)
+        account.tap()
+        XCTAssertTrue(app.buttons["me-user-profile-button"].waitForExistence(timeout: 8))
+    }
+
+    func testQRLoginCanRefreshSwitchMethodsAndRetryValidation() {
+        let app = launchApp(
+            scenario: "loginFailureOnce",
+            additionalArguments: ["UITEST_LOGIN_REDIRECT_FIXTURE"]
+        )
+        rootTab("我的", in: app).tap()
+        app.buttons["登录百度账号"].tap()
+        let account = app.links["跳过设置密码"]
+        let qr = app.buttons["模拟扫码确认"]
+        guard account.waitForExistence(timeout: 8) else { return XCTFail("默认应打开账号登录") }
+        XCTAssertFalse(app.buttons["刷新二维码"].exists)
+        app.segmentedControls.buttons["扫码登录"].tap()
+        guard qr.waitForExistence(timeout: 8) else { return XCTFail("未打开扫码页") }
+        assertScanTargetIsVisible(qr, in: app)
+        XCTAssertFalse(account.exists)
+        app.segmentedControls.buttons["账号登录"].tap()
+        guard account.waitForExistence(timeout: 8) else { return XCTFail("未能返回账号登录") }
+        XCTAssertFalse(qr.exists)
+        app.segmentedControls.buttons["扫码登录"].tap()
+        app.buttons["刷新二维码"].tap()
+        guard qr.waitForExistence(timeout: 8) else { return XCTFail("刷新后未打开扫码页") }
+        qr.tap()
+        let retry = app.alerts["登录失败"].buttons["重新登录"]
+        guard retry.waitForExistence(timeout: 8) else { return XCTFail("缺少验证失败重试入口") }
+        XCTAssertTrue(app.alerts["登录失败"].buttons["改用账号登录"].exists)
+        retry.tap()
+        guard qr.waitForExistence(timeout: 8) else { return XCTFail("重试应保留扫码方式") }
+        qr.tap()
+        XCTAssertTrue(app.buttons["me-user-profile-button"].waitForExistence(timeout: 8))
+        XCTAssertFalse(app.alerts["登录失败"].exists)
+        XCTAssertEqual(app.state, .runningForeground)
+    }
+
     func testVerifiedLoginSkipPasswordStaysInAppAndPublishesAccount() {
         let app = launchApp(additionalArguments: ["UITEST_LOGIN_REDIRECT_FIXTURE"])
 

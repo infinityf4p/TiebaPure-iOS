@@ -474,6 +474,23 @@ final class AuthSessionTests: XCTestCase {
         XCTAssertFalse(result.minimalCookieHeader.contains("SESSION"))
     }
 
+    func testBothLoginMethodsUseBaiduAndRequireTheSameTiebaCompletion() throws {
+        for method in BaiduLoginMethod.allCases {
+            let url = method.url
+            XCTAssertTrue(AuthSession.isAllowedLoginURL(url))
+            XCTAssertFalse(AuthSession.shouldAttemptCookieValidation(on: url))
+            let parts = try XCTUnwrap(URLComponents(url: url, resolvingAgainstBaseURL: false))
+            let items = try XCTUnwrap(parts.queryItems)
+            XCTAssertTrue(items.contains(URLQueryItem(name: "login", value: nil)))
+            XCTAssertEqual(items.filter { $0.name == "u" }.compactMap(\.value),
+                           [AuthSession.loginCompletionURL.absoluteString])
+        }
+        XCTAssertEqual(BaiduLoginMethod.account.url.host, "wappass.baidu.com")
+        XCTAssertEqual(BaiduLoginMethod.qrCode.url.host, "passport.baidu.com")
+        XCTAssertEqual(BaiduLoginMethod.qrCode.url.path(), "/v2/")
+        XCTAssertTrue(BaiduLoginMethod.qrCode.url.absoluteString.contains("tpl=tb"))
+    }
+
     func testAuthSessionRecognizesTiebaSuccessURL() throws {
         let url = try XCTUnwrap(URL(string: "https://tieba.baidu.com/index/tbwise/mine"))
 

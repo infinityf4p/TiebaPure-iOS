@@ -56,7 +56,23 @@ enum BlockedLoginNavigationResolution: Equatable {
     case reportError
 }
 
+enum BaiduLoginMethod: CaseIterable {
+    case account
+    case qrCode
+
+    var url: URL {
+        switch self {
+        case .account: return AuthSession.loginURL
+        case .qrCode: return AuthSession.qrLoginURL
+        }
+    }
+}
+
 struct AuthSession {
+    static let qrLoginURL = URL(
+        string: "https://passport.baidu.com/v2/?login&tpl=tb&u=https%3A%2F%2Ftieba.baidu.com%2Findex%2Ftbwise%2Fmine"
+    )!
+
     static let loginCompletionURL = URL(string: "https://tieba.baidu.com/index/tbwise/mine")!
     static let loginURL: URL = {
         var components = URLComponents(string: "https://wappass.baidu.com/passport")!

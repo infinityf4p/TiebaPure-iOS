@@ -51,6 +51,7 @@ enum LoginDiagnostics {
 }
 
 struct LoginWebView: UIViewRepresentable {
+    let method: BaiduLoginMethod
     var onCookiesReady: (BaiduCookies) -> Void
     var onError: (Error) -> Void
 
@@ -62,6 +63,16 @@ struct LoginWebView: UIViewRepresentable {
         let configuration = WKWebViewConfiguration()
         configuration.websiteDataStore = .nonPersistent()
         context.coordinator.configureExternalNavigationGuard(in: configuration)
+        if method == .qrCode {
+            configuration.userContentController.addUserScript(
+                WKUserScript(
+                    source: Self.qrPageLayout,
+                    injectionTime: .atDocumentEnd,
+                    forMainFrameOnly: true,
+                    in: .defaultClient
+                )
+            )
+        }
 
         let webView = WKWebView(frame: .zero, configuration: configuration)
         webView.navigationDelegate = context.coordinator
@@ -72,18 +83,54 @@ struct LoginWebView: UIViewRepresentable {
 #if DEBUG
         if ProcessInfo.processInfo.arguments.contains("UITEST_LOGIN_REDIRECT_FIXTURE") {
             LoginDiagnostics.record("loadingFixture")
-            context.coordinator.loadLoginRedirectFixture(in: webView)
-        } else {
-            LoginDiagnostics.record("loadingLoginURL \(LoginDiagnostics.urlSummary(AuthSession.loginURL))")
-            webView.load(URLRequest(url: AuthSession.loginURL))
+            context.coordinator.loadLoginRedirectFixture(in: webView, method: method)
+            context.coordinator.startCookiePolling(webView)
+            return webView
         }
-#else
-        LoginDiagnostics.record("loadingLoginURL \(LoginDiagnostics.urlSummary(AuthSession.loginURL))")
-        webView.load(URLRequest(url: AuthSession.loginURL))
 #endif
+        LoginDiagnostics.record("loadingLoginURL \(LoginDiagnostics.urlSummary(method.url))")
+        webView.load(URLRequest(url: method.url))
         context.coordinator.startCookiePolling(webView)
         return webView
     }
+
+    // Fit Baidu's desktop layout to the WebView without touching the form,
+    // the QR image or Baidu's expiry and confirmation flow.
+    private static let qrPageLayout = """
+    (function () {
+      if (window !== window.top || location.origin !== 'https://passport.baidu.com' ||
+          location.pathname !== '/v2/' || location.search.split('&')[0] !== '?login') return;
+      var card = document.querySelector('.login-container .login-form');
+      if (!card) return;
+      var viewport = document.querySelector('meta[name="viewport"]') || document.createElement('meta');
+      viewport.name = 'viewport';
+      viewport.content = 'width=device-width, initial-scale=1, shrink-to-fit=no';
+      if (!viewport.parentElement) document.head.appendChild(viewport);
+      var style = document.createElement('style');
+      style.textContent =
+        'body #wrapper, #wrapper #head, #wrapper #content, #content .login-container {width:100%; margin:0; left:0}' +
+        '#content {background:none; padding:0; order:-1}' +
+        '#wrapper {display:flex; flex-direction:column}' +
+        '#content .login-container {min-height:100vh; display:flex; justify-content:center; align-items:center}' +
+        '#content .login-form {flex:none; float:none}' +
+        '#foot {position:static; margin:0 auto}';
+      document.head.appendChild(style);
+      function center() {
+        var height = window.visualViewport ? window.visualViewport.height : window.innerHeight;
+        if (height >= 350) {
+          window.scrollTo(0, 0);
+          return;
+        }
+        var code = card.querySelector('.tang-pass-qrcode-img');
+        if (!code || !code.offsetHeight) return;
+        code.scrollIntoView({block: 'center', inline: 'center'});
+        if (!window.visualViewport) window.scrollBy(0, -12);
+      }
+      requestAnimationFrame(center);
+      window.addEventListener('load', center);
+      window.addEventListener('resize', center);
+    })();
+    """
 
     func updateUIView(_ uiView: WKWebView, context: Context) {}
 
@@ -272,6 +319,9 @@ struct LoginWebView: UIViewRepresentable {
             if AuthSession.shouldCaptureCompletionWithoutRendering(url) {
                 LoginDiagnostics.record("navigationBlocked reason=captureCompletionWithoutRendering")
                 decisionHandler(.cancel)
+                // Ignore hidden subframe callbacks. Main document and new
+                // window completions keep the existing trusted URL checks.
+                guard navigationAction.targetFrame?.isMainFrame != false else { return }
                 captureApprovedCompletion(url, in: webView)
                 return
             }
@@ -613,7 +663,7 @@ struct LoginWebView: UIViewRepresentable {
         }
 
 #if DEBUG
-        func loadLoginRedirectFixture(in webView: WKWebView) {
+        func loadLoginRedirectFixture(in webView: WKWebView, method: BaiduLoginMethod) {
             let cookieStore = webView.configuration.websiteDataStore.httpCookieStore
             let properties: [[HTTPCookiePropertyKey: Any]] = [
                 [
@@ -635,6 +685,30 @@ struct LoginWebView: UIViewRepresentable {
 
             func installCookie(at index: Int) {
                 guard index < cookies.count else {
+                    let action = method == .qrCode ? """
+                    <style>
+                      body { margin: 0; padding: 0; }
+                      #wrapper, #content, .login-container { width: 980px; }
+                      .login-form { width: 356px; height: 431px; float: right; }
+                      .tang-pass-qrcode-img {
+                        display: block; appearance: none;
+                        width: 138px; height: 138px; padding: 0; margin: 107px auto;
+                      }
+                    </style>
+                    <div id="wrapper"><div id="content"><div class="login-container">
+                      <div class="login-form">
+                        <button class="tang-pass-qrcode-img"
+                                onclick="window.location.href='\(AuthSession.loginCompletionURL.absoluteString)'">
+                          模拟扫码确认
+                        </button>
+                      </div>
+                    </div></div></div>
+                    """ : """
+                    <h1>验证码验证完成</h1>
+                    <a aria-label="跳过设置密码" href="#" onclick="window.open('https://a.app.qq.com/o/simple.jsp?pkgname=com.baidu.tieba', '_blank'); return false;">
+                      跳过设置密码
+                    </a>
+                    """
                     let html = """
                     <!doctype html>
                     <html lang="zh-CN">
@@ -646,14 +720,11 @@ struct LoginWebView: UIViewRepresentable {
                       </style>
                     </head>
                     <body>
-                      <h1>验证码验证完成</h1>
-                      <a aria-label="跳过设置密码" href="#" onclick="window.open('https://a.app.qq.com/o/simple.jsp?pkgname=com.baidu.tieba', '_blank'); return false;">
-                        跳过设置密码
-                      </a>
+                      \(action)
                     </body>
                     </html>
                     """
-                    webView.loadHTMLString(html, baseURL: URL(string: "https://wappass.baidu.com/passport")!)
+                    webView.loadHTMLString(html, baseURL: method.url)
                     return
                 }
                 cookieStore.setCookie(cookies[index]) {
