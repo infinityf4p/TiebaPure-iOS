@@ -7,6 +7,40 @@ import XCTest
 /// CI deliberately skips this test because the deterministic fixture suite is the
 /// source of truth there. Run it explicitly with `RUN_ANONYMOUS_LIVE_SMOKE=1`.
 final class AnonymousLiveSmokeTests: XCTestCase {
+    func testAnonymousHotFeedAndTopicCursor() async throws {
+        guard ProcessInfo.processInfo.environment["RUN_ANONYMOUS_LIVE_SMOKE"] == "1" else {
+            throw XCTSkip("按需验证公开热点和话题。")
+        }
+        let session = SecureRemoteURLSession.make(
+            configuration: Self.sessionConfiguration(),
+            redirectScope: .baiduHTTPS
+        )
+        defer { session.invalidateAndCancel() }
+        let api = await TiebaAPI(client: TiebaHTTPClient(session: session))
+        let hot = try await api.hotThreads(account: nil, tabCode: HotTab.allCode)
+        XCTAssertFalse(hot.threads.isEmpty)
+        XCTAssertEqual(Set(hot.threads.map(\.id)).count, hot.threads.count)
+        XCTAssertEqual(Set(hot.tabs.map(\.id)).count, hot.tabs.count)
+        XCTAssertEqual(Set(hot.topics.map(\.id)).count, hot.topics.count)
+        print("Public feed tabs \(hot.tabs.count), topics \(hot.topics.count), threads \(hot.threads.count)")
+        let topic = try XCTUnwrap(hot.topics.first)
+        var feed = TopicFeed()
+        for page in 1...2 {
+            let result = try await api.topicThreads(
+                account: nil,
+                topicID: topic.id,
+                topicName: topic.name,
+                cursor: feed.nextCursor,
+                page: page
+            )
+            feed.accept(result, replacing: page == 1)
+            print("Public topic page \(page), total unique threads \(feed.threads.count)")
+            if !feed.hasMore { break }
+        }
+        XCTAssertFalse(feed.threads.isEmpty)
+        XCTAssertEqual(Set(feed.threads.map(\.id)).count, feed.threads.count)
+    }
+
     func testAnonymousForumWithMixedMediaLoadsAuthors() async throws {
         guard ProcessInfo.processInfo.environment["RUN_ANONYMOUS_LIVE_SMOKE"] == "1" else {
             throw XCTSkip("仅在手动启用时读取公开吧页。")

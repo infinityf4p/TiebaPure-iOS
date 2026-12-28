@@ -28,6 +28,10 @@ enum FixtureScenario: String {
     case forumCategoryRace
     case voicePlayback
     case signFailure
+    case signAlreadyDone
+    case signAllDone
+    case signGuideExpired
+    case signTokenExpired
     case loginFailureOnce
     case readingPosition
     case scrollPerformance
@@ -58,8 +62,33 @@ struct FixtureTiebaAPI: TiebaAPIService {
         return Self.account
     }
 
+    func hotThreads(account: Account?, tabCode: String) async throws -> HotFeed {
+        try await prepare()
+        return HotFeed(
+            tabs: [.all],
+            topics: [HotTopic(id: 7, name: "分页验证", discussCount: 20)],
+            threads: Self.threads
+        )
+    }
+
+    func topicThreads(
+        account: Account?, topicID: Int64, topicName: String,
+        cursor: String, page: Int, pageSize: Int
+    ) async throws -> TopicThreadPage {
+        try await prepare(page: page)
+        let first = Self.threads[0]
+        // Repeated rows within and across pages, followed by a stale cursor.
+        return TopicThreadPage(
+            info: nil,
+            threads: cursor.isEmpty ? [first, first] : [first, Self.threads[2]],
+            hasMore: true,
+            nextCursor: "next"
+        )
+    }
+
     func personalizedThreads(account: Account?, page: Int, loadType: Int) async throws -> [ThreadSummary] {
         try await prepare(page: page)
+        await AppLog.shared.record(.info, "首页推荐", "模拟数据")
         guard scenario != .empty else { return [] }
         if scenario == .slowHomeRefresh, page == 1 {
             let requestNumber = await state.nextPersonalizedPageOneRequestNumber()
@@ -633,6 +662,47 @@ struct FixtureTiebaAPI: TiebaAPIService {
             continuousDays: wasAlreadySigned ? 3 : 4,
             rank: 12
         )
+    }
+
+    /// The write token a check-in run resolves once for the whole list. It is
+    /// counted rather than stubbed away because "how many handshakes did this
+    /// run cost" is the property the coordinator is judged on, and it is
+    /// invisible from the outside otherwise.
+    func signingTBS(account: Account) async throws -> String {
+        _ = account
+        try await prepare()
+        _ = await state.nextSigningTBSRequest()
+        if scenario == .signTokenExpired {
+            throw TiebaAPIError.sessionExpired(code: 110001, message: "登录已失效")
+        }
+        return "fixture-tbs"
+    }
+
+    func signingTBSRequestCount() async -> Int {
+        await state.signingTBSRequests()
+    }
+
+    /// The guide listing the check-in coordinator reads to skip forums that are
+    /// already signed today. Services without that listing reject the call, so
+    /// only the dedicated scenarios answer it: `signAlreadyDone` leaves the
+    /// second forum to sign, `signAllDone` leaves nothing to do at all.
+    func followedForumStatuses(account: Account) async throws -> [FollowedForumStatus] {
+        try await prepare()
+        if scenario == .signGuideExpired {
+            throw TiebaAPIError.sessionExpired(code: 110001, message: "登录已失效")
+        }
+        guard scenario == .signAlreadyDone || scenario == .signAllDone else {
+            throw UserProfileMutationError.unsupportedByService
+        }
+        let everythingSigned = scenario == .signAllDone
+        return [
+            FollowedForumStatus(forumID: Self.forum.id, level: 7, isSignedToday: true),
+            FollowedForumStatus(
+                forumID: Self.forumTwo.id,
+                level: 3,
+                isSignedToday: everythingSigned
+            )
+        ]
     }
 
     func accountThreadFavorites(account: Account, page: Int) async throws -> AccountThreadFavoritesPage {
@@ -1274,6 +1344,7 @@ private actor FixtureRequestState {
     private var userFollowStates: [String: Bool] = [:]
     private var forumFollowStates: [String: Bool] = [:]
     private var signedForums: Set<String> = []
+    private var signingTBSRequestCount = 0
     private var threadCollectStates: [String: Bool] = [:]
     private var submittedThreadValues: [Int64: ThreadSummary] = [:]
     private var submittedMainPostValues: [Int64: Post] = [:]
@@ -1376,6 +1447,15 @@ private actor FixtureRequestState {
     /// fixture can exercise both the fresh check-in and the repeat.
     func markForumSigned(accountID: String, forumID: Int64) -> Bool {
         signedForums.insert("\(accountID)|\(forumID)").inserted
+    }
+
+    func nextSigningTBSRequest() -> Int {
+        signingTBSRequestCount += 1
+        return signingTBSRequestCount
+    }
+
+    func signingTBSRequests() -> Int {
+        signingTBSRequestCount
     }
 
     func setForumFollowed(_ followed: Bool, accountID: String, forumID: Int64) {

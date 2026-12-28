@@ -1692,8 +1692,15 @@ final class TiebaPureUITests: XCTestCase {
         XCTAssertTrue(app.buttons["下拉刷新已更新"].waitForExistence(timeout: 5))
         XCTAssertTrue(originalThread.exists, "刷新后应保留之前加载的帖子")
         let refreshedRow = threadRows(in: app).firstMatch
+        // The segmented control now sits between the bar and the first feed row.
         let navigationBar = app.navigationBars["首页"]
-        XCTAssertLessThanOrEqual(refreshedRow.frame.minY - navigationBar.frame.maxY, 24)
+        let segment = app.segmentedControls.buttons["热点"]
+        XCTAssertTrue(segment.exists)
+        XCTAssertGreaterThanOrEqual(segment.frame.minY, navigationBar.frame.maxY - 1)
+        XCTAssertLessThanOrEqual(segment.frame.minY - navigationBar.frame.maxY, 24)
+        let rowGap = refreshedRow.frame.minY - segment.frame.maxY
+        XCTAssertGreaterThanOrEqual(rowGap, -1)
+        XCTAssertLessThanOrEqual(rowGap, 24)
     }
 
     func testShortPullRefreshesThreadDetailAtSameDistanceAsHome() {
@@ -1808,6 +1815,11 @@ final class TiebaPureUITests: XCTestCase {
             refreshAnimation.waitForExistence(timeout: 1.5),
             "以横向为主的右划即使带有下移分量，也不得触发刷新"
         )
+        let topic = app.buttons["hot-topic-row-7"]
+        XCTAssertTrue(topic.waitForExistence(timeout: 5), "横向分量占主导的手势应切换到热点")
+        XCTAssertFalse(app.descendants(matching: .any)["hot-thread-refresh-animation"].exists)
+        app.segmentedControls.buttons["推荐"].tap()
+        XCTAssertTrue(originalThread.waitForExistence(timeout: 5))
         XCTAssertFalse(app.buttons["下拉刷新已更新"].exists)
 
         let verticalStart = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.20))
@@ -1815,7 +1827,7 @@ final class TiebaPureUITests: XCTestCase {
         verticalStart.press(forDuration: 0.1, thenDragTo: verticalEnd)
         XCTAssertTrue(
             app.buttons["下拉刷新已更新"].waitForExistence(timeout: 8),
-            "取消横向手势后，下一次正常纵向下拉仍应可刷新"
+            "切回推荐后，下一次正常纵向下拉仍应可刷新"
         )
     }
 
@@ -1911,6 +1923,57 @@ final class TiebaPureUITests: XCTestCase {
         }
     }
 
+    func testClearingDiagnosticsInvalidatesPreparedExport() {
+        let app = launchApp(additionalArguments: [
+            "-dev.infinityf4p.tiebapure.diagnostics.logging-enabled", "YES"
+        ])
+        XCTAssertTrue(threadRows(in: app).firstMatch.waitForExistence(timeout: 20))
+        rootTab("我的", in: app).tap()
+        let settings = app.descendants(matching: .any)["app-settings-entry"]
+        XCTAssertTrue(revealBySwipingUp(settings, in: app, maxSwipes: 8))
+        settings.tap()
+        let log = app.descendants(matching: .any)["settings-diagnostics-entry"].firstMatch
+        XCTAssertTrue(revealBySwipingUp(log, in: app, maxSwipes: 8))
+        log.tap()
+        let prepare = app.buttons["diagnostics-export-button"]
+        XCTAssertTrue(prepare.waitForExistence(timeout: 5))
+        XCTAssertTrue(prepare.isEnabled)
+        prepare.tap()
+        let share = app.descendants(matching: .any)["diagnostics-export-share"].firstMatch
+        XCTAssertTrue(share.waitForExistence(timeout: 5))
+        app.buttons["diagnostics-clear-button"].tap()
+        XCTAssertTrue(share.waitForNonExistence(timeout: 5))
+        XCTAssertTrue(prepare.waitForExistence(timeout: 5))
+        XCTAssertFalse(prepare.isEnabled)
+        XCTAssertTrue(app.descendants(matching: .any)["diagnostics-empty"].firstMatch.exists)
+    }
+
+    func testHotTopicDeduplicatesPagesAndRemovesBlockedForums() {
+        let app = launchApp()
+        let hot = app.segmentedControls.buttons["热点"]
+        XCTAssertTrue(hot.waitForExistence(timeout: 15))
+        hot.tap()
+        let topic = app.buttons["hot-topic-row-7"]
+        XCTAssertTrue(topic.waitForExistence(timeout: 8))
+        topic.tap()
+        let list = app.scrollViews["topic-thread-scroll-view"]
+        XCTAssertTrue(list.waitForExistence(timeout: 8))
+        let first = list.buttons["确定性主帖：回复筛选与媒体布局"]
+        let second = list.buttons["单张超宽图片布局"]
+        XCTAssertTrue(first.waitForExistence(timeout: 5))
+        XCTAssertTrue(second.waitForExistence(timeout: 5))
+        XCTAssertEqual(list.buttons.matching(identifier: "确定性主帖：回复筛选与媒体布局").count, 1)
+        XCTAssertFalse(list.buttons["加载更多"].exists)
+        list.buttons["thread-forum-menu-1001"].tap()
+        app.buttons["屏蔽测试吧"].tap()
+        XCTAssertTrue(first.waitForNonExistence(timeout: 5))
+        XCTAssertTrue(second.waitForNonExistence(timeout: 5))
+        app.navigationBars.buttons.firstMatch.tap()
+        XCTAssertTrue(topic.waitForExistence(timeout: 5))
+        XCTAssertFalse(app.buttons["确定性主帖：回复筛选与媒体布局"].exists)
+        XCTAssertTrue(app.buttons["超长昵称、深色模式和辅助功能字号"].exists)
+    }
+
     func testHomeTabReselectWithNormalAnimations() {
         let app = launchApp(scenario: "refreshUpdate", disableAnimations: false)
         let scrollView = app.scrollViews["home-feed-scroll-view"]
@@ -1928,7 +1991,9 @@ final class TiebaPureUITests: XCTestCase {
             guard let frame = waitForStableFrame(of: firstRow) else {
                 return XCTFail("刷新后的首行位置未稳定")
             }
-            XCTAssertEqual(frame.minY, app.navigationBars["首页"].frame.maxY, accuracy: 24)
+            let picker = app.segmentedControls.firstMatch
+            XCTAssertTrue(picker.waitForExistence(timeout: 5))
+            XCTAssertEqual(frame.minY, picker.frame.maxY, accuracy: 24)
         }
     }
 

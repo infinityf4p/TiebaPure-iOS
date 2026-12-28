@@ -11,6 +11,7 @@ struct HomeView: View {
     var refreshToken: Int = 0
 
     @ObservedObject private var blocklistStore = BlocklistStore.shared
+    @State private var feedSegment: HomeFeedSegment = .recommended
     @State private var showsSplitSearch = false
     @State private var threads: [ThreadSummary] = []
     @State private var page = 1
@@ -19,10 +20,12 @@ struct HomeView: View {
     @State private var didLoad = false
     @State private var errorMessage: String?
     @State private var navigationPath: [HomeNavigationRoute] = []
-    @State private var programmaticRefreshToken = 0
+    @State private var recommendedRefreshToken = 0
+    @State private var hotRefreshToken = 0
     @State private var lastScenePhase: ScenePhase = .inactive
-    @State private var scrollToTopRequest = 0
-    @State private var previewOrigin: (session: UUID, thread: Int64)?
+    @State private var recommendedScrollToTopRequest = 0
+    @State private var hotScrollToTopRequest = 0
+    @State private var previewOrigin: HomeImageOrigin?
     @State private var requestGeneration = 0
     @State private var loadTask: Task<[ThreadSummary], Error>?
     @State private var pendingPaginationRequest = false
@@ -73,41 +76,14 @@ struct HomeView: View {
     }
 
     private func refreshFromTop() {
-        // The refresh modifier coalesces repeated requests. A second tap
-        // should still bring the user back to the top during a refresh.
-        scrollToTopRequest &+= 1
-        programmaticRefreshToken &+= 1
+        requestScrollToTopForVisibleSegment()
+        requestRefreshForVisibleSegment()
     }
 
     private var feedColumn: some View {
-        ScrollViewReader { scrollProxy in
-            refreshableScrollView {
-                feedContent
-            }
-            .onGeometryChange(for: CGFloat.self) { proxy in
-                proxy.size.width.rounded()
-            } action: { _ in
-                // Reflow above the source can move it offscreen during rotation.
-                // Do not snap back after dismissal or while viewing another feed.
-                guard let origin = previewOrigin,
-                      ImagePreviewCoordinator.shared.isPresenting(origin.session) else { return }
-                Task { @MainActor in
-                    await Task.yield()
-                    guard ImagePreviewCoordinator.shared.isPresenting(origin.session),
-                          threads.contains(where: { $0.id == origin.thread }) else { return }
-                    scrollProxy.scrollTo(origin.thread, anchor: .center)
-                }
-            }
-            .onChange(of: scrollToTopRequest) { _ in
-                // Feed changes during an animated scroll-to-top can make the
-                // lazy layout update endlessly on iOS 26. Finish the jump in
-                // a transaction that cannot inherit the refresh animation.
-                var transaction = Transaction(animation: nil)
-                transaction.disablesAnimations = true
-                withTransaction(transaction) {
-                    scrollProxy.scrollTo(HomeScrollTarget.top, anchor: .top)
-                }
-            }
+        VStack(spacing: 0) {
+            feedSegmentPicker
+            feedSegmentContent
         }
         .navigationTitle("首页")
         .navigationBarTitleDisplayMode(.inline)
@@ -192,6 +168,19 @@ struct HomeView: View {
                 .interactiveNavigationPopStateSync {
                     removeNavigationRouteIfCurrent(route)
                 }
+            case let .topic(id, name):
+                TopicDetailView(
+                    account: account,
+                    topicID: id,
+                    topicName: name,
+                    openThread: { openThread($0) },
+                    openComments: { openThread($0, initialDestination: .replies) },
+                    openForum: openForum,
+                    openUser: { openUser($0, sourceThreadID: nil) }
+                )
+                .interactiveNavigationPopStateSync {
+                    removeNavigationRouteIfCurrent(route)
+                }
             }
         }
         .interactiveNavigationPopRevealSource()
@@ -237,6 +226,106 @@ struct HomeView: View {
             isLoading = false
             pendingPaginationRequest = false
             paginationRequestScheduled = false
+        }
+    }
+
+    private var feedSegmentPicker: some View {
+        Picker("首页分页", selection: $feedSegment) {
+            ForEach(HomeFeedSegment.allCases) { segment in
+                Text(segment.title)
+                    .tag(segment)
+            }
+        }
+        .pickerStyle(.segmented)
+        .padding(.horizontal, TiebaPureTheme.Spacing.md)
+        .padding(.vertical, TiebaPureTheme.Spacing.xs)
+        .background(TiebaPureTheme.ColorToken.readerGroupedBackground)
+        .accessibilityIdentifier("home-feed-segment-picker")
+    }
+
+    /// Both segments stay in the hierarchy, so switching only changes which one
+    /// is visible: 热点 keeps its listing and scroll position instead of
+    /// re-fetching every time the user swipes back to it. The hidden segment is
+    /// removed from hit testing and from the accessibility tree, so only the
+    /// visible feed is tappable, scrollable and readable.
+    @ViewBuilder
+    private var feedSegmentContent: some View {
+        ZStack {
+            recommendedFeedColumn
+                .homeFeedSwipeGesture { switchHomeFeedSegment() }
+                .opacity(feedSegment == .recommended ? 1 : 0)
+                .allowsHitTesting(feedSegment == .recommended)
+                .accessibilityHidden(feedSegment != .recommended)
+                .zIndex(feedSegment == .recommended ? 1 : 0)
+
+            HotThreadsView(
+                account: account,
+                isActive: feedSegment == .hot,
+                scrollToTopToken: hotScrollToTopRequest,
+                refreshToken: hotRefreshToken,
+                onOpenThread: { openThread($0) },
+                onOpenComments: { openThread($0, initialDestination: .replies) },
+                onOpenForum: openForum,
+                onOpenUser: { openUser($0, sourceThreadID: nil) },
+                onOpenTopic: { openTopic($0) },
+                onHorizontalSwipe: { switchHomeFeedSegment() }
+            )
+            .opacity(feedSegment == .hot ? 1 : 0)
+            .allowsHitTesting(feedSegment == .hot)
+            .accessibilityHidden(feedSegment != .hot)
+            .zIndex(feedSegment == .hot ? 1 : 0)
+        }
+    }
+
+    /// A horizontal swipe moves to the other segment. Both feeds keep their own
+    /// vertical scrolling; the segmented picker stays the discoverable and
+    /// accessible way to switch, so the swipe only ever adds a shortcut.
+    private func switchHomeFeedSegment() {
+        feedSegment = HomeFeedSwipePolicy.toggled(feedSegment)
+    }
+
+    /// The home-tab gestures address the segment on screen only; the hidden
+    /// feed keeps its position and is not re-fetched behind the user's back.
+    private func requestScrollToTopForVisibleSegment() {
+        let target = HomeFeedGestureTargetPolicy.targets(
+            forActiveSegment: feedSegment
+        )
+        switch target.scrollToTopSegment {
+        case .recommended:
+            recommendedScrollToTopRequest &+= 1
+        case .hot:
+            hotScrollToTopRequest &+= 1
+        }
+    }
+
+    private func requestRefreshForVisibleSegment() {
+        let target = HomeFeedGestureTargetPolicy.targets(
+            forActiveSegment: feedSegment
+        )
+        switch target.refreshSegment {
+        case .recommended:
+            recommendedRefreshToken &+= 1
+        case .hot:
+            hotRefreshToken &+= 1
+        }
+    }
+
+    private var recommendedFeedColumn: some View {
+        ScrollViewReader { scrollProxy in
+            refreshableScrollView {
+                feedContent
+            }
+            .restoreImageOrigin(previewOrigin, threads: threads, scrollProxy: scrollProxy)
+            .onChange(of: recommendedScrollToTopRequest) { _ in
+                // Feed changes during an animated scroll-to-top can make the
+                // lazy layout update endlessly on iOS 26. Finish the jump in
+                // a transaction that cannot inherit the refresh animation.
+                var transaction = Transaction(animation: nil)
+                transaction.disablesAnimations = true
+                withTransaction(transaction) {
+                    scrollProxy.scrollTo(HomeScrollTarget.top, anchor: .top)
+                }
+            }
         }
     }
 
@@ -297,6 +386,13 @@ struct HomeView: View {
         RecentForumStore.shared.save(forum)
         navigationPath = HomeNavigationPathPolicy.pushing(
             .fromForum(forum),
+            onto: navigationPath
+        )
+    }
+
+    private func openTopic(_ topic: HotTopic) {
+        navigationPath = HomeNavigationPathPolicy.pushing(
+            .topic(id: topic.id, name: topic.name),
             onto: navigationPath
         )
     }
@@ -376,7 +472,7 @@ struct HomeView: View {
                                     mediaLoading: readingPreferences.mediaLoading
                                 )
                                 if ImagePreviewCoordinator.shared.present(session) {
-                                    previewOrigin = (session.id, thread.id)
+                                    previewOrigin = HomeImageOrigin(session: session.id, thread: thread.id)
                                 }
                             case let .playVideo(video):
                                 VideoPreviewCoordinator.shared.present(
@@ -549,7 +645,7 @@ struct HomeView: View {
             isEnabled: didLoad && isLoading == false,
             surface: .grouped,
             accessibilityIdentifier: "home-refresh-animation",
-            programmaticRefreshToken: programmaticRefreshToken
+            programmaticRefreshToken: recommendedRefreshToken
         ) { source in
             if source == .pullGesture {
                 guard isLoading == false else { return }
@@ -759,6 +855,7 @@ enum HomeNavigationRoute: Hashable {
     case thread(ReaderSplitThreadRoute)
     case forum(id: Int64, name: String, displayName: String, avatarURL: URL?)
     case user(user: UserSummary, sourceThreadID: Int64?)
+    case topic(id: Int64, name: String)
 
     static func fromForum(_ forum: Forum) -> HomeNavigationRoute {
         .forum(
@@ -830,5 +927,29 @@ enum HomeSplitDetailBridgePolicy {
             break
         }
         return state
+    }
+}
+
+struct HomeImageOrigin {
+    let session: UUID
+    let thread: Int64
+}
+
+extension View {
+    /// Reflow above a preview can move the selected source offscreen on rotation.
+    func restoreImageOrigin(
+        _ origin: HomeImageOrigin?, threads: [ThreadSummary], scrollProxy: ScrollViewProxy
+    ) -> some View {
+        onGeometryChange(for: CGFloat.self) { proxy in
+            proxy.size.width.rounded()
+        } action: { _ in
+            guard let origin, ImagePreviewCoordinator.shared.isPresenting(origin.session) else { return }
+            Task { @MainActor in
+                await Task.yield()
+                guard ImagePreviewCoordinator.shared.isPresenting(origin.session),
+                      threads.contains(where: { $0.id == origin.thread }) else { return }
+                scrollProxy.scrollTo(origin.thread, anchor: .center)
+            }
+        }
     }
 }
