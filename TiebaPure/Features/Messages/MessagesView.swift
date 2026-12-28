@@ -105,12 +105,12 @@ struct MessagesView: View {
                 systemImage: "person.crop.circle.badge.exclamationmark"
             )
             .accessibilityIdentifier("messages-login-prompt")
-        } else if isLoading, didLoad == false {
+        } else if isLoading, items.isEmpty {
             ReaderStateView.loading("正在加载消息")
         } else if let errorMessage, items.isEmpty {
             ReaderStateScrollView(refresh: { await reload() }) {
                 ReaderStateView.error(message: errorMessage) {
-                    Task { await reload() }
+                    Task { await loadMore() }
                 }
             }
         } else if items.isEmpty {
@@ -137,7 +137,7 @@ struct MessagesView: View {
                     .accessibilityHint("打开该帖子并定位到相关楼层")
                     .accessibilityIdentifier("message-row-\(message.id)")
                     .onAppear {
-                        guard PaginationPrefetchPolicy.shouldLoadMore(
+                        guard errorMessage == nil, PaginationPrefetchPolicy.shouldLoadMore(
                             currentIndex: index,
                             totalCount: items.count
                         ) else { return }
@@ -251,7 +251,9 @@ struct MessagesView: View {
     }
 
     private func loadMore() async {
-        await loadMore(generation: requestGeneration, replacing: false)
+        // Only a new refresh resets the cursor. A retry after an empty or
+        // blocked page resumes the failed request without replaying page 1.
+        await loadMore(generation: requestGeneration, replacing: nextPage == 1)
     }
 
     private func loadMore(

@@ -12,6 +12,7 @@ enum FixtureScenario: String {
     case expired
     case slow
     case paginationFailure
+    case accountPaginationFailure
     case longContent
     case textClipping
     case readerLinks
@@ -556,6 +557,12 @@ struct FixtureTiebaAPI: TiebaAPIService {
         page: Int
     ) async throws -> UserRelationshipPage {
         try await prepare(page: page)
+        if scenario == .accountPaginationFailure {
+            try await state.checkAccountPage(page)
+            return UserRelationshipPage(
+                users: page == 1 ? [] : [Self.author], currentPage: page, totalCount: 2, hasMore: page == 1
+            )
+        }
         guard scenario != .empty, page == 1 else {
             return UserRelationshipPage(users: [], currentPage: page, totalCount: 0, hasMore: false)
         }
@@ -755,6 +762,10 @@ struct FixtureTiebaAPI: TiebaAPIService {
     func messages(account: Account, kind: MessageKind, page: Int) async throws -> MessagesPage {
         _ = account
         try await prepare(page: page)
+        if scenario == .accountPaginationFailure {
+            try await state.checkAccountPage(page)
+            return MessagesPage(items: page == 1 ? [] : Self.replyMessages, currentPage: page, hasMore: page == 1)
+        }
         guard scenario != .empty, page == 1 else {
             return MessagesPage(items: [], currentPage: page, hasMore: false)
         }
@@ -1349,6 +1360,17 @@ private actor FixtureRequestState {
     func isFirstLoginAttempt() -> Bool {
         defer { hasAttemptedLogin = true }
         return !hasAttemptedLogin
+    }
+
+    // Simulate a filtered page, a timeout and a retry. Refetching page 1
+    // would discard the last successful cursor and restart the sequence.
+    private var accountPageRequests: [Int] = []
+
+    func checkAccountPage(_ page: Int) throws {
+        accountPageRequests.append(page)
+        guard accountPageRequests == [1] || accountPageRequests == [1, 2, 2] else {
+            throw URLError(.timedOut)
+        }
     }
 
     func shouldFail(page: Int) -> Bool {
