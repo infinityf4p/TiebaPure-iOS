@@ -8080,6 +8080,47 @@ extension TiebaPureUITests {
         XCTAssertTrue(app.buttons["home-search-button"].isHittable)
     }
 
+    func testObserveSyntheticAVKitControls() throws {
+        try requireDuoDriver()
+        for trial in 1...3 {
+            let app = try startFixtureMovie("wide")
+            let player = app.descendants(matching: .any)["full-screen-video-player"]
+            func measure(_ phase: Int) throws {
+                let root = try app.snapshot()
+                print("AVKitReading", trial, phase, Date().timeIntervalSince1970, root.frame)
+                func visit(_ element: XCUIElementSnapshot) {
+                    if !element.label.isEmpty || !element.identifier.isEmpty || element.elementType == .button {
+                        print("AVControl", element.elementType.rawValue, String(element.identifier.prefix(64)),
+                              String(element.label.prefix(36)), element.frame,
+                              String(String(describing: element.value).prefix(32)))
+                    }
+                    for child in element.children { visit(child) }
+                }
+                visit(root)
+                let dest = FileManager.default.temporaryDirectory
+                    .appendingPathComponent("tiebapure-avkit-\(trial)-\(phase).png")
+                try XCUIScreen.main.screenshot().pngRepresentation.write(to: dest, options: .atomic)
+            }
+            try measure(0)
+            let point = trial == 1 ? CGVector(dx: 0.52, dy: 0.32) : CGVector(dx: 0.4, dy: 0.62)
+            player.coordinate(withNormalizedOffset: point).tap()
+            try measure(1)
+            Thread.sleep(forTimeInterval: 0.8)
+            try measure(2)
+            let button = app.buttons["Play/Pause"]
+            if button.exists && button.isHittable {
+                print("AVKitToggle", trial, button.label, button.frame)
+                button.tap()
+            } else {
+                player.coordinate(withNormalizedOffset: CGVector(dx: 0.45, dy: 0.48)).tap()
+            }
+            try measure(3)
+            Thread.sleep(forTimeInterval: 0.5)
+            try measure(4)
+            app.terminate()
+        }
+    }
+
     func testDuoMovieKeepsPauseAndCloseAvailable() throws {
         try requireDuoDriver()
         let app = try startFixtureMovie("wide")

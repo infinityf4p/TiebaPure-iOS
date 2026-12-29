@@ -896,6 +896,17 @@ private final class VideoPreviewController: UIViewController,
         }
     }
 
+    private func traceFixture(_ event: String) {
+        guard ProcessInfo.processInfo.environment["TIEBAPURE_FIXTURE_MOVIE"] != nil else { return }
+        let dest = FileManager.default.temporaryDirectory
+            .appendingPathComponent("tiebapure-avkit-state-" + String(ProcessInfo.processInfo.processIdentifier) + ".trace")
+        let now = Date().timeIntervalSince1970
+        let t = player.currentTime().seconds
+        let line = "\(now) \(event) ready=\(playerController.isReadyForDisplay) presented=\(didFinishPresentation) auto=\(autoplayRequested) pos=\(t) status=\(player.timeControlStatus.rawValue) rate=\(player.rate)\n"
+        let previous = (try? String(contentsOf: dest, encoding: .utf8)) ?? ""
+        try? (previous + line).write(to: dest, atomically: true, encoding: .utf8)
+    }
+
     private func observePlayback() {
         readyObservation = playerController.observe(
             \.isReadyForDisplay,
@@ -945,12 +956,14 @@ private final class VideoPreviewController: UIViewController,
     }
 
     private func pauseAndDeactivateAudio() {
+        traceFixture("pauseAndDeactivateAudio")
         autoplayRequested = false
         player.pause()
         audioSessionLifecycle.deactivate()
     }
 
     private func handleTimeControlStatus(_ status: AVPlayer.TimeControlStatus) {
+        traceFixture("handleTimeControlStatus")
         guard didReleasePlayer == false else { return }
         if VideoAudioSessionPlaybackPolicy.requiresActiveSession(for: status) {
             _ = activateAudioSessionIfNeeded()
@@ -958,6 +971,7 @@ private final class VideoPreviewController: UIViewController,
     }
 
     private func handlePlayerItemStatus(_ status: AVPlayerItem.Status) {
+        traceFixture("handlePlayerItemStatus")
         guard didReleasePlayer == false else { return }
         switch status {
         case .readyToPlay:
@@ -987,6 +1001,7 @@ private final class VideoPreviewController: UIViewController,
     }
 
     private func receiveFirstFrameReady() {
+        traceFixture("receiveFirstFrameReady")
         guard !didReleasePlayer, !hasPlaybackFailure,
               !dismissalLifecycle.dismissalStarted, player.currentItem != nil else { return }
         firstFrameReady = true
@@ -998,6 +1013,7 @@ private final class VideoPreviewController: UIViewController,
     }
 
     private func updatePlaybackState() {
+        traceFixture("updatePlaybackState")
         guard VideoPreviewPlaybackPolicy.shouldPlay(
             presentationFinished: didFinishPresentation,
             dismissalStarted: dismissalLifecycle.dismissalStarted,
@@ -1012,6 +1028,7 @@ private final class VideoPreviewController: UIViewController,
         guard activateAudioSessionIfNeeded() else { return }
         autoplayRequested = false
         player.play()
+        traceFixture("play")
     }
 
     @discardableResult

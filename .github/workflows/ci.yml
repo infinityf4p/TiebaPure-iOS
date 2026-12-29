@@ -1,7 +1,7 @@
 name: iOS CI
 run-name: >-
   ${{ github.event_name == 'workflow_dispatch' &&
-      format('iOS · {0} · {1}', inputs.check, github.ref_name) ||
+      format('AVKit observations only · {0} · {1}', inputs.check, github.ref_name) ||
       github.event.pull_request.title || github.event.head_commit.message || github.workflow }}
 
 on:
@@ -220,12 +220,14 @@ jobs:
     env:
       DEVELOPER_DIR: /Applications/Xcode_27.3.app/Contents/Developer
       ALLOW_DUO_HANDOFF: "1"
+      DUO_RUNTIME: "27.1"
+      TIEBAPURE_OBSERVE_AVKIT: "1"
     steps: &duo-checks
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - *download-tests
-      - name: Check both displays with local fixtures
+      - name: Measure the synthetic player on the cover display
         id: smoke
         run: python3 -u scripts/ios27_smoke.py duo
       - name: Collect fixture screenshots
@@ -250,6 +252,7 @@ jobs:
     env:
       DEVELOPER_DIR: /Applications/Xcode_27.3.app/Contents/Developer
       DUO_RUNTIME: "27.1"
+      TIEBAPURE_OBSERVE_AVKIT: "1"
     steps: *duo-checks
 
   unsigned-ipa:

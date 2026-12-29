@@ -177,6 +177,19 @@ class DuoDriver:
                 if time.monotonic() > deadline:
                     test.terminate()
                     raise TimeoutError("Duo tests timed out")
+                if os.getenv("TIEBAPURE_OBSERVE_AVKIT") == "1":
+                    for path in self.apps.glob("*/tmp/tiebapure-avkit-*"):
+                        if not path.is_file() or path.is_symlink() or path.stat().st_size > 2500000:
+                            continue
+                        if re.fullmatch(r"tiebapure-avkit-[1-3]-[0-4]\.png", path.name):
+                            dest = RESULTS / path.name
+                            if not dest.exists():
+                                dest.write_bytes(path.read_bytes())
+                                mark_output("has-fixtures")
+                        elif re.fullmatch(r"tiebapure-avkit-state-\d+\.trace", path.name):
+                            trace = path.read_text()
+                            if trace.strip():
+                                (RESULTS / (path.stem + ".json")).write_text(json.dumps(trace.splitlines()))
                 for request in self.apps.glob("*/tmp/tiebapure-duo-*.pose"):
                     if request in processed or not request.is_file() or request.is_symlink():
                         continue
@@ -387,6 +400,10 @@ def exercise(model, runtime, folder):
     xcode = ["xcodebuild", "-xctestrun", str(plans[0]), "-parallel-testing-enabled", "NO"]
     duo = model == DUO
     batches = duo_batches() if duo else [phone_cases()]
+    observing = duo and os.getenv("TIEBAPURE_OBSERVE_AVKIT") == "1"
+    if observing:
+        require(os.getenv("GITHUB_REF_NAME") == "test/ios-duo-avkit-observe", "Unexpected diagnostic branch")
+        batches = [["TiebaPureUITests/TiebaPureUITests/testObserveSyntheticAVKitControls"]]
     controller = fetch_controller(folder) if duo else None
     wait_for_host()
     device, driver = new_device(model, runtime, controller)
@@ -409,7 +426,10 @@ def exercise(model, runtime, folder):
                 subprocess.run(command, check=True, timeout=2100)
             report = read("xcrun", "xcresulttool", "get", "test-results", "tests", "--path", results)
             count += verify_cases(json.loads(report), cases)
-        if driver:
+        if observing:
+            require(len(list(RESULTS.glob("tiebapure-avkit-*.png"))) == 15, "Missing video probes")
+            print("AVKit observations of synthetic clip, diagnostic only")
+        elif driver:
             driver.verify_captures()
         print("Verified", count, "passing tests in total")
         return count, len(driver.records) if driver else 0
