@@ -7268,9 +7268,9 @@ final class TiebaPureUITests: XCTestCase {
             return
         }
 
-        // iOS 17-25 use UIKit's native leading-edge pop recognizer. Start inside
-        // the edge activation band so the UI test exercises the actual gesture.
-        let start = app.coordinate(withNormalizedOffset: CGVector(dx: 0.01, dy: y))
+        // Start at the leading pixel. On the 2x SE simulator a drag from
+        // 1% (3.75 pt) can miss UIKit's native screen-edge recognizer.
+        let start = app.coordinate(withNormalizedOffset: CGVector(dx: 0.001, dy: y))
         let end = app.coordinate(withNormalizedOffset: CGVector(dx: 0.88, dy: y))
         start.press(forDuration: 0.1, thenDragTo: end)
     }

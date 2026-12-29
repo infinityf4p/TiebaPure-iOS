@@ -310,11 +310,13 @@ private struct MainTabView: View {
                 .allowsHitTesting(false)
                 .accessibilityHidden(true)
         }
-        .background(
-            TabSelectionObserver {
-                homeRefreshToken += 1
+        .background {
+            // Newer TabView writes its selection even when the same tab
+            // is tapped. Keep a single event source on each OS version.
+            if #unavailable(iOS 27.0) {
+                TabSelectionObserver { homeRefreshToken += 1 }
             }
-        )
+        }
     }
 
     @available(iOS 18.0, *)
@@ -360,7 +362,11 @@ private struct MainTabView: View {
         Binding(
             get: { selectedTab },
             set: { newValue in
-                selectedTab = newValue
+                if #available(iOS 27.0, *), selectedTab == .home, newValue == .home {
+                    homeRefreshToken += 1
+                } else {
+                    selectedTab = newValue
+                }
             }
         )
     }
@@ -483,22 +489,6 @@ struct TabSelectionObserver: UIViewControllerRepresentable {
             }
             observedController = nil
             previousDelegate = nil
-        }
-
-        // iOS 27 asks about the UITab directly, even when the app still
-        // supports older controllers. A veto here also prevents a second
-        // native pop or scroll from racing the Home action.
-        @available(iOS 18.0, *)
-        func tabBarController(_ controller: UITabBarController, shouldSelectTab tab: UITab) -> Bool {
-            if tab === controller.tabs.first, tab === controller.selectedTab {
-                onReselectHome()
-                return false
-            }
-            if let allowed = previousDelegate?.tabBarController?(controller, shouldSelectTab: tab) {
-                return allowed
-            }
-            guard let destination = tab.viewController else { return true }
-            return previousDelegate?.tabBarController?(controller, shouldSelect: destination) ?? true
         }
 
         func tabBarController(

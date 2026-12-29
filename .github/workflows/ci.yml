@@ -208,3 +208,56 @@ jobs:
             artifacts/duo/*.json
           if-no-files-found: error
           retention-days: 3
+
+  unsigned-ipa:
+    if: github.event_name == 'workflow_dispatch' && (inputs.check == 'ipa' || inputs.check == 'candidate')
+    runs-on: xcode-27
+    timeout-minutes: 65
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_27.3.app/Contents/Developer
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          persist-credentials: false
+      - name: Verify XcodeGen and package for the Duo SDK
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          xcodebuild -version
+          test "$(xcrun --sdk iphoneos --show-sdk-version)" = 27.3
+          tools="$(mktemp -d "$RUNNER_TEMP/xcodegen.XXXXXXXX")"
+          (
+            cd "$tools"
+            curl -q --fail --show-error --silent --location --proto '=https' \
+              --retry 3 --max-time 180 -o xcodegen.zip \
+              https://github.com/yonaskolb/XcodeGen/releases/download/2.45.4/xcodegen.zip
+            echo '090ec29491aad50aec10631bf6e62253fed733c50f3aab0f5ffc86bc170bdbef  xcodegen.zip' | shasum -a 256 -c -
+            unzip -q xcodegen.zip
+          )
+          generator="$(find "$tools" -type f -name xcodegen -perm -100 -print -quit)"
+          test -n "$generator"
+          export PATH="$(dirname "$generator"):$PATH"
+          xcodegen --version
+          bash scripts/package-unsigned-ipa.sh
+          cd build
+          unzip -tq TiebaPure-unsigned.ipa
+          app=unsigned-ipa/Payload/TiebaPure.app
+          for bundle in "$app" "$app/PlugIns/TiebaPureOpenIn.appex"; do
+            test "$(plutil -extract DTSDKName raw "$bundle/Info.plist")" = iphoneos27.3
+            test "$(plutil -extract MinimumOSVersion raw "$bundle/Info.plist")" = 16.4
+            test ! -e "$bundle/embedded.mobileprovision"
+            test ! -e "$bundle/_CodeSignature"
+          done
+          test "$(otool -l "$app/TiebaPure" | awk '/cmd LC_LOAD/{cmd=$2} /SwiftData.framework/{print cmd}' | sort -u)" = LC_LOAD_WEAK_DYLIB
+          shasum -a 256 TiebaPure-unsigned.ipa | tee SHA256SUMS
+          echo "$GITHUB_SHA" > commit.txt
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: unsigned-ipa
+          path: |
+            build/TiebaPure-unsigned.ipa
+            build/SHA256SUMS
+            build/commit.txt
+          if-no-files-found: error
+          retention-days: 3
+          compression-level: 0

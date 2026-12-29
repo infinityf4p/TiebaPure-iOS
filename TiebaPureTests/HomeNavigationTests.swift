@@ -3,38 +3,6 @@ import UIKit
 @testable import TiebaPure
 
 final class HomeNavigationTests: XCTestCase {
-    @available(iOS 18.0, *)
-    @MainActor
-    func testTabReselectOnlyConsumesTheAlreadySelectedHomeTab() {
-        let controller = UITabBarController()
-        let home = UITab(title: "首页", image: nil, identifier: "home") { _ in UIViewController() }
-        let forums = UITab(title: "进吧", image: nil, identifier: "forums") { _ in UIViewController() }
-        controller.tabs = [home, forums]
-        controller.selectedTab = home
-        let native = RecordingTabDelegate()
-        controller.delegate = native
-        var reselects = 0
-        let observer = TabSelectionObserver.Coordinator { reselects += 1 }
-        observer.attach(to: controller)
-
-        // Exercise the optional Objective-C entry point invoked by UIKit.
-        XCTAssertEqual(controller.delegate?.tabBarController?(controller, shouldSelectTab: home), false)
-        XCTAssertEqual(reselects, 1)
-        XCTAssertEqual(native.selectionCount, 0)
-        XCTAssertTrue(controller.selectedTab === home)
-
-        XCTAssertEqual(controller.delegate?.tabBarController?(controller, shouldSelectTab: forums), true)
-        controller.selectedTab = forums
-        XCTAssertEqual(controller.delegate?.tabBarController?(controller, shouldSelectTab: forums), true)
-        native.permitsSelection = false
-        XCTAssertEqual(controller.delegate?.tabBarController?(controller, shouldSelectTab: home), false)
-        XCTAssertEqual(native.selectionCount, 3)
-        XCTAssertEqual(reselects, 1)
-
-        observer.detach()
-        XCTAssertTrue(controller.delegate === native)
-    }
-
     @MainActor
     func testHomeReselectIsHandledBeforeNativeNavigationCanChange() {
         let tabBar = UITabBarController()
@@ -236,12 +204,6 @@ private final class RecordingTabDelegate: NSObject, UITabBarControllerDelegate {
     var permitsSelection = true
     var selectionCount = 0
     var lastSelectedController: UIViewController?
-
-    @available(iOS 18.0, *)
-    func tabBarController(_ controller: UITabBarController, shouldSelectTab tab: UITab) -> Bool {
-        selectionCount += 1
-        return permitsSelection
-    }
 
     func tabBarController(_ tabBarController: UITabBarController, shouldSelect viewController: UIViewController) -> Bool {
         selectionCount += 1

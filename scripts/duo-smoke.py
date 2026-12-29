@@ -140,6 +140,24 @@ class DuoDriver:
         require(expected <= names, f"Missing Duo checks: {sorted(expected - names)}")
 
 
+def boot_fresh_device(device):
+    # Only the new, empty CI device created by main() reaches this function.
+    # Retry a failed first boot before running tests, never a failed UI check.
+    for attempt in range(3):
+        if attempt:
+            subprocess.run(["xcrun", "simctl", "shutdown", device], check=False, timeout=75)
+            sim("erase", device, timeout=145)
+        try:
+            status = sim("bootstatus", device, "-b", timeout=260)
+            if "Data Migration Failed" not in status:
+                sim("spawn", device, "launchctl", "print", "system", timeout=40)
+                return
+            print("Data migration failed", status[-550:])
+        except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as exc:
+            print("Duo boot error", str(exc)[:250])
+    raise RuntimeError("Unable to start a fresh iPhone Duo simulator")
+
+
 def exercise(device, folder):
     derived = folder / "build"
     xcode = ["xcodebuild", "-project", "TiebaPure.xcodeproj", "-scheme", "TiebaPure",
@@ -171,8 +189,7 @@ def exercise(device, folder):
         ui + "testDuoMediaDismissalReturnsToTheScrolledThumbnail",
     ]
     controller = fetch_controller(folder)
-    status = sim("bootstatus", device, "-b", timeout=620)
-    require("Data Migration Failed" not in status, "Simulator boot failed")
+    boot_fresh_device(device)
     print("Duo ready", DEVICE)
     driver = DuoDriver(device, controller)
     driver.run(xcode + ["test-without-building"] + ["-only-testing:" + x for x in cases])
