@@ -170,12 +170,11 @@ class DuoDriver:
         width, height = record["sizePoints"]
         return f"ok {width} {height}"
 
-    def run(self, command):
+    def run(self, command, deadline):
         processed = set()
-        start = time.monotonic()
         with subprocess.Popen(command, env=dict(os.environ, TEST_RUNNER_TIEBAPURE_DUO="1")) as test:
             while test.poll() is None:
-                if time.monotonic() - start > 4600:
+                if time.monotonic() > deadline:
                     test.terminate()
                     raise TimeoutError("Duo tests timed out")
                 for request in self.apps.glob("*/tmp/tiebapure-duo-*.pose"):
@@ -197,9 +196,12 @@ class DuoDriver:
                         tmp.replace(reply)
                 time.sleep(0.2)
             require(test.returncode == 0, f"Duo test exit {test.returncode}")
+
+    def verify_captures(self):
         names = {r["name"] for r in self.records}
         expected = {"reader-repeated", "reader-menu", "tabs-return", "movie-return", "search-return",
-                    "reselect-selected", "reselect-actions",
+                    "reselect-selected", "reselect-actions", "reselect-flipped",
+                    "foreground-wide", "foreground-scrolled", "foreground-return-1", "foreground-return-2",
                     "image-closed", "reply-return", "reply-continued", "reply-emoticons",
                     "resolution-return", "large-qr-return",
                     "hero-dismissed", "hero-return", "hero-list-return", "profile-reader", "subposts-return", "reselect-return"}
@@ -319,10 +321,19 @@ def verify_cases(report, cases):
     return len(passed)
 
 
-def duo_cases():
+def duo_batches():
+    # XCTest sorts methods independently of the -only-testing argument order.
+    # On some hosts a reverse landscape rotation leaves SpringBoard waiting
+    # 60 s before each subsequent touch, longer than the 24 s video itself.
+    # Verify time-sensitive interactions first and reverse landscape last.
     unit = "TiebaPureTests/TiebaPureSmokeTests/"
     ui = "TiebaPureUITests/TiebaPureUITests/"
-    return [
+    timed = [
+        ui + "testDuoMovieKeepsPauseAndCloseAvailable",
+        ui + "testForegroundBackgroundKeepsFixtureContent",
+        ui + "testForegroundKeepsTheHotCategoryUntilManualRefresh",
+    ]
+    folding = [
         unit + "testReaderNeedsTwoUsableColumnsAndEnoughVerticalSpace",
         unit + "testGalleryPagesUseTheWholeWindowWithUnequalSideInsets",
         unit + "testFullScreenPreviewTracksItsViewportWhenTheSamePageUnfolds",
@@ -330,17 +341,15 @@ def duo_cases():
         ui + "testDuoSearchSurvivesTypingAndSubmission",
         ui + "testDuoUnsentReplySurvivesResizing",
         ui + "testDuoDarkTabsAndForumInput",
-        ui + "testDuoMovieKeepsPauseAndCloseAvailable",
         ui + "testDuoExpandsTheVisiblePreviewOnlyWhenItNeedsMorePixels",
         ui + "testDuoImageZoomAndPagingThroughFold",
         ui + "testDuoAccessibleReaderAndLogin",
-        ui + "testForegroundBackgroundKeepsFixtureContent",
-        ui + "testForegroundKeepsTheHotCategoryUntilManualRefresh",
-        ui + "testDuoExpandedHomeClosesThenRefreshes",
         ui + "testDuoProfileAndSourceKeepTheirNavigationDepth",
         ui + "testDuoSubpostSheetReturnsToTheSameThread",
         ui + "testDuoMediaDismissalReturnsToTheScrolledThumbnail",
     ]
+    reverse = [ui + "testDuoExpandedHomeClosesThenRefreshes"]
+    return [timed, folding, reverse]
 
 
 def phone_cases():
@@ -360,6 +369,8 @@ def phone_cases():
         ui + "testHomeTabAcceptsReselectionAcrossTheWholeButton",
         ui + "testHomeTabReselectRetriesTheVisibleHotCategory",
         ui + "testLandscapeReplyRemainsVisibleAboveKeyboard",
+        ui + "testComposerKeepsChineseTextAcrossRapidTypingAndClearing",
+        ui + "testReplyActionsFitAboveKeyboardAtLargestTextSize",
         ui + "testForumInputCanDismissTheKeyboardWithoutEnteringTheForum",
         ui + "testScrollingThreadRecordsAndRestoresReadingPosition",
         ui + "testForumThreadUserProfileRightSwipeNeverSkipsThread",
@@ -374,23 +385,32 @@ def exercise(model, runtime, folder):
     require(len(plans) == 1, "Expected one shared simulator test plan")
     xcode = ["xcodebuild", "-xctestrun", str(plans[0]), "-parallel-testing-enabled", "NO"]
     duo = model == DUO
-    cases = duo_cases() if duo else phone_cases()
+    batches = duo_batches() if duo else [phone_cases()]
     controller = fetch_controller(folder) if duo else None
-    results = folder / "Test.xcresult"
     wait_for_host()
     device, driver = new_device(model, runtime, controller)
     try:
         print("Testing", runtime, model, device)
-        command = xcode + [
-            "-destination", "platform=iOS Simulator,id=" + device, "-destination-timeout", "240",
-            "-resultBundlePath", str(results), "test-without-building",
-        ] + ["-only-testing:" + x for x in cases]
+        count = 0
+        # Use the same simulator and binaries throughout. No batch or
+        # failed assertion is retried. Keep a single overall time limit.
+        deadline = time.monotonic() + 4600
+        for number, cases in enumerate(batches, start=1):
+            results = folder / f"Test-{number}.xcresult"
+            print(f"Batch {number}/{len(batches)}:", ", ".join(case.split("/")[-1] for case in cases))
+            command = xcode + [
+                "-destination", "platform=iOS Simulator,id=" + device, "-destination-timeout", "240",
+                "-resultBundlePath", str(results), "test-without-building",
+            ] + ["-only-testing:" + x for x in cases]
+            if driver:
+                driver.run(command, deadline)
+            else:
+                subprocess.run(command, check=True, timeout=2100)
+            report = read("xcrun", "xcresulttool", "get", "test-results", "tests", "--path", results)
+            count += verify_cases(json.loads(report), cases)
         if driver:
-            driver.run(command)
-        else:
-            subprocess.run(command, check=True, timeout=2100)
-        report = read("xcrun", "xcresulttool", "get", "test-results", "tests", "--path", results)
-        count = verify_cases(json.loads(report), cases)
+            driver.verify_captures()
+        print("Verified", count, "passing tests in total")
         return count, len(driver.records) if driver else 0
     finally:
         dispose(device)

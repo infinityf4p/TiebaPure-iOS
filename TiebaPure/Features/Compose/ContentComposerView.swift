@@ -119,6 +119,7 @@ struct ContentComposerView: View {
     @StateObject private var dismissalGate = ContentComposerDismissalGate()
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.verticalSizeClass) private var verticalSizeClass
     @FocusState private var focusedField: ContentComposerField?
     @ScaledMetric(relativeTo: .body) private var editorMinimumHeight = 180
 
@@ -144,21 +145,8 @@ struct ContentComposerView: View {
 
     var body: some View {
         NavigationStack {
-            VStack(spacing: 0) {
-                GeometryReader { viewport in
-                    fields(in: viewport.size)
-                }
-                VStack(spacing: 0) {
-                    if editor.showsEmoticons {
-                        Divider()
-                        emoticonSection
-                            .padding(.horizontal, 16)
-                            .padding(.vertical, 8)
-                            .transition(.move(edge: .bottom).combined(with: .opacity))
-                    }
-                    actionBar
-                }
-                .background(.bar)
+            GeometryReader { window in
+                editorLayout(in: window.size)
             }
             .background(Color(uiColor: .systemGroupedBackground))
             .navigationTitle(target.kind.navigationTitle)
@@ -209,12 +197,44 @@ struct ContentComposerView: View {
         }
     }
 
-    // A landscape phone may have only 75 pt between the navigation bar
-    // and keyboard controls. Keep the inputs first in that space without
-    // replacing either text view while the keyboard or window resizes.
+    private func editorLayout(in size: CGSize) -> some View {
+        // Some landscape phones have less than 90 pt above the keyboard.
+        // If a line of large text and a 44 pt control row won't both fit,
+        // put the controls beside the editor. Keep the text views alive.
+        let beside = size.height < 118 && size.width >= 520 && !editor.showsEmoticons
+        let layout = beside
+            ? AnyLayout(HStackLayout(spacing: 0))
+            : AnyLayout(VStackLayout(spacing: 0))
+
+        return layout {
+            GeometryReader { viewport in
+                fields(in: viewport.size)
+            }
+            if beside {
+                actions
+                    .labelStyle(.iconOnly)
+                    .dynamicTypeSize(...DynamicTypeSize.accessibility2)
+                    .fixedSize()
+                    .padding(.trailing, 12)
+            } else {
+                VStack(spacing: 0) {
+                    if editor.showsEmoticons {
+                        Divider()
+                        emoticonSection
+                            .padding(.horizontal, 16)
+                            .padding(.vertical, 8)
+                            .transition(.move(edge: .bottom).combined(with: .opacity))
+                    }
+                    actionBar
+                }
+                .background(.bar)
+            }
+        }
+    }
+
     private func fields(in size: CGSize) -> some View {
-        let compact = size.height < 220
-        let sideBySide = compact && size.width >= 520 && target.kind == .newThread
+        let compact = size.height < max(220, editorMinimumHeight + 40)
+        let sideBySide = compact && size.width >= 440 && target.kind == .newThread
         let inputs = sideBySide
             ? AnyLayout(HStackLayout(alignment: .top, spacing: 12))
             : AnyLayout(VStackLayout(alignment: .leading, spacing: compact ? 8 : 20))
@@ -263,7 +283,7 @@ struct ContentComposerView: View {
 
     @ViewBuilder
     private var titleInput: some View {
-        if #available(iOS 18.0, *) {
+        if #available(iOS 26.0, *) {
             ComposerInputSelection(editor: editor, field: .title) { selection in
                 TextField("请输入帖子标题", text: $editor.title, selection: selection, axis: .vertical)
             }
@@ -274,7 +294,7 @@ struct ContentComposerView: View {
 
     @ViewBuilder
     private var bodyInput: some View {
-        if #available(iOS 18.0, *) {
+        if #available(iOS 26.0, *) {
             ComposerInputSelection(editor: editor, field: .body) { selection in
                 TextEditor(text: $editor.bodyText, selection: selection)
             }
@@ -340,8 +360,8 @@ struct ContentComposerView: View {
                 if editor.bodyText.isEmpty {
                     Text(target.kind == .newThread ? "请输入帖子正文" : "请输入回复内容")
                         .foregroundStyle(.tertiary)
-                        .padding(.horizontal, 16)
-                        .padding(.vertical, 17)
+                        .padding(.horizontal, 13)
+                        .padding(.vertical, compact ? 8 : 14)
                         .allowsHitTesting(false)
                 }
 
@@ -350,7 +370,7 @@ struct ContentComposerView: View {
                     .focused($focusedField, equals: .body)
                     .scrollContentBackground(.hidden)
                     .padding(.horizontal, 8)
-                    .padding(.vertical, 6)
+                    .padding(.vertical, compact ? 0 : 6)
                     .frame(height: height)
                     .accessibilityLabel("正文内容")
             }
@@ -405,41 +425,55 @@ struct ContentComposerView: View {
     }
 
     private var emoticonSection: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack {
-                Text("表情")
-                    .font(.headline)
-                Spacer()
-                Button {
-                    editor.showsEmoticons = false
-                } label: {
-                    Image(systemName: "xmark")
-                        .frame(width: 44, height: 44)
-                        .contentShape(Rectangle())
+        let short = verticalSizeClass == .compact
+        return VStack(alignment: .leading, spacing: 10) {
+            if !short {
+                HStack {
+                    Text("表情").font(.headline)
+                    Spacer()
+                    closeEmoticons
                 }
-                .buttonStyle(.plain)
-                .accessibilityLabel("收起表情")
             }
+            // A separate heading can push the text behind the panel on a
+            // landscape phone. Keep both rows and move Close beside them.
+            HStack(spacing: 8) {
+                emoticonGrid
+                if short { closeEmoticons }
+            }
+        }
+    }
 
-            ScrollView(.horizontal) {
-                LazyHGrid(
-                    rows: [GridItem(.fixed(44), spacing: 8), GridItem(.fixed(44), spacing: 8)],
-                    spacing: 8
-                ) {
-                    ForEach(ContentComposerEmoticonCatalog.entries) { entry in
-                        ContentComposerEmoticonButton(entry: entry) {
-                            editor.bodyText = ContentComposerPolicy.appendingEmoticon(
-                                entry.token,
-                                to: editor.bodyText
-                            )
-                        }
+    private var closeEmoticons: some View {
+        Button {
+            editor.showsEmoticons = false
+        } label: {
+            Image(systemName: "xmark")
+                .frame(width: 44, height: 44)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("收起表情")
+    }
+
+    private var emoticonGrid: some View {
+        ScrollView(.horizontal) {
+            LazyHGrid(
+                rows: [GridItem(.fixed(44), spacing: 8), GridItem(.fixed(44), spacing: 8)],
+                spacing: 8
+            ) {
+                ForEach(ContentComposerEmoticonCatalog.entries) { entry in
+                    ContentComposerEmoticonButton(entry: entry) {
+                        editor.bodyText = ContentComposerPolicy.appendingEmoticon(
+                            entry.token,
+                            to: editor.bodyText
+                        )
                     }
                 }
-                .padding(.vertical, 2)
             }
-            .scrollIndicators(.hidden)
-            .frame(height: 98)
+            .padding(.vertical, 2)
         }
+        .scrollIndicators(.hidden)
+        .frame(height: 98)
     }
 
     @ViewBuilder
@@ -509,31 +543,35 @@ struct ContentComposerView: View {
     }
 
     private var actionBar: some View {
+        // When the keyboard leaves little vertical space, a second row can
+        // squeeze the buttons into each other. Drop decorative icons first.
         ViewThatFits(in: .horizontal) {
+            actions
+            actions.labelStyle(.titleOnly)
             HStack(spacing: 4) {
-                mediaButton
-                emoticonButton
+                mediaButton.labelStyle(.iconOnly)
+                emoticonButton.labelStyle(.iconOnly)
                 Spacer(minLength: 8)
-                draftButton
+                draftButton.labelStyle(.titleOnly)
             }
-
-            VStack(spacing: 4) {
-                HStack(spacing: 4) {
-                    mediaButton
-                    emoticonButton
-                    Spacer(minLength: 8)
-                }
-                HStack {
-                    Spacer(minLength: 0)
-                    draftButton
-                }
-            }
+            .dynamicTypeSize(...DynamicTypeSize.accessibility2)
         }
+        .dynamicTypeSize(...(verticalSizeClass == .compact ? DynamicTypeSize.accessibility2 : .accessibility5))
+        .fixedSize(horizontal: false, vertical: true)
         .padding(.horizontal, 12)
-        .padding(.vertical, 6)
+        .padding(.vertical, verticalSizeClass == .compact ? 2 : 6)
         .background(.bar)
         .overlay(alignment: .top) {
             Divider()
+        }
+    }
+
+    private var actions: some View {
+        HStack(spacing: 4) {
+            mediaButton
+            emoticonButton
+            Spacer(minLength: 8)
+            draftButton
         }
     }
 
@@ -553,7 +591,7 @@ struct ContentComposerView: View {
                 preferredItemEncoding: .current
             ) {
                 Label("图片", systemImage: "photo.on.rectangle.angled")
-                    .frame(minHeight: 44)
+                    .frame(minWidth: 44, minHeight: 44)
                     .padding(.horizontal, 8)
                     .contentShape(Rectangle())
             }
@@ -580,7 +618,7 @@ struct ContentComposerView: View {
             }
         } label: {
             Label("表情", systemImage: "face.smiling")
-                .frame(minHeight: 44)
+                .frame(minWidth: 44, minHeight: 44)
                 .padding(.horizontal, 8)
                 .contentShape(Rectangle())
         }
@@ -609,8 +647,9 @@ struct ContentComposerView: View {
                     .accessibilityLabel("正在保存草稿")
             } else {
                 Label("保存草稿", systemImage: "doc.badge.plus")
-                    .frame(minHeight: 44)
+                    .frame(minWidth: 44, minHeight: 44)
                     .padding(.horizontal, 8)
+                    .contentShape(Rectangle())
             }
         }
         .buttonStyle(.plain)
@@ -1145,9 +1184,11 @@ enum ContentSubmissionImageSanitizer {
     }
 }
 
-// The selection binding can change before the text binding for the same
-// keystroke. Save both only after SwiftUI has applied the edit.
-@available(iOS 18.0, *)
+// On iOS 18, binding the selection of an externally stored string can
+// lose keystrokes or trap in UIKitTextEditorCoordinator after deletion.
+// Let the native fields manage their own selection on those versions.
+// On newer systems save the cursor only after SwiftUI applies the edit.
+@available(iOS 26.0, *)
 private struct ComposerInputSelection<Content: View>: View {
     let editor: ContentComposerEditor
     let field: ContentComposerField

@@ -946,6 +946,8 @@ final class TiebaPureUITests: XCTestCase {
         )
         bodyEditor.tap()
         bodyEditor.typeText(body)
+        XCTAssertEqual(titleField.value as? String, title)
+        XCTAssertEqual(bodyEditor.value as? String, body)
 
         let emoticonButton = app.buttons["表情"]
         XCTAssertTrue(waitForHittable(emoticonButton, expected: true, timeout: 10))
@@ -1612,11 +1614,8 @@ final class TiebaPureUITests: XCTestCase {
         XCTAssertTrue(app.navigationBars["测试吧"].waitForExistence(timeout: 5))
     }
 
-    func testComposerPromptsForUnsavedChangesFromCancelAndSwipeDismissal() {
-        let app = launchApp(
-            account: "loggedIn",
-            additionalArguments: ["UITEST_RESET_CONTENT_SUBMISSION"]
-        )
+    @discardableResult
+    private func beginNewThreadInFollowedForum(_ app: XCUIApplication) -> XCUIElement {
         openFirstFollowedForum(in: app)
 
         let newThreadButton = app.buttons["forum-new-thread-button"]
@@ -1625,6 +1624,42 @@ final class TiebaPureUITests: XCTestCase {
         let riskAlert = app.alerts["实验性发布功能"]
         XCTAssertTrue(riskAlert.waitForExistence(timeout: 8))
         riskAlert.buttons["了解并继续"].tap()
+        return newThreadButton
+    }
+
+    func testComposerKeepsChineseTextAcrossRapidTypingAndClearing() {
+        let app = launchApp(
+            account: "loggedIn",
+            additionalArguments: ["UITEST_RESET_CONTENT_SUBMISSION"]
+        )
+        beginNewThreadInFollowedForum(app)
+        let title = app.textFields["帖子标题"]
+        let body = app.textViews["正文内容"]
+        for (field, finalText) in [(title, "标题仍可编辑"), (body, "正文仍可编辑")] {
+            XCTAssertTrue(field.waitForExistence(timeout: 8))
+            field.tap()
+            // An empty editor and a shortening selection both exercise the
+            // update order. Send each burst without waiting between keys.
+            for text in ["下滑退出前应询问是否保存", "第二次输入也要逐字保留"] {
+                field.typeText(text)
+                XCTAssertEqual(field.value as? String, text)
+                field.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: text.count))
+                let remaining = field.value as? String ?? ""
+                XCTAssertTrue(remaining.isEmpty || remaining == field.placeholderValue)
+            }
+            field.typeText(finalText)
+            XCTAssertEqual(field.value as? String, finalText)
+        }
+        XCTAssertEqual(title.value as? String, "标题仍可编辑")
+    }
+
+    func testComposerPromptsForUnsavedChangesFromCancelAndSwipeDismissal() {
+        let app = launchApp(
+            account: "loggedIn",
+            additionalArguments: ["UITEST_RESET_CONTENT_SUBMISSION"]
+        )
+        let newThreadButton = beginNewThreadInFollowedForum(app)
+        let riskAlert = app.alerts["实验性发布功能"]
 
         let savedTitle = "未保存退出确认主题"
         let savedBody = "下滑退出前应询问是否保存"
@@ -1635,6 +1670,8 @@ final class TiebaPureUITests: XCTestCase {
         titleField.typeText(savedTitle)
         bodyEditor.tap()
         bodyEditor.typeText(savedBody)
+        XCTAssertEqual(titleField.value as? String, savedTitle)
+        XCTAssertEqual(bodyEditor.value as? String, savedBody)
 
         let cancelButton = app.navigationBars["发布新帖"].buttons["取消"]
         cancelButton.tap()
@@ -2032,7 +2069,10 @@ final class TiebaPureUITests: XCTestCase {
         }
     }
 
-    func testForegroundKeepsTheHotCategoryUntilManualRefresh() {
+    func testForegroundKeepsTheHotCategoryUntilManualRefresh() throws {
+        #if targetEnvironment(simulator)
+        if usesDuoDriver { try requireDuoDriver() }
+        #endif
         assertFailedHotCategoryRecovers { app in
             returnFromBackground(app)
             XCTAssertTrue(app.buttons["hot-thread-tab-tech"].isSelected)
@@ -5838,18 +5878,30 @@ final class TiebaPureUITests: XCTestCase {
         let changed = app.buttons["下拉刷新已更新"]
         let scroll = app.scrollViews["home-feed-scroll-view"]
         XCTAssertTrue(first.waitForExistence(timeout: 25))
+        #if targetEnvironment(simulator)
+        if usesDuoDriver { try duo(app, .wide, "foreground-wide") }
+        #endif
         for _ in 0..<3 where !last.isHittable { scroll.swipeUp() }
         XCTAssertTrue(last.isHittable)
         let before = try XCTUnwrap(waitForStableFrame(of: last, consecutiveSamples: 3))
+        #if targetEnvironment(simulator)
+        if usesDuoDriver { try duo(app, .stay, "foreground-scrolled") }
+        #endif
 
         // A second page-one request inserts a distinct title in this fixture.
         // Repeated activation must leave both data and the visible row alone.
-        for _ in 0..<2 {
+        for cycle in 1...2 {
             returnFromBackground(app)
             XCTAssertFalse(changed.waitForExistence(timeout: 2))
             XCTAssertFalse(app.descendants(matching: .any)["home-refresh-animation"].exists)
-            XCTAssertTrue(last.isHittable)
-            XCTAssertEqual(last.frame.minY, before.minY, accuracy: 2)
+            // runningForeground may precede the end of the app switch animation.
+            let canTap = waitForHittable(last, expected: true, timeout: 8)
+            #if targetEnvironment(simulator)
+            if usesDuoDriver { try duo(app, .stay, "foreground-return-\(cycle)") }
+            #endif
+            XCTAssertTrue(canTap, "第\(cycle)次返回后原来的帖子不可点击")
+            let after = try XCTUnwrap(waitForStableFrame(of: last, consecutiveSamples: 3))
+            XCTAssertEqual(after.minY, before.minY, accuracy: 2)
         }
 
         let home = rootTab("首页", in: app)
@@ -7798,7 +7850,7 @@ extension TiebaPureUITests {
         assertFirstSearchRowFollowsControls(in: app)
     }
 
-    private func beginMultilineReply(in app: XCUIApplication) -> XCUIElement {
+    private func openReplyEditor(in app: XCUIApplication) -> XCUIElement {
         openFirstThread(in: app)
         let action = app.buttons["thread-compose-reply-button"]
         XCTAssertTrue(action.waitForExistence(timeout: 10))
@@ -7809,6 +7861,11 @@ extension TiebaPureUITests {
         let editor = app.textViews["正文内容"]
         XCTAssertTrue(editor.waitForExistence(timeout: 10))
         editor.tap()
+        return editor
+    }
+
+    private func beginMultilineReply(in app: XCUIApplication) -> XCUIElement {
+        let editor = openReplyEditor(in: app)
         // An arrow-key event can be ignored on a software keyboard. Tap the
         // empty first line to place the caret before a known suffix instead.
         editor.typeText("\n1234")
@@ -7818,14 +7875,59 @@ extension TiebaPureUITests {
         return editor
     }
 
-    private func assertReplyVisible(_ editor: XCUIElement, in app: XCUIApplication) {
+    private func assertReplyVisible(_ editor: XCUIElement, in app: XCUIApplication, minimumHeight: CGFloat = 44) {
         // An obscured text view may still be hittable through a thin strip.
         // A full line must fit above the keyboard accessory bar.
         let input = editor.frame
         let controls = app.buttons["表情"]
         XCTAssertTrue(controls.isHittable)
-        XCTAssertTrue(editor.isHittable)
-        XCTAssertGreaterThanOrEqual(min(input.maxY, controls.frame.minY - 6) - input.minY, 44)
+        guard !input.isEmpty, input.minY.isFinite, editor.isHittable else {
+            return XCTFail("键盘弹出后正文不可见")
+        }
+        let bar = controls.frame
+        let beside = bar.minX >= input.maxX || bar.maxX <= input.minX
+        let visibleBottom = beside ? input.maxY : min(input.maxY, bar.minY - 6)
+        let visibleTop = max(input.minY, app.navigationBars.firstMatch.frame.maxY)
+        XCTAssertGreaterThanOrEqual(visibleBottom - visibleTop, minimumHeight)
+    }
+
+    func testReplyActionsFitAboveKeyboardAtLargestTextSize() {
+        let app = launchApp(account: "loggedIn", additionalArguments: [
+            "UITEST_RESET_CONTENT_SUBMISSION",
+            "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"
+        ], disableAnimations: false)
+        let editor = openReplyEditor(in: app)
+        editor.typeText("中文")
+        addTeardownBlock { XCUIDevice.shared.orientation = .portrait }
+        XCUIDevice.shared.orientation = .landscapeLeft
+        guard waitForStableFrame(of: app, matching: { $0.width > $0.height }) != nil else {
+            return XCTFail("大字号回复编辑器没有完成横屏布局")
+        }
+        let controls = ["图片", "表情", "保存草稿"].map { app.buttons[$0].firstMatch }
+        // The largest body style needs about 64 points for one line.
+        assertReplyVisible(editor, in: app, minimumHeight: 64)
+        for control in controls {
+            XCTAssertTrue(control.isHittable)
+            assertMinimumTapTarget(control)
+        }
+        for (left, right) in zip(controls, controls.dropFirst()) {
+            XCTAssertFalse(left.frame.intersects(right.frame))
+            XCTAssertEqual(left.frame.midY, right.frame.midY, accuracy: 2)
+        }
+        attachScreenshot(named: "fixture-landscape-reply-large")
+        controls[1].tap()
+        let close = app.buttons["收起表情"]
+        let face = app.buttons["content-composer-emoticon-image_emoticon1"]
+        XCTAssertTrue(waitForHittable(close, expected: true, timeout: 8))
+        XCTAssertTrue(waitForHittable(face, expected: true, timeout: 8))
+        XCTAssertFalse(app.keyboards.firstMatch.exists)
+        XCTAssertEqual(editor.value as? String, "中文")
+        face.tap()
+        XCTAssertTrue(waitForValueContaining("中文 #(呵呵)", on: editor, timeout: 5))
+        let input = editor.frame
+        let panelTop = min(close.frame.minY, face.frame.minY) - 8
+        XCTAssertGreaterThanOrEqual(min(input.maxY, panelTop) - input.minY, 64)
+        attachScreenshot(named: "fixture-landscape-emoticons-large")
     }
 
     func testLandscapeReplyRemainsVisibleAboveKeyboard() {

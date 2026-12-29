@@ -5,7 +5,7 @@ import subprocess
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import ios27_smoke as ci
 
@@ -267,19 +267,64 @@ class SimulatorTests(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "Not passed"):
                 ci.verify_cases(report, selection)
 
+    def test_duo_runs_each_case_once_and_leaves_reverse_landscape_until_last(self):
+        batches = ci.duo_batches()
+        self.assertEqual(len(batches), 3)
+        timed = {case.split("/")[-1] for case in batches[0]}
+        self.assertEqual(timed, {
+            "testDuoMovieKeepsPauseAndCloseAvailable",
+            "testForegroundBackgroundKeepsFixtureContent",
+            "testForegroundKeepsTheHotCategoryUntilManualRefresh",
+        })
+        self.assertEqual([c.split("/")[-1] for c in batches[-1]], ["testDuoExpandedHomeClosesThenRefreshes"])
+
+    def test_each_batch_has_its_own_result_and_a_failure_stops_the_plan(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(ci.os.environ, {"RUNNER_TEMP": "tmp"}), \
+                patch.object(ci, "fetch_controller"), patch.object(ci, "wait_for_host"), \
+                patch.object(ci.subprocess, "run"), patch.object(ci, "read", return_value="{}"), \
+                patch.object(ci, "new_device") as create, patch.object(ci, "dispose") as dispose, \
+                patch.object(ci, "verify_cases") as verify, redirect_stdout(StringIO()):
+            folder = Path(tmp)
+            (folder / "TiebaPure.xctestrun").touch()
+            driver = Mock(records=[])
+            create.return_value = ("one", driver)
+            verify.side_effect = lambda report, cases: len(cases)
+            batches = ci.duo_batches()
+            count, _ = ci.exercise(ci.DUO, ci.RUNTIME, folder)
+            self.assertEqual(count, sum(map(len, batches)))
+            create.assert_called_once()
+            dispose.assert_called_once_with("one")
+            driver.verify_captures.assert_called_once()
+            calls = driver.run.call_args_list
+            self.assertEqual(len(calls), len(batches))
+            self.assertEqual(len({call.args[1] for call in calls}), 1)
+            for i, (call, batch) in enumerate(zip(calls, batches), 1):
+                cmd = call.args[0]
+                self.assertIn("platform=iOS Simulator,id=one", cmd)
+                self.assertIn(str(folder / f"Test-{i}.xcresult"), cmd)
+                self.assertEqual([s.split(":", 1)[1] for s in cmd if s.startswith("-only-testing:")], batch)
+            driver.reset_mock()
+            verify.side_effect = [len(batches[0]), RuntimeError("Missing test")]
+            with self.assertRaisesRegex(RuntimeError, "Missing test"):
+                ci.exercise(ci.DUO, ci.RUNTIME, folder)
+            self.assertEqual(driver.run.call_count, 2)
+            driver.verify_captures.assert_not_called()
+            self.assertEqual(dispose.call_count, 2)
+
     def test_scenarios_requiring_the_duo_driver_are_included(self):
         # A normal phone skips Duo-only tests, so missing a selector here
         # would leave the scenario untested on both devices.
         root = Path(__file__).resolve().parents[1]
         source = (root / "TiebaPureUITests" / "TiebaPureUITests.swift").read_text()
         declared = set(re.findall(r"func (testDuo\w+)\(", source))
-        selected = {case.split("/")[-1] for case in ci.duo_cases()}
+        selected = {case.split("/")[-1] for batch in ci.duo_batches() for case in batch}
         self.assertTrue(declared)
         self.assertEqual(declared - selected, set())
 
     def test_manual_selection_uses_existing_fixtures(self):
         root = Path(__file__).resolve().parents[1]
-        for selection in (ci.duo_cases(), ci.phone_cases()):
+        duo = [case for batch in ci.duo_batches() for case in batch]
+        for selection in (duo, ci.phone_cases()):
             self.assertEqual(len(selection), len(set(selection)))
             for name in selection:
                 target, suite, *tests = name.split("/")
