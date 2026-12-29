@@ -5498,13 +5498,41 @@ final class TiebaPureUITests: XCTestCase {
 
     private func pauseFixture(_ app: XCUIApplication) {
         let player = app.descendants(matching: .any)["full-screen-video-player"]
-        let pause = playerButton(["Pause", "暂停"], in: app)
-        if !pause.exists {
-            player.coordinate(withNormalizedOffset: CGVector(dx: 0.52, dy: 0.32)).tap()
+        // AVKit hides its controls while XCTest resolves a label-based tap on
+        // a busy simulator. Locate the actual Pause button in one snapshot,
+        // then send a touch without resolving that transient button again.
+        func pauseFrame(in node: XCUIElementSnapshot) -> CGRect? {
+            if node.elementType == .button, ["Pause", "暂停"].contains(node.label),
+               !node.frame.isEmpty {
+                return node.frame
+            }
+            for child in node.children {
+                if let frame = pauseFrame(in: child) { return frame }
+            }
+            return nil
         }
-        guard pause.waitForExistence(timeout: 3) else { return XCTFail("未显示系统播放控制") }
-        pause.tap()
-        XCTAssertTrue(playerButton(["Play", "播放"], in: app).waitForExistence(timeout: 3))
+        func pauseControl() -> XCUICoordinate? {
+            guard let root = try? app.snapshot(), let frame = pauseFrame(in: root) else { return nil }
+            return app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(
+                dx: frame.midX - root.frame.minX, dy: frame.midY - root.frame.minY
+            ))
+        }
+        let play = playerButton(["Play", "播放"], in: app)
+        var paused = false
+        for _ in 0..<2 {
+            var control = pauseControl()
+            if control == nil {
+                player.coordinate(withNormalizedOffset: CGVector(dx: 0.52, dy: 0.32)).tap()
+                control = pauseControl()
+            }
+            guard let control else { continue }
+            control.tap()
+            if play.waitForExistence(timeout: 3) {
+                paused = true
+                break
+            }
+        }
+        XCTAssertTrue(paused && play.isHittable, "未能通过系统播放控制暂停视频")
         XCTAssertFalse(app.buttons["video-unavailable-close"].exists)
     }
 
@@ -6121,12 +6149,22 @@ final class TiebaPureUITests: XCTestCase {
         XCTAssertTrue(waitForHittable(link, expected: true, timeout: 8))
         openAndCloseReaderBrowser(link, in: app, name: "subpost-browser")
         XCTAssertTrue(detail.exists)
-        XCTAssertTrue(app.buttons["thread-subpost-like-button-3001"].firstMatch.exists)
+        XCTAssertTrue(app.descendants(matching: .any)["thread-subpost-like-button-3001"].firstMatch.exists)
+        let close = app.buttons["thread-subpost-done"]
+        XCTAssertTrue(waitForHittable(close, expected: true, timeout: 6))
+        close.tap()
+        XCTAssertTrue(detail.waitForNonExistence(timeout: 8))
+        XCTAssertTrue(app.scrollViews["thread-detail-scroll-view"].exists)
     }
 
     private func openAndCloseReaderBrowser(_ link: XCUIElement, in app: XCUIApplication, name: String) {
         link.tap()
-        let done = app.buttons.matching(NSPredicate(format: "label IN %@", ["完成", "Done", "关闭", "Close"])).firstMatch
+        // The sheet also has a 完成 button. It must still be present after
+        // the remote browser closes, even when the two labels are identical.
+        let done = app.buttons.matching(NSPredicate(
+            format: "label IN %@ AND identifier != %@",
+            ["完成", "Done", "关闭", "Close"], "thread-subpost-done"
+        )).firstMatch
         // Wait for the remote toolbar to settle, then tap its visible center
         // once. XCTest's inferred tap point can land outside Safari on iOS 18.
         XCTAssertTrue(waitForHittable(done, expected: true, timeout: 8))
@@ -6836,8 +6874,8 @@ final class TiebaPureUITests: XCTestCase {
     ) -> XCUIApplication {
         // A previous interrupted rotation may leave the phone in landscape
         // even after XCTest relaunches its runner. iPad scenarios choose their
-        // own initial orientation before reaching this helper.
-        if UIDevice.current.userInterfaceIdiom == .phone {
+        // own initial orientation. On Duo only the host drives both sensors.
+        if UIDevice.current.userInterfaceIdiom == .phone && !usesDuoDriver {
             XCUIDevice.shared.orientation = .portrait
         }
         let app = XCUIApplication()
@@ -7544,6 +7582,10 @@ extension TiebaPureUITests {
 
     private func requireDuoDriver() throws {
         try XCTSkipUnless(usesDuoDriver, "Run with the manual iPhone Duo workflow.")
+        // Establish the display before launch, so an earlier test cannot
+        // trigger a full-resolution image load or swap playback controls.
+        // The runner handles each request path once, even across tests.
+        _ = try requestDuoPose(.prepareCover, "prepare-" + UUID().uuidString.lowercased())
     }
 
     @discardableResult
@@ -7773,19 +7815,29 @@ extension TiebaPureUITests {
         XCTAssertTrue(editor.waitForExistence(timeout: 10))
         editor.tap()
         editor.typeText("unsent")
-        XCTAssertEqual(editor.value as? String, "unsent")
+        editor.typeKey(.leftArrow, modifierFlags: [])
+        editor.typeText("x")
+        XCTAssertEqual(editor.value as? String, "unsenxt")
         for (pose, label) in [(DuoPose.stay, "reply-typing"), (.wide, "reply-wide"),
                               (.tall, "reply-tall"), (.cover, "reply-return")] {
             try duo(app, pose, label)
             XCTAssertTrue(editor.waitForExistence(timeout: 8))
-            XCTAssertEqual(editor.value as? String, "unsent")
+            XCTAssertEqual(editor.value as? String, "unsenxt")
         }
-        // A restored screenshot alone does not prove the editor can keep typing.
-        editor.tap()
+        // Do not tap the editor. Both focus and the insertion point must survive.
         editor.typeText("2")
-        XCTAssertEqual((editor.value as? String)?.replacingOccurrences(of: "2", with: ""), "unsent")
-        XCTAssertEqual((editor.value as? String)?.count, 7)
+        XCTAssertEqual(editor.value as? String, "unsenx2t")
         try duo(app, .stay, "reply-continued")
+
+        app.buttons["表情"].tap()
+        let close = app.buttons["收起表情"]
+        XCTAssertTrue(close.waitForExistence(timeout: 6))
+        try duo(app, .wide, "reply-emoticons")
+        XCTAssertTrue(waitForHittable(close, expected: true, timeout: 5))
+        XCTAssertFalse(app.keyboards.firstMatch.exists)
+        XCTAssertEqual(editor.value as? String, "unsenx2t")
+        close.tap()
+        XCTAssertTrue(close.waitForNonExistence(timeout: 5))
     }
 
     func testDuoDarkTabsAndForumInput() throws {
@@ -7860,9 +7912,6 @@ extension TiebaPureUITests {
 
     func testDuoExpandsTheVisiblePreviewOnlyWhenItNeedsMorePixels() throws {
         try requireDuoDriver()
-        // Launch on the cover. Opening on a previous test's inner display
-        // would correctly load the original before the first assertion.
-        _ = try requestDuoPose(.prepareCover, "resolution-start")
         let app = launchApp(additionalArguments: ["UITEST_IMAGE_VIEWER", "UITEST_IMAGE_VIEWER_VIEWPORT_PREVIEW"],
                             disableAnimations: false)
         let button = app.buttons["view-original-image"]

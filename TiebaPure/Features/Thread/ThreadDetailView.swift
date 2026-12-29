@@ -2915,6 +2915,7 @@ private struct SubpostListSheet: View {
                 .toolbar {
                     ToolbarItem(placement: .topBarTrailing) {
                         SubpostSheetDismissButton()
+                            .accessibilityIdentifier("thread-subpost-done")
                     }
                 }
                 .navigationDestination(isPresented: selectedUserIsActive) {

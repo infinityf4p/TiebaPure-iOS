@@ -64,9 +64,12 @@ class DuoDriver:
         except subprocess.TimeoutExpired as exc:
             raise SimulatorBootFailure("Duo display service did not respond") from exc
         except subprocess.CalledProcessError as exc:
-            if "no display is active" not in exc.stderr:
-                raise
-            raise SimulatorBootFailure("No active Duo screen after boot") from exc
+            message = exc.stderr or ""
+            if "no display is active" in message:
+                raise SimulatorBootFailure("No active Duo screen after boot") from exc
+            if "The specified device was not found" in message and self.device in message:
+                raise SimulatorBootFailure("CoreDevice lost this Duo during boot") from exc
+            raise
 
     def control(self, *args, timeout=115):
         # During a hinge hand-off CoreSimulator briefly has no active screen.
@@ -166,7 +169,8 @@ class DuoDriver:
         names = {r["name"] for r in self.records}
         expected = {"reader-repeated", "reader-menu", "tabs-return", "movie-return", "search-return",
                     "reselect-selected", "reselect-actions",
-                    "image-closed", "reply-return", "resolution-return", "large-qr-return",
+                    "image-closed", "reply-return", "reply-continued", "reply-emoticons",
+                    "resolution-return", "large-qr-return",
                     "hero-dismissed", "hero-return", "hero-list-return", "profile-reader", "subposts-return", "reselect-return"}
         require(expected <= names, f"Missing Duo checks: {sorted(expected - names)}")
 
@@ -216,10 +220,13 @@ def wait_for_host(seconds=240):
         time.sleep(min(30, remaining))
 
 
-def new_device(model, runtime):
-    # A migration failure can be reported alongside a successful exit code.
-    # Only boot failures get a fresh device. Never repeat test assertions.
+def new_device(model, runtime, controller=None):
+    # Bound the combined attempts for migration and initial screen startup.
+    # Once a test starts, neither this function nor handoff can run again.
+    reason = "Unable to start a fresh simulator for " + runtime
     for attempt in range(2):
+        if attempt:
+            wait_for_host(seconds=120)
         device = None
         try:
             print(f"Boot {attempt + 1}: {runtime} {model} load={os.getloadavg()}")
@@ -232,18 +239,35 @@ def new_device(model, runtime):
                 groups = json.loads(sim("list", "devices", device, "-j"))["devices"]
                 item, = [d for group in groups.values() for d in group if d["udid"] == device]
                 data = Path(item["dataPath"])
-            sim("boot", device, timeout=150)
+            # Start and monitor migration with one command. A separate boot
+            # can return before migration fails and hide its terminal status.
             status = sim("bootstatus", device, "-b", timeout=600)
             print(status[-500:], "load", os.getloadavg())
-            ready = status.endswith("Finished") or "Device already booted" in status
-            if ready and "data migration failed" not in status.lower():
-                return device, data
         except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as exc:
             print("Simulator boot error", str(exc)[:250])
+        else:
+            ready = status.endswith("Finished") or "Device already booted" in status
+            if ready and "data migration failed" not in status.lower():
+                if model == PHONE:
+                    return device, None
+                driver = DuoDriver(device, controller, data)
+                wait_for_host(seconds=150)
+                try:
+                    driver.wait_for_display()
+                except SimulatorBootFailure as exc:
+                    reason = str(exc)
+                    print("Display startup error", reason)
+                except Exception:
+                    dispose(device)
+                    raise
+                else:
+                    return device, driver
+            else:
+                reason = "Simulator migration did not finish on " + runtime
         if device and not dispose(device):
             # Do not boot another simulator alongside an unresponsive one.
             break
-    raise SimulatorBootFailure("Unable to start a fresh simulator for " + runtime)
+    raise SimulatorBootFailure(reason)
 
 
 def verify_cases(report, cases):
@@ -322,14 +346,8 @@ def exercise(model, runtime, folder):
     controller = fetch_controller(folder) if duo else None
     results = folder / "Test.xcresult"
     wait_for_host()
-    device, data = new_device(model, runtime)
+    device, driver = new_device(model, runtime, controller)
     try:
-        driver = DuoDriver(device, controller, data) if duo else None
-        if driver:
-            # The first boot can saturate the VM even after bootstatus
-            # returns. Give the display service a bounded recovery window.
-            wait_for_host(seconds=150)
-            driver.wait_for_display()
         print("Testing", runtime, model, device)
         command = xcode + [
             "-destination", "platform=iOS Simulator,id=" + device, "-destination-timeout", "240",

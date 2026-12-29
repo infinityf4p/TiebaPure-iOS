@@ -1,5 +1,6 @@
 from contextlib import redirect_stdout
 from io import StringIO
+import re
 import subprocess
 import tempfile
 import unittest
@@ -29,32 +30,59 @@ class SimulatorTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "Duo runtime"):
             ci.runtime_for(state, ci.DUO)
 
-    def test_failed_migration_is_discarded_before_tests(self):
+    @patch.object(ci, "wait_for_host", return_value=None)
+    def test_failed_migration_is_discarded_before_tests(self, wait):
         first = "AAAAAAAA-AAAA-AAAA-AAAA-AAAAAAAAAAAA"
         second = "BBBBBBBB-BBBB-BBBB-BBBB-BBBBBBBBBBBB"
         with patch.object(ci, "dispose") as dispose, patch.object(ci, "sim") as sim:
-            sim.side_effect = [first, "", "Data Migration Failed", second, "", "Finished"]
+            sim.side_effect = [first, "Data Migration Failed", second, "Finished"]
             self.assertEqual(ci.new_device(ci.PHONE, ci.RUNTIME), (second, None))
             dispose.assert_called_once_with(first)
             self.assertEqual([c.args[0] for c in sim.call_args_list],
-                             ["create", "boot", "bootstatus"] * 2)
+                             ["create", "bootstatus"] * 2)
+            wait.assert_called_once_with(seconds=120)
 
     def test_no_second_simulator_when_the_first_cannot_be_removed(self):
         with patch.object(ci, "dispose", return_value=False), patch.object(ci, "sim") as sim:
-            sim.side_effect = ["AAAAAAAA-AAAA-AAAA-AAAA-AAAAAAAAAAAA", "", "Data Migration Failed"]
+            sim.side_effect = ["AAAAAAAA-AAAA-AAAA-AAAA-AAAAAAAAAAAA", "Data Migration Failed"]
             with self.assertRaises(ci.SimulatorBootFailure):
                 ci.new_device(ci.PHONE, ci.RUNTIME)
-            self.assertEqual(sim.call_count, 3)
+            self.assertEqual(sim.call_count, 2)
 
     def test_duo_path_is_resolved_before_boot_for_the_targeted_device(self):
         device = "AAAAAAAA-AAAA-AAAA-AAAA-AAAAAAAAAAAA"
         devices = {ci.RUNTIME: [{"udid": device, "dataPath": "/a/b/data"}]}
-        with patch.object(ci, "sim") as sim:
-            sim.side_effect = [device, ci.json.dumps({"devices": devices}), "",
-                               "Device already booted, nothing to do."]
-            self.assertEqual(ci.new_device(ci.DUO, ci.RUNTIME), (device, Path("/a/b/data")))
+        with patch.object(ci, "sim") as sim, patch.object(ci, "wait_for_host"), \
+                patch.object(ci.DuoDriver, "wait_for_display") as ready:
+            sim.side_effect = [device, ci.json.dumps({"devices": devices}), "Device already booted, nothing to do."]
+            selected, driver = ci.new_device(ci.DUO, ci.RUNTIME, "controller")
+            self.assertEqual(selected, device)
+            self.assertEqual(driver.apps, Path("/a/b/data/Containers/Data/Application"))
             self.assertEqual(sim.call_args_list[1].args, ("list", "devices", device, "-j"))
-            self.assertEqual(sim.call_args_list[2].args, ("boot", device))
+            self.assertEqual(sim.call_args_list[2].args, ("bootstatus", device, "-b"))
+            ready.assert_called_once_with()
+
+    def test_failed_initial_screen_is_removed_before_the_second_boot(self):
+        first = "AAAAAAAA-AAAA-AAAA-AAAA-AAAAAAAAAAAA"
+        second = "BBBBBBBB-BBBB-BBBB-BBBB-BBBBBBBBBBBB"
+
+        def boot(device):
+            group = {ci.RUNTIME: [{"udid": device, "dataPath": "/fixture/" + device}]}
+            return [device, ci.json.dumps({"devices": group}), "Finished"]
+
+        with patch.object(ci, "sim") as sim, patch.object(ci, "wait_for_host"), \
+                patch.object(ci, "dispose", return_value=True) as dispose, \
+                patch.object(ci.DuoDriver, "wait_for_display") as ready:
+            sim.side_effect = boot(first) + boot(second)
+            ready.side_effect = [ci.SimulatorBootFailure("No display"), None]
+            selected, driver = ci.new_device(ci.DUO, ci.RUNTIME, "controller")
+            self.assertEqual((selected, driver.device), (second, second))
+            dispose.assert_called_once_with(first)
+            sim.side_effect = boot(first)
+            ready.side_effect = RuntimeError("Different simulator")
+            with self.assertRaisesRegex(RuntimeError, "Different simulator"):
+                ci.new_device(ci.DUO, ci.RUNTIME, "controller")
+            self.assertEqual(dispose.call_count, 2)
 
     def test_boot_wait_is_bounded_and_skipped_for_idle_machines(self):
         with patch.object(ci.os, "cpu_count", return_value=3), patch.object(ci.time, "sleep") as sleep, \
@@ -84,6 +112,11 @@ class SimulatorTests(unittest.TestCase):
                 control.side_effect = exc
                 with self.assertRaises(ci.SimulatorBootFailure):
                     driver.wait_for_display()
+            control.side_effect = subprocess.CalledProcessError(
+                1, "state", stderr="The specified device was not found. (Name: fixture)"
+            )
+            with self.assertRaisesRegex(ci.SimulatorBootFailure, "CoreDevice lost"):
+                driver.wait_for_display()
             control.side_effect = subprocess.CalledProcessError(1, "state", stderr="controller failed")
             with self.assertRaises(subprocess.CalledProcessError):
                 driver.wait_for_display()
@@ -125,7 +158,8 @@ class SimulatorTests(unittest.TestCase):
             with self.assertRaises(subprocess.CalledProcessError):
                 driver.move("cover")
 
-    def test_create_timeout_has_a_limit(self):
+    @patch.object(ci, "wait_for_host", return_value=None)
+    def test_create_timeout_has_a_limit(self, _wait):
         with patch.object(ci, "sim", side_effect=subprocess.TimeoutExpired("create", 1)) as sim:
             with self.assertRaisesRegex(RuntimeError, "Unable to start"):
                 ci.new_device(ci.PHONE, ci.RUNTIME)
@@ -181,6 +215,16 @@ class SimulatorTests(unittest.TestCase):
             case["result"] = result
             with self.assertRaisesRegex(RuntimeError, "Not passed"):
                 ci.verify_cases(report, selection)
+
+    def test_scenarios_requiring_the_duo_driver_are_included(self):
+        # A normal phone skips Duo-only tests, so missing a selector here
+        # would leave the scenario untested on both devices.
+        root = Path(__file__).resolve().parents[1]
+        source = (root / "TiebaPureUITests" / "TiebaPureUITests.swift").read_text()
+        declared = set(re.findall(r"func (testDuo\w+)\(", source))
+        selected = {case.split("/")[-1] for case in ci.duo_cases()}
+        self.assertTrue(declared)
+        self.assertEqual(declared - selected, set())
 
     def test_manual_selection_uses_existing_fixtures(self):
         root = Path(__file__).resolve().parents[1]

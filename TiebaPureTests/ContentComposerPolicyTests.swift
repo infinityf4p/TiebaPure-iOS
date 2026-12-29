@@ -37,6 +37,35 @@ final class ContentComposerPolicyTests: XCTestCase {
     }
 
     @MainActor
+    func testComposerSelectionsStayWithTheirFieldAndExactDraftText() {
+        let editor = ContentComposerEditor()
+        editor.title = "e\u{301}中"
+        editor.bodyText = "前👩🏽‍💻后"
+        let caret = editor.title.index(after: editor.title.startIndex)
+        let emoji = editor.bodyText.index(after: editor.bodyText.startIndex)..<editor.bodyText.index(before: editor.bodyText.endIndex)
+        editor.rememberSelection(caret..<caret, in: .title)
+        editor.rememberSelection(emoji, in: .body)
+        XCTAssertEqual(editor.selection(in: .title), caret..<caret)
+        XCTAssertEqual(editor.selection(in: .body), emoji)
+
+        editor.title = "é中"
+        XCTAssertNil(editor.selection(in: .title))
+        XCTAssertEqual(editor.selection(in: .body), emoji)
+        editor.bodyText += "[表情]"
+        XCTAssertNil(editor.selection(in: .body))
+        editor.bodyText = ""
+        editor.rememberSelection(emoji, in: .body)
+        XCTAssertNil(editor.selection(in: .body))
+
+        editor.rememberSelection(editor.title.startIndex..<editor.title.endIndex, in: .title)
+        let sameTitle = editor.title
+        editor.restore(nil, kind: .newThread)
+        editor.title = sameTitle
+        XCTAssertNil(editor.selection(in: .title))
+        XCTAssertNil(ContentComposerEditor().selection(in: .body))
+    }
+
+    @MainActor
     func testTemporaryEditorNeverRestoresOrReplacesTheUnderlyingDraftOnRemount() {
         let forum = Forum(id: 42, name: "fixture", displayName: "测试吧", memberCount: 0, threadCount: 0)
         let route = ContentComposerRoute(target: .newThread(in: forum))

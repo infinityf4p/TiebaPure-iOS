@@ -8,6 +8,28 @@ import UniformTypeIdentifiers
 /// Each route gets a fresh editor, including temporary and recovered drafts.
 @MainActor
 final class ContentComposerEditor: ObservableObject {
+    // A sheet can be re-created more than once during a single resize.
+    // Preserve the last user focus across those transient presentations.
+    fileprivate var editingField: ContentComposerField?
+    @Published fileprivate var showsEmoticons = false
+    private var selections: [ContentComposerField: (text: String, range: Range<String.Index>)] = [:]
+
+    func rememberSelection(_ range: Range<String.Index>, in field: ContentComposerField) {
+        let text = field == .title ? title : bodyText
+        guard range.lowerBound >= text.startIndex, range.upperBound <= text.endIndex else {
+            selections[field] = nil
+            return
+        }
+        selections[field] = (text, range)
+    }
+
+    func selection(in field: ContentComposerField) -> Range<String.Index>? {
+        // Canonically equal strings can have different byte offsets.
+        let text = field == .title ? title : bodyText
+        guard let saved = selections[field], saved.text.utf8.elementsEqual(text.utf8) else { return nil }
+        return saved.range
+    }
+
     @Published var title = ""
     @Published var bodyText = ""
     @Published var attachments: [ContentSubmissionImage] = []
@@ -70,6 +92,9 @@ final class ContentComposerEditor: ObservableObject {
     }
 
     func restore(_ draft: ContentDraft?, kind: ContentSubmissionKind) {
+        editingField = nil
+        showsEmoticons = false
+        selections.removeAll()
         title = draft?.title ?? ""
         bodyText = draft?.body ?? ""
         attachments = Array((draft?.images ?? []).prefix(ContentComposerPolicy.maximumImages(for: kind)))
@@ -90,7 +115,6 @@ struct ContentComposerView: View {
 
     @ObservedObject private var editor: ContentComposerEditor
     @State private var photoSelection: [PhotosPickerItem] = []
-    @State private var showsEmoticons = false
     @State private var showsUnsavedChangesConfirmation = false
     @StateObject private var dismissalGate = ContentComposerDismissalGate()
 
@@ -157,7 +181,7 @@ struct ContentComposerView: View {
             .toolbar { navigationToolbar }
             .safeAreaInset(edge: .bottom, spacing: 0) {
                 VStack(spacing: 0) {
-                    if showsEmoticons {
+                    if editor.showsEmoticons {
                         Divider()
                         emoticonSection
                             .padding(.horizontal, 16)
@@ -169,9 +193,10 @@ struct ContentComposerView: View {
                 .background(.bar)
             }
             .compatibleOnChange(of: focusedField) { _, field in
-                guard field != nil, showsEmoticons else { return }
+                editor.editingField = field
+                guard field != nil, editor.showsEmoticons else { return }
                 withAnimation(emoticonAnimation) {
-                    showsEmoticons = false
+                    editor.showsEmoticons = false
                 }
             }
         }
@@ -198,12 +223,39 @@ struct ContentComposerView: View {
             ContentComposerDismissObserver(
                 gate: dismissalGate,
                 canDismiss: allowsDismissal,
+                onFirstAppearance: {
+                    if let field = editor.editingField, focusedField == nil, !editor.showsEmoticons {
+                        focusedField = field
+                    }
+                },
                 onAttempt: requestClose,
                 onDismissed: onCancel
             )
         }
         .compatibleOnChange(of: photoSelection) { _, newValue in
             preparePhotoSelection(newValue)
+        }
+    }
+
+    @ViewBuilder
+    private var titleInput: some View {
+        if #available(iOS 18.0, *) {
+            ComposerInputSelection(editor: editor, field: .title) { selection in
+                TextField("请输入帖子标题", text: $editor.title, selection: selection, axis: .vertical)
+            }
+        } else {
+            TextField("请输入帖子标题", text: $editor.title, axis: .vertical)
+        }
+    }
+
+    @ViewBuilder
+    private var bodyInput: some View {
+        if #available(iOS 18.0, *) {
+            ComposerInputSelection(editor: editor, field: .body) { selection in
+                TextEditor(text: $editor.bodyText, selection: selection)
+            }
+        } else {
+            TextEditor(text: $editor.bodyText)
         }
     }
 
@@ -219,7 +271,7 @@ struct ContentComposerView: View {
                 )
             }
 
-            TextField("请输入帖子标题", text: $editor.title, axis: .vertical)
+            titleInput
                 .textFieldStyle(.plain)
                 .font(.body)
                 .lineLimit(1...3)
@@ -260,7 +312,7 @@ struct ContentComposerView: View {
                         .allowsHitTesting(false)
                 }
 
-                TextEditor(text: $editor.bodyText)
+                bodyInput
                     .font(.body)
                     .focused($focusedField, equals: .body)
                     .scrollContentBackground(.hidden)
@@ -325,7 +377,7 @@ struct ContentComposerView: View {
                     .font(.headline)
                 Spacer()
                 Button {
-                    showsEmoticons = false
+                    editor.showsEmoticons = false
                 } label: {
                     Image(systemName: "xmark")
                         .frame(width: 44, height: 44)
@@ -485,11 +537,11 @@ struct ContentComposerView: View {
     private var emoticonButton: some View {
         Button {
             withAnimation(emoticonAnimation) {
-                if showsEmoticons {
-                    showsEmoticons = false
+                if editor.showsEmoticons {
+                    editor.showsEmoticons = false
                 } else {
                     focusedField = nil
-                    showsEmoticons = true
+                    editor.showsEmoticons = true
                 }
             }
         } label: {
@@ -500,7 +552,7 @@ struct ContentComposerView: View {
         }
         .buttonStyle(.plain)
         .disabled(isBusy || editor.photoLoadProgress != nil)
-        .accessibilityValue(showsEmoticons ? "已展开" : "已收起")
+        .accessibilityValue(editor.showsEmoticons ? "已展开" : "已收起")
     }
 
     @ViewBuilder
@@ -692,11 +744,13 @@ fileprivate struct ContentComposerSnapshot: Equatable {
 private struct ContentComposerDismissObserver: UIViewControllerRepresentable {
     let gate: ContentComposerDismissalGate
     let canDismiss: Bool
+    let onFirstAppearance: () -> Void
     let onAttempt: () -> Void
     let onDismissed: () -> Void
 
     func makeUIViewController(context: Context) -> ObserverViewController {
         let controller = ObserverViewController()
+        controller.onFirstAppearance = onFirstAppearance
         controller.update(
             gate: gate,
             canDismiss: canDismiss,
@@ -724,6 +778,7 @@ private struct ContentComposerDismissObserver: UIViewControllerRepresentable {
 
     @MainActor
     final class ObserverViewController: UIViewController, UIAdaptivePresentationControllerDelegate {
+        var onFirstAppearance: (() -> Void)?
         private weak var gate: ContentComposerDismissalGate?
         private var canDismiss = true
         private var onAttempt: () -> Void = {}
@@ -733,6 +788,8 @@ private struct ContentComposerDismissObserver: UIViewControllerRepresentable {
         override func viewDidAppear(_ animated: Bool) {
             super.viewDidAppear(animated)
             attachToPresentationController()
+            onFirstAppearance?()
+            onFirstAppearance = nil
         }
 
         override func didMove(toParent parent: UIViewController?) {
@@ -1054,7 +1111,36 @@ enum ContentSubmissionImageSanitizer {
     }
 }
 
-private enum ContentComposerField: Hashable {
+// The selection binding can change before the text binding for the same
+// keystroke. Save both only after SwiftUI has applied the edit.
+@available(iOS 18.0, *)
+private struct ComposerInputSelection<Content: View>: View {
+    let editor: ContentComposerEditor
+    let field: ContentComposerField
+    let content: (Binding<TextSelection?>) -> Content
+    @State private var selection: TextSelection?
+
+    init(
+        editor: ContentComposerEditor,
+        field: ContentComposerField,
+        content: @escaping (Binding<TextSelection?>) -> Content
+    ) {
+        self.editor = editor
+        self.field = field
+        self.content = content
+        _selection = State(initialValue: editor.selection(in: field).map { TextSelection(range: $0) })
+    }
+
+    var body: some View {
+        content($selection)
+            .onChange(of: selection) { _, value in
+                guard let value, case let .selection(range) = value.indices else { return }
+                editor.rememberSelection(range, in: field)
+            }
+    }
+}
+
+enum ContentComposerField: Hashable {
     case title
     case body
 }
