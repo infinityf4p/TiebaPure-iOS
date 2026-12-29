@@ -77,9 +77,10 @@ struct ForumHubView: View {
                     } label: {
                         Image(systemName: "arrow.right.circle")
                             .font(.system(size: TiebaPureTheme.IconSize.toolbar))
+                            .minTouchTarget()
+                            .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
-                    .minTouchTarget()
                     .disabled(forumInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                     .accessibilityLabel("进入贴吧")
                 }
@@ -101,9 +102,7 @@ struct ForumHubView: View {
                         onDelete: { id in removeRecentForums(ids: [id]) }
                     )
                 } header: {
-                    HStack {
-                        Text("最近浏览")
-                        Spacer(minLength: TiebaPureTheme.Spacing.sm)
+                    ForumHubSectionHeader(title: "最近浏览") {
                         if isManagingRecentForums {
                             Button("清空") {
                                 showsClearRecentConfirmation = true
@@ -118,7 +117,6 @@ struct ForumHubView: View {
                             }
                             .font(.footnote.weight(.semibold))
                             .textCase(nil)
-                            .padding(.leading, TiebaPureTheme.Spacing.sm)
                             .accessibilityIdentifier("forum-hub-recent-manage-done")
                         } else {
                             Button("管理") {
@@ -182,9 +180,7 @@ struct ForumHubView: View {
                         .foregroundStyle(.secondary)
                 }
             } header: {
-                HStack {
-                    Text("关注贴吧")
-                    Spacer(minLength: TiebaPureTheme.Spacing.sm)
+                ForumHubSectionHeader(title: "关注贴吧") {
                     if account != nil, visibleFollowedForums.isEmpty == false {
                         if signCoordinator.isRunning {
                             HStack(spacing: TiebaPureTheme.Spacing.xs) {
@@ -738,18 +734,51 @@ struct ForumTile: Identifiable, Equatable {
     var isSignedToday: Bool = false
 }
 
-/// Forums read as a wall of small squares rather than a list of rows: the name
-/// and avatar are the whole point, and a grid fits several times as many on
-/// screen.
+private struct ForumHubSectionHeader<Actions: View>: View {
+    @Environment(\.dynamicTypeSize) private var dynamicType
+    let title: LocalizedStringKey
+    @ViewBuilder let actions: () -> Actions
+
+    var body: some View {
+        let layout = dynamicType.isAccessibilitySize
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 0))
+            : AnyLayout(HStackLayout(spacing: TiebaPureTheme.Spacing.sm))
+        layout {
+            Text(title)
+            if !dynamicType.isAccessibilitySize { Spacer(minLength: 0) }
+            HStack(spacing: TiebaPureTheme.Spacing.sm, content: actions)
+                .buttonStyle(ForumHeaderButtonStyle())
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
+private struct ForumHeaderButtonStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .minTouchTarget()
+            .contentShape(Rectangle())
+            .foregroundStyle(.tint)
+            .opacity(configuration.isPressed ? 0.5 : 1)
+    }
+}
+
 private struct ForumTileGrid: View {
+    @Environment(\.dynamicTypeSize) private var dynamicType
+    @ScaledMetric(relativeTo: .caption) private var tileWidth: CGFloat = 80
     let tiles: [ForumTile]
     let isManaging: Bool
     let onOpen: (Forum) -> Void
     let onDelete: ((String) -> Void)?
 
-    private let columns = [
-        GridItem(.adaptive(minimum: 76, maximum: 120), spacing: TiebaPureTheme.Spacing.sm)
-    ]
+    private var columns: [GridItem] {
+        if dynamicType.isAccessibilitySize {
+            return [GridItem(.flexible(), alignment: .leading)]
+        }
+        // Keep avatar tops aligned when only some forums have a level.
+        let size = GridItem.Size.adaptive(minimum: max(tileWidth, 76), maximum: max(120, tileWidth))
+        return [GridItem(size, spacing: TiebaPureTheme.Spacing.sm, alignment: .top)]
+    }
 
     var body: some View {
         LazyVGrid(columns: columns, spacing: TiebaPureTheme.Spacing.md) {
@@ -773,6 +802,8 @@ private struct ForumTileGrid: View {
 }
 
 private struct ForumTileButton: View {
+    @Environment(\.dynamicTypeSize) private var dynamicType
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let tile: ForumTile
     let isManaging: Bool
     let onOpen: () -> Void
@@ -790,66 +821,89 @@ private struct ForumTileButton: View {
     }
 
     var body: some View {
-        Button {
-            // Managing is a separate mode: a tap there is almost always aimed
-            // at the delete badge, so opening the forum would fight the user.
-            guard isManaging == false else { return }
-            onOpen()
-        } label: {
-            VStack(spacing: TiebaPureTheme.Spacing.xs) {
-                AvatarView(url: tile.avatarURL, title: tile.title, size: 52)
-                    // The row already announces the forum name; letting the
-                    // avatar add its own would read the name twice.
-                    .accessibilityHidden(true)
-                    .overlay(alignment: .bottomTrailing) {
-                        if tile.isSignedToday {
-                            Image(systemName: "checkmark.circle.fill")
-                                .font(.system(size: 16, weight: .semibold))
-                                .symbolRenderingMode(.palette)
-                                .foregroundStyle(Color.white, Color(uiColor: .systemGreen))
-                                .accessibilityHidden(true)
-                        }
+        Button(action: onOpen) {
+            if dynamicType.isAccessibilitySize {
+                HStack(spacing: TiebaPureTheme.Spacing.md) {
+                    avatar
+                    VStack(alignment: .leading, spacing: TiebaPureTheme.Spacing.xs) {
+                        title
+                        level
                     }
-
-                Text(tile.title)
-                    .font(.caption)
-                    .foregroundStyle(.primary)
-                    .lineLimit(1)
-                    .truncationMode(.tail)
-
-                if tile.level > 0 {
-                    Text("Lv.\(tile.level)")
-                        .font(.caption2.weight(.medium))
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                        .padding(.horizontal, TiebaPureTheme.Spacing.xxs)
-                        .padding(.vertical, 2)
-                        .background(
-                            RoundedRectangle(cornerRadius: TiebaPureTheme.Radius.chip, style: .continuous)
-                                .fill(TiebaPureTheme.ColorToken.readerSecondarySurface)
-                        )
-                        .accessibilityHidden(true)
+                    if isManaging { Spacer(minLength: 44) }
                 }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .contentShape(Rectangle())
+            } else {
+                VStack(spacing: TiebaPureTheme.Spacing.xs) {
+                    avatar
+                    title
+                        .multilineTextAlignment(.center)
+                        .lineLimit(2)
+                    level
+                }
+                .frame(maxWidth: .infinity)
+                .contentShape(Rectangle())
             }
-            .frame(maxWidth: .infinity)
-            .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .accessibilityLabel(accessibilityLabel)
         .accessibilityIdentifier("forum-hub-forum-row")
-        .overlay(alignment: .topTrailing) {
+        // Only the removal control is actionable while managing recents.
+        .allowsHitTesting(!isManaging)
+        .accessibilityHidden(isManaging)
+        .overlay(alignment: dynamicType.isAccessibilitySize ? .trailing : .topTrailing) {
             if isManaging, let onDelete {
                 Button(action: onDelete) {
                     Image(systemName: "minus.circle.fill")
                         .font(.system(size: 20))
                         .symbolRenderingMode(.palette)
                         .foregroundStyle(Color.white, Color.red)
+                        .minTouchTarget()
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .minTouchTarget()
                 .accessibilityLabel("删除\(tile.title)")
                 .accessibilityIdentifier("forum-hub-recent-delete")
+                .transition(.opacity.combined(with: .scale(scale: 0.85)))
             }
+        }
+        .animation(reduceMotion ? nil : .easeOut(duration: 0.16), value: isManaging)
+    }
+
+    private var avatar: some View {
+        AvatarView(url: tile.avatarURL, title: tile.title, size: 52)
+            .overlay(alignment: .bottomTrailing) {
+                if tile.isSignedToday {
+                    Image(systemName: "checkmark.circle.fill")
+                        .font(.system(size: 16, weight: .semibold))
+                        .symbolRenderingMode(.palette)
+                        .foregroundStyle(Color.white, Color(uiColor: .systemGreen))
+                }
+            }
+            .accessibilityHidden(true)
+    }
+
+    private var title: some View {
+        Text(tile.title)
+            .font(dynamicType.isAccessibilitySize ? .body : .caption)
+            .foregroundStyle(.primary)
+            .fixedSize(horizontal: false, vertical: true)
+    }
+
+    @ViewBuilder
+    private var level: some View {
+        if tile.level > 0 {
+            Text("Lv.\(tile.level)")
+                .font(.caption2.weight(.medium))
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+                .padding(.horizontal, TiebaPureTheme.Spacing.xxs)
+                .padding(.vertical, 2)
+                .background(
+                    RoundedRectangle(cornerRadius: TiebaPureTheme.Radius.chip, style: .continuous)
+                        .fill(TiebaPureTheme.ColorToken.readerSecondarySurface)
+                )
+                .accessibilityHidden(true)
         }
     }
 }

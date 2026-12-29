@@ -142,28 +142,36 @@ class DuoDriver:
         require(expected <= names, f"Missing Duo checks: {sorted(expected - names)}")
 
 
+class SimulatorBootFailure(RuntimeError):
+    """The host failed before it could launch a single test."""
+
+
 def dispose(device):
     # The runner is ephemeral. Bound cleanup even if CoreSimulator has stopped
     # responding after a failed first boot.
     for command in ("shutdown", "delete"):
         try:
-            subprocess.run(["xcrun", "simctl", command, device], timeout=45, check=False)
+            result = subprocess.run(["xcrun", "simctl", command, device], timeout=45, check=False)
+            if command == "delete":
+                return result.returncode == 0
         except subprocess.TimeoutExpired:
             print("Timed out during", command, device)
+            if command == "delete":
+                return False
 
 
-def runtime_for(state, model):
+def runtime_for(state, model, runtime=RUNTIME):
     # iOS 27.2 ships a second runtime dedicated to the inner and cover displays.
     available = [r for r in state["runtimes"] if r["isAvailable"] and
-                 (r["identifier"] == RUNTIME or r["identifier"].startswith(RUNTIME + "-"))]
+                 (r["identifier"] == runtime or r["identifier"].startswith(runtime + "-"))]
     compatible = [r["identifier"] for r in available
                   if any(d["identifier"] == model for d in r.get("supportedDeviceTypes", []))]
     if not compatible:
         compatible = [r["identifier"] for r in available if not r.get("supportedDeviceTypes")]
     if model == PHONE:
-        require(RUNTIME in compatible, "No regular iPhone runtime for " + RUNTIME)
-        return RUNTIME
-    require(compatible, "No iPhone Duo runtime for " + RUNTIME)
+        require(runtime in compatible, "No regular iPhone runtime for " + runtime)
+        return runtime
+    require(compatible, "No iPhone Duo runtime for " + runtime)
     return sorted(compatible, reverse=True)[0]
 
 
@@ -174,19 +182,19 @@ def new_device(model, runtime):
         device = None
         try:
             print(f"Boot {attempt + 1}: {runtime} {model} load={os.getloadavg()}")
-            device = sim("create", "TiebaPure CI", model, runtime, timeout=150)
+            name = "TiebaPure Duo CI" if model == DUO else "TiebaPure Phone CI"
+            device = sim("create", name, model, runtime, timeout=150)
             require(re.fullmatch(r"[A-F0-9-]{36}", device), "Bad simctl device ID")
-            media = Path.home() / "Library/Developer/CoreSimulator/Devices" / device / "data/Media"
-            (media / "Photos/Videos").mkdir(parents=True, exist_ok=True)
             status = sim("bootstatus", device, "-b", timeout=600)
             print(status[-500:], "load", os.getloadavg())
             if "data migration failed" not in status.lower():
                 return device
         except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as exc:
             print("Simulator boot error", str(exc)[:250])
-        if device:
-            dispose(device)
-    raise RuntimeError("Unable to start a fresh simulator for " + runtime)
+        if device and not dispose(device):
+            # Do not boot another simulator alongside an unresponsive one.
+            break
+    raise SimulatorBootFailure("Unable to start a fresh simulator for " + runtime)
 
 
 def verify_cases(report, cases):
@@ -253,16 +261,11 @@ def phone_cases():
 
 
 def exercise(model, runtime, folder):
-    derived = folder / "build"
-    xcode = ["xcodebuild", "-project", "TiebaPure.xcodeproj", "-scheme", "TiebaPure",
-             "-configuration", "Debug", "-derivedDataPath", str(derived), "-jobs", "3",
-             "-parallel-testing-enabled", "NO", "-onlyUsePackageVersionsFromResolvedFile"]
-    # Keep the device fresh. A long first build can put a headless Duo's
-    # displays to sleep before the first test gets a chance to run.
-    subprocess.run(xcode + ["-quiet", "-destination", "generic/platform=iOS Simulator",
-                            "build-for-testing", "ARCHS=arm64"], check=True, timeout=1200)
-    app = derived / "Build/Products/Debug-iphonesimulator/TiebaPure.app"
-    print("Simulator SDK", read("plutil", "-extract", "DTSDKName", "raw", app / "Info.plist"))
+    products = Path(os.environ["RUNNER_TEMP"]) / "simulator-tests.tar.gz"
+    subprocess.run(["tar", "-xzf", products, "-C", folder], check=True, timeout=180)
+    plans = list(folder.glob("TiebaPure*.xctestrun"))
+    require(len(plans) == 1, "Expected one shared simulator test plan")
+    xcode = ["xcodebuild", "-xctestrun", str(plans[0]), "-parallel-testing-enabled", "NO"]
     duo = model == DUO
     cases = duo_cases() if duo else phone_cases()
     controller = fetch_controller(folder) if duo else None
@@ -284,6 +287,19 @@ def exercise(model, runtime, folder):
         dispose(device)
 
 
+def run_checks(model, runtime, folder):
+    try:
+        exercise(model, runtime, folder)
+    except SimulatorBootFailure:
+        if model != DUO or os.getenv("ALLOW_DUO_HANDOFF") != "1":
+            raise
+        # Only the first job can hand off. The second must run all checks
+        # successfully, including the individual XCResult and pose checks.
+        print("::warning::Simulator could not boot. Running the Duo suite on a new host.")
+        with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
+            print("needs-fresh-host=true", file=output)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("target", choices=["iphone", "duo"])
@@ -293,10 +309,13 @@ def main():
     if model == DUO:
         RESULTS.mkdir(parents=True, exist_ok=True)
     print(read("xcodebuild", "-version"))
-    runtime = runtime_for(json.loads(sim("list", "runtimes", "-j", timeout=180)), model)
+    version = os.environ.get("DUO_RUNTIME", "27.2") if model == DUO else "27.2"
+    require(version in ("27.1", "27.2"), "Unsupported simulator runtime")
+    target = "com.apple.CoreSimulator.SimRuntime.iOS-" + version.replace(".", "-")
+    runtime = runtime_for(json.loads(sim("list", "runtimes", "-j", timeout=180)), model, target)
     print("Using", runtime, model)
     with tempfile.TemporaryDirectory(prefix="tieba-ios27-") as tmp:
-        exercise(model, runtime, Path(tmp))
+        run_checks(model, runtime, Path(tmp))
 
 
 if __name__ == "__main__":

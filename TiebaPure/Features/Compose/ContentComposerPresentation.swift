@@ -24,11 +24,23 @@ final class ContentComposerRoute: ObservableObject, Identifiable, Equatable {
         lhs === rhs
     }
 
-    func restore(_ loadedDraft: ContentDraft?) {
-        guard draftLoadState == .loading else { return }
-        draft = loadedDraft
-        editor.restore(loadedDraft, kind: target.kind)
-        draftLoadState = .loaded
+    /// A sheet can finish a read after a replacement sheet is already
+    /// editable. Ignore that result even when it reports a damaged draft.
+    @discardableResult
+    func finishDraftLoad(_ outcome: ContentDraftLoadOutcome) -> Bool {
+        guard draftLoadState == .loading else { return false }
+        switch outcome {
+        case let .loaded(loadedDraft):
+            draft = loadedDraft
+            editor.restore(loadedDraft, kind: target.kind)
+            draftLoadState = .loaded
+            return true
+        case let .damaged(damage):
+            draftLoadState = .damaged(damage)
+        case .unavailable:
+            draftLoadState = .unavailable
+        }
+        return false
     }
 }
 
@@ -164,7 +176,7 @@ struct ContentComposerPresentation: View {
                 )
             }
         }
-        .task {
+        .task(id: route.draftLoadState == .loading) {
             if route.draftLoadState == .loading { await loadDraft() }
         }
         .alert("实验性发布功能", isPresented: $route.showsRiskConfirmation) {
@@ -254,8 +266,7 @@ struct ContentComposerPresentation: View {
         if ProcessInfo.processInfo.arguments.contains("UITEST_FAIL_CONTENT_DRAFT_LOAD_ONCE"),
            route.fixtureDraftLoadAttempts == 0 {
             route.fixtureDraftLoadAttempts += 1
-            route.draft = nil
-            route.draftLoadState = .unavailable
+            route.finishDraftLoad(.unavailable)
             return
         }
 #endif
@@ -263,18 +274,8 @@ struct ContentComposerPresentation: View {
             accountID: account.id,
             target: target
         )
-        guard Task.isCancelled == false else { return }
-        switch outcome {
-        case let .loaded(loadedDraft):
-            route.restore(loadedDraft)
-            presentRiskConfirmationIfNeeded()
-        case let .damaged(damage):
-            route.draft = nil
-            route.draftLoadState = .damaged(damage)
-        case .unavailable:
-            route.draft = nil
-            route.draftLoadState = .unavailable
-        }
+        guard !Task.isCancelled, route.finishDraftLoad(outcome) else { return }
+        presentRiskConfirmationIfNeeded()
     }
 
     private func presentRiskConfirmationIfNeeded() {
@@ -285,11 +286,8 @@ struct ContentComposerPresentation: View {
 
     private func retryDraftLoad() {
         guard route.draftLoadState == .unavailable else { return }
-        route.draftLoadState = .loading
         environment.contentDraftStore.retryOpeningIfUnavailable()
-        Task {
-            await loadDraft()
-        }
+        route.draftLoadState = .loading
     }
 
     private func deleteDamagedDraft() {

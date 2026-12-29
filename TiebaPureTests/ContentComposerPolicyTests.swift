@@ -14,12 +14,15 @@ final class ContentComposerPolicyTests: XCTestCase {
             images: [], updatedAt: Date(timeIntervalSince1970: 12)
         )
         let route = ContentComposerRoute(target: target)
-        route.restore(saved)
+        XCTAssertTrue(route.finishDraftLoad(.loaded(saved)))
         XCTAssertEqual(route.editor.title, saved.title)
         route.editor.title = "改题"
         route.editor.bodyText = "尚未发送"
         route.editor.attachments = [attachment]
-        route.restore(saved)
+        XCTAssertFalse(route.finishDraftLoad(.loaded(saved)))
+        XCTAssertFalse(route.finishDraftLoad(.damaged(.targetMetadata)))
+        XCTAssertFalse(route.finishDraftLoad(.unavailable))
+        XCTAssertEqual(route.draftLoadState, .loaded)
 
         XCTAssertEqual(route.editor.title, "改题")
         XCTAssertEqual(route.editor.bodyText, "尚未发送")
@@ -27,7 +30,7 @@ final class ContentComposerPolicyTests: XCTestCase {
         XCTAssertEqual(route.draft, saved)
 
         let reopened = ContentComposerRoute(target: target)
-        reopened.restore(saved)
+        XCTAssertTrue(reopened.finishDraftLoad(.loaded(saved)))
         XCTAssertNotEqual(route, reopened)
         XCTAssertEqual(reopened.editor.bodyText, saved.body)
         XCTAssertTrue(reopened.editor.attachments.isEmpty)
@@ -39,7 +42,9 @@ final class ContentComposerPolicyTests: XCTestCase {
         let route = ContentComposerRoute(target: .newThread(in: forum))
         route.draftLoadState = .temporary
         route.editor.bodyText = "仅本次"
-        route.restore(nil)
+        XCTAssertFalse(route.finishDraftLoad(.loaded(nil)))
+        XCTAssertFalse(route.finishDraftLoad(.damaged(.attachmentContainer)))
+        XCTAssertFalse(route.finishDraftLoad(.unavailable))
         XCTAssertEqual(route.draftLoadState, .temporary)
         XCTAssertFalse(route.draftLoadState.allowsDraftChanges)
         XCTAssertEqual(route.editor.bodyText, "仅本次")

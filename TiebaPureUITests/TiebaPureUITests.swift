@@ -2402,6 +2402,49 @@ final class TiebaPureUITests: XCTestCase {
         )
     }
 
+    func testAccessibleForumManagementKeepsLongNamesAndActionsSeparate() {
+        let app = launchApp(additionalArguments: [
+            "UITEST_SEED_SCROLLABLE_RECENT_FORUMS",
+            "-UIPreferredContentSizeCategoryName",
+            "UICTContentSizeCategoryAccessibilityXXXL"
+        ], disableAnimations: false)
+        rootTab("进吧", in: app).tap()
+        let manage = app.buttons["forum-hub-recent-manage"]
+        let tiles = app.buttons.matching(identifier: "forum-hub-forum-row")
+        let first = tiles.firstMatch
+        XCTAssertTrue(manage.waitForExistence(timeout: 8))
+        XCTAssertTrue(first.waitForExistence(timeout: 8))
+        assertMinimumTapTarget(manage)
+        let next = tiles.element(boundBy: 1)
+        if next.exists {
+            XCTAssertGreaterThanOrEqual(next.frame.minY + 1, first.frame.maxY)
+        }
+        let firstName = first.label
+        XCTAssertTrue(firstName.hasPrefix("进入合成最近贴吧"))
+        attachScreenshot(named: "forum-accessible-list")
+        manage.tap()
+        let done = app.buttons["forum-hub-recent-manage-done"]
+        let clear = app.buttons["forum-hub-recent-clear"]
+        let remove = app.buttons.matching(identifier: "forum-hub-recent-delete").firstMatch
+        XCTAssertTrue(done.waitForExistence(timeout: 8))
+        XCTAssertTrue(remove.waitForExistence(timeout: 8))
+        assertMinimumTapTarget(done)
+        assertMinimumTapTarget(clear)
+        assertMinimumTapTarget(remove)
+        XCTAssertLessThanOrEqual(clear.frame.maxX, done.frame.minX + 1)
+        let deletedLabel = "删除" + String(firstName.dropFirst(2))
+        XCTAssertEqual(remove.label, deletedLabel)
+        attachScreenshot(named: "forum-accessible-manage")
+        remove.tap()
+        let removed = app.buttons.matching(NSPredicate(format: "label == %@", deletedLabel)).firstMatch
+        XCTAssertTrue(removed.waitForNonExistence(timeout: 6))
+        done.tap()
+        XCTAssertTrue(manage.waitForExistence(timeout: 6))
+        XCTAssertTrue(first.waitForExistence(timeout: 8))
+        XCTAssertNotEqual(first.label, firstName)
+        XCTAssertFalse(remove.exists)
+    }
+
     func testForumHubTitleStaysInsideNavigationBarWhileScrolling() {
         let app = launchApp(
             account: "loggedIn",
@@ -4447,10 +4490,13 @@ final class TiebaPureUITests: XCTestCase {
             .firstMatch
         let detailScrollView = app.scrollViews["thread-detail-scroll-view"]
         XCTAssertTrue(detailScrollView.waitForExistence(timeout: 8))
-        for _ in 0..<20 where previewText.exists == false || previewText.isHittable == false {
+        for _ in 0..<20 {
+            if previewText.exists { break }
             detailScrollView.swipeUp()
         }
-        XCTAssertTrue(previewText.exists && previewText.isHittable)
+        // A sliver of the text can be hittable while the long-press point
+        // is below the iPad window. Put the actual selection point in view.
+        XCTAssertTrue(scrollToHittable(previewText, in: detailScrollView, requireVisibleCenter: true))
 
         for iteration in 0..<5 {
             previewText.coordinate(withNormalizedOffset: CGVector(dx: 0.55, dy: 0.5))
@@ -7101,11 +7147,18 @@ final class TiebaPureUITests: XCTestCase {
     private func scrollToHittable(
         _ element: XCUIElement,
         in scrollView: XCUIElement,
-        maxSwipes: Int = 8
+        maxSwipes: Int = 8,
+        requireVisibleCenter: Bool = false
     ) -> Bool {
         guard element.waitForExistence(timeout: 2), scrollView.exists else { return false }
+        func isReady() -> Bool {
+            guard element.isHittable else { return false }
+            guard requireVisibleCenter else { return true }
+            let frame = element.frame
+            return scrollView.frame.insetBy(dx: 0, dy: 44).contains(CGPoint(x: frame.midX, y: frame.midY))
+        }
         for _ in 0..<maxSwipes {
-            if element.isHittable { return true }
+            if isReady() { return true }
             // A fling can skip an entire short row. Drag at most a third of
             // the viewport and reverse direction if the row is now above it.
             let target = element.frame
@@ -7118,7 +7171,7 @@ final class TiebaPureUITests: XCTestCase {
             )
             start.press(forDuration: 0.05, thenDragTo: end, withVelocity: 650, thenHoldForDuration: 0.2)
         }
-        return element.isHittable
+        return isReady()
     }
 
     private func waitForHittable(
@@ -7651,12 +7704,20 @@ extension TiebaPureUITests {
             XCTAssertTrue(editor.waitForExistence(timeout: 8))
             XCTAssertEqual(editor.value as? String, "unsent")
         }
+        // A restored screenshot alone does not prove the editor can keep typing.
+        editor.tap()
+        editor.typeText("2")
+        XCTAssertEqual((editor.value as? String)?.replacingOccurrences(of: "2", with: ""), "unsent")
+        XCTAssertEqual((editor.value as? String)?.count, 7)
+        try duo(app, .stay, "reply-continued")
     }
 
     func testDuoDarkTabsAndForumInput() throws {
         try requireDuoDriver()
-        let app = launchApp(additionalArguments: ["-dev.infinityf4p.tiebapure.appearance", "dark"],
-                            resetAppearance: false, disableAnimations: false)
+        let app = launchApp(additionalArguments: [
+            "UITEST_SEED_SCROLLABLE_RECENT_FORUMS",
+            "-dev.infinityf4p.tiebapure.appearance", "dark"
+        ], resetAppearance: false, disableAnimations: false)
         try duo(app, .cover, "tabs-cover")
         rootTab("进吧", in: app).tap()
         let field = app.textFields["输入吧名"]
@@ -7673,6 +7734,22 @@ extension TiebaPureUITests {
         XCTAssertTrue(app.keyboards.firstMatch.waitForNonExistence(timeout: 6))
         XCTAssertEqual(field.value as? String, "test")
         try duo(app, .stay, "tabs-ready")
+        let manage = app.buttons["forum-hub-recent-manage"]
+        XCTAssertTrue(manage.waitForExistence(timeout: 8))
+        assertMinimumTapTarget(manage)
+        manage.tap()
+        let remove = app.buttons.matching(identifier: "forum-hub-recent-delete").firstMatch
+        XCTAssertTrue(remove.waitForExistence(timeout: 8))
+        let deleting = remove.label
+        try duo(app, .tall, "tabs-manage")
+        XCTAssertEqual(remove.label, deleting)
+        assertMinimumTapTarget(remove)
+        XCTAssertEqual(field.value as? String, "test")
+        let done = app.buttons["forum-hub-recent-manage-done"]
+        XCTAssertTrue(done.isHittable)
+        done.tap()
+        XCTAssertTrue(manage.waitForExistence(timeout: 6))
+        XCTAssertTrue(remove.waitForNonExistence(timeout: 6))
         let me = rootTab("我的", in: app)
         XCTAssertTrue(waitForHittable(me, expected: true, timeout: 8))
         me.tap()

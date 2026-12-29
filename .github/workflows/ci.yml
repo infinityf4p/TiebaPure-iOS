@@ -150,7 +150,38 @@ jobs:
           grep -Fq 'Apache License' "$APP/SwiftProtobuf-Apache-2.0.txt"
           test "$(/usr/libexec/PlistBuddy -c 'Print :CADisableMinimumFrameDurationOnPhone' "$APP/Info.plist")" = true
 
+  # Keep Swift compilation off the simulator VM. Both displays receive
+  # exactly the same app and test binaries from this workflow run.
+  build-27:
+    if: github.event_name == 'workflow_dispatch' && contains(fromJSON('["iphone","duo","candidate"]'), inputs.check)
+    runs-on: xcode-27
+    timeout-minutes: 35
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_27.3.app/Contents/Developer
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          persist-credentials: false
+      - name: Build shared simulator app and fixture tests
+        run: |
+          set -euo pipefail
+          xcodebuild -quiet -project TiebaPure.xcodeproj -scheme TiebaPure \
+            -configuration Debug -destination 'generic/platform=iOS Simulator' \
+            -derivedDataPath "$DERIVED_DATA" -jobs 3 -onlyUsePackageVersionsFromResolvedFile \
+            -parallel-testing-enabled NO build-for-testing ARCHS=arm64
+          cd "$DERIVED_DATA/Build/Products"
+          test "$(plutil -extract DTSDKName raw Debug-iphonesimulator/TiebaPure.app/Info.plist)" = iphonesimulator27.3
+          tar -czf "$GITHUB_WORKSPACE/simulator-tests.tar.gz" *.xctestrun Debug-iphonesimulator
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: simulator-tests
+          path: simulator-tests.tar.gz
+          compression-level: 0
+          retention-days: 1
+          if-no-files-found: error
+
   iphone-27:
+    needs: build-27
     if: github.event_name == 'workflow_dispatch' && (inputs.check == 'iphone' || inputs.check == 'candidate')
     runs-on: xcode-27
     timeout-minutes: 65
@@ -160,20 +191,31 @@ jobs:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
         with:
           persist-credentials: false
+      - &download-tests
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: simulator-tests
+          path: ${{ runner.temp }}
       - name: Test Home reselection and navigation on iPhone
         run: python3 -u scripts/ios27_smoke.py iphone
 
   duo:
+    needs: build-27
     if: github.event_name == 'workflow_dispatch' && (inputs.check == 'duo' || inputs.check == 'candidate')
     runs-on: xcode-27
     timeout-minutes: 115
+    outputs:
+      needs-fresh-host: ${{ steps.smoke.outputs.needs-fresh-host }}
     env:
       DEVELOPER_DIR: /Applications/Xcode_27.3.app/Contents/Developer
-    steps:
+      ALLOW_DUO_HANDOFF: "1"
+    steps: &duo-checks
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
         with:
           persist-credentials: false
+      - *download-tests
       - name: Check both displays with local fixtures
+        id: smoke
         run: python3 -u scripts/ios27_smoke.py duo
       - name: Collect fixture screenshots
         if: ${{ !cancelled() && hashFiles('artifacts/duo/poses.json') != '' }}
@@ -185,6 +227,19 @@ jobs:
             artifacts/duo/*.json
           if-no-files-found: error
           retention-days: 3
+
+  # A failed CoreSimulator migration can stall the whole VM. Transfer only
+  # a suite which never started to the other installed Duo runtime (27.1).
+  # A build error or failed assertion stays red.
+  duo-fresh-host:
+    needs: duo
+    if: needs.duo.outputs.needs-fresh-host == 'true'
+    runs-on: xcode-27
+    timeout-minutes: 115
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_27.3.app/Contents/Developer
+      DUO_RUNTIME: "27.1"
+    steps: *duo-checks
 
   unsigned-ipa:
     if: github.event_name == 'workflow_dispatch' && (inputs.check == 'ipa' || inputs.check == 'candidate')
