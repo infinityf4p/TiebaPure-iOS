@@ -7367,8 +7367,15 @@ extension TiebaPureUITests {
             XCTAssertTrue(app.buttons["更多"].firstMatch.isHittable, label)
             if pose == .wide {
                 XCTAssertTrue(list.waitForExistence(timeout: 8))
-                XCTAssertLessThanOrEqual(list.frame.maxX, reader.frame.minX + 1)
-                XCTAssertGreaterThan(reader.frame.width, 390)
+                // Scroll containers can span a split view's entire accessibility
+                // frame. Compare the visible title in each column instead.
+                let title = app.descendants(matching: .any)["thread-main-title"].firstMatch
+                let edge = list.frame.maxX
+                let frame = try XCTUnwrap(waitForStableFrame(
+                    of: title, matching: { $0.minX >= edge - 1 && $0.width > 0 }
+                ))
+                XCTAssertLessThan(edge, app.frame.midX)
+                XCTAssertLessThanOrEqual(frame.maxX, app.frame.maxX + 1)
             }
         }
     }
@@ -7409,6 +7416,7 @@ extension TiebaPureUITests {
         XCTAssertTrue(editor.waitForExistence(timeout: 10))
         editor.tap()
         editor.typeText("unsent")
+        XCTAssertEqual(editor.value as? String, "unsent")
         for (pose, label) in [(DuoPose.stay, "reply-typing"), (.wide, "reply-wide"),
                               (.tall, "reply-tall"), (.cover, "reply-return")] {
             try duo(app, pose, label)

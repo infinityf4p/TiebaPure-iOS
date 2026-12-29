@@ -11,7 +11,7 @@ import time
 
 RESULTS = Path("artifacts/duo")
 DEVICE = "com.apple.CoreSimulator.SimDeviceType.iPhone-Duo"
-RUNTIME = "com.apple.CoreSimulator.SimRuntime.iOS-27-2"
+RUNTIME = "com.apple.CoreSimulator.SimRuntime.iOS-27-1"
 # Simulator input only. This is never built into any app or test target.
 DUOCTL = "c6ff3e961a9858fb061907448e702d7d1617dc4a"
 HASHES = {
