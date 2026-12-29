@@ -7798,12 +7798,7 @@ extension TiebaPureUITests {
         assertFirstSearchRowFollowsControls(in: app)
     }
 
-    func testDuoUnsentReplySurvivesResizing() throws {
-        try requireDuoDriver()
-        let app = launchApp(account: "loggedIn",
-                            additionalArguments: ["UITEST_RESET_CONTENT_SUBMISSION"],
-                            disableAnimations: false)
-        try duo(app, .cover, "reply-home")
+    private func beginMultilineReply(in app: XCUIApplication) -> XCUIElement {
         openFirstThread(in: app)
         let action = app.buttons["thread-compose-reply-button"]
         XCTAssertTrue(action.waitForExistence(timeout: 10))
@@ -7814,19 +7809,61 @@ extension TiebaPureUITests {
         let editor = app.textViews["正文内容"]
         XCTAssertTrue(editor.waitForExistence(timeout: 10))
         editor.tap()
-        editor.typeText("unsent")
-        editor.typeKey(.leftArrow, modifierFlags: [])
-        editor.typeText("x")
-        XCTAssertEqual(editor.value as? String, "unsenxt")
+        // An arrow-key event can be ignored on a software keyboard. Tap the
+        // empty first line to place the caret before a known suffix instead.
+        editor.typeText("\n1234")
+        editor.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: 12, dy: 9)).tap()
+        editor.typeText("56")
+        XCTAssertEqual(editor.value as? String, "56\n1234")
+        return editor
+    }
+
+    private func assertReplyVisible(_ editor: XCUIElement, in app: XCUIApplication) {
+        // An obscured text view may still be hittable through a thin strip.
+        // A full line must fit above the keyboard accessory bar.
+        let input = editor.frame
+        let controls = app.buttons["表情"]
+        XCTAssertTrue(controls.isHittable)
+        XCTAssertTrue(editor.isHittable)
+        XCTAssertGreaterThanOrEqual(min(input.maxY, controls.frame.minY - 6) - input.minY, 44)
+    }
+
+    func testLandscapeReplyRemainsVisibleAboveKeyboard() {
+        let app = launchApp(account: "loggedIn",
+                            additionalArguments: ["UITEST_RESET_CONTENT_SUBMISSION"],
+                            disableAnimations: false)
+        let editor = beginMultilineReply(in: app)
+        addTeardownBlock { XCUIDevice.shared.orientation = .portrait }
+        XCUIDevice.shared.orientation = .landscapeLeft
+        guard waitForStableFrame(of: app, matching: { $0.width > $0.height }) != nil else {
+            return XCTFail("回复编辑器没有完成横屏布局")
+        }
+        XCTAssertEqual(editor.value as? String, "56\n1234")
+        assertReplyVisible(editor, in: app)
+        editor.typeText("7")
+        XCTAssertEqual(editor.value as? String, "567\n1234")
+        attachScreenshot(named: "fixture-landscape-reply")
+    }
+
+    func testDuoUnsentReplySurvivesResizing() throws {
+        try requireDuoDriver()
+        let app = launchApp(account: "loggedIn",
+                            additionalArguments: ["UITEST_RESET_CONTENT_SUBMISSION"],
+                            disableAnimations: false)
+        try duo(app, .cover, "reply-home")
+        let editor = beginMultilineReply(in: app)
+        let draft = "56\n1234"
         for (pose, label) in [(DuoPose.stay, "reply-typing"), (.wide, "reply-wide"),
                               (.tall, "reply-tall"), (.cover, "reply-return")] {
             try duo(app, pose, label)
             XCTAssertTrue(editor.waitForExistence(timeout: 8))
-            XCTAssertEqual(editor.value as? String, "unsenxt")
+            XCTAssertEqual(editor.value as? String, draft)
+            assertReplyVisible(editor, in: app)
         }
         // Do not tap the editor. Both focus and the insertion point must survive.
-        editor.typeText("2")
-        XCTAssertEqual(editor.value as? String, "unsenx2t")
+        editor.typeText("7")
+        let continued = "567\n1234"
+        XCTAssertEqual(editor.value as? String, continued)
         try duo(app, .stay, "reply-continued")
 
         app.buttons["表情"].tap()
@@ -7835,7 +7872,7 @@ extension TiebaPureUITests {
         try duo(app, .wide, "reply-emoticons")
         XCTAssertTrue(waitForHittable(close, expected: true, timeout: 5))
         XCTAssertFalse(app.keyboards.firstMatch.exists)
-        XCTAssertEqual(editor.value as? String, "unsenx2t")
+        XCTAssertEqual(editor.value as? String, continued)
         close.tap()
         XCTAssertTrue(close.waitForNonExistence(timeout: 5))
     }

@@ -85,23 +85,45 @@ class DuoDriver:
                     raise
                 time.sleep(1 + attempt)
 
+    def set_hinge(self, action):
+        # A command can move the hinge and then hang while collecting
+        # display info. Verify the physical state before sending it again.
+        def reached(state):
+            require(state.get("udid") == self.device, "Hinge reported a different simulator")
+            angle = state.get("hingeAngle")
+            if angle is None:
+                return False
+            if action == "half":
+                return 45 <= angle <= 135
+            if action == "open":
+                return state["activeScreen"] == "inner" and 175 <= angle <= 180
+            return state["activeScreen"] == "cover" and 0 <= angle <= 5
+
+        try:
+            state = self.control(action)
+        except subprocess.TimeoutExpired:
+            print(f"Duo {action} timed out. Checking hinge and display before continuing.")
+            state = self.control("state", timeout=30)
+            if not reached(state):
+                state = self.control(action, timeout=60)
+        require(reached(state), "Wrong display or hinge angle after " + action)
+        return state
+
     def move(self, pose):
         if pose == "stay":
             return self.control("state")
         if pose == "half":
-            state = self.control("half")
-            require(45 <= state["hingeAngle"] <= 135, "Unexpected half-open position")
-            return state
+            return self.set_hinge("half")
         if pose == "cycle":
             for _ in range(2):
-                self.control("open")
-                self.control("close")
+                self.set_hinge("open")
+                self.set_hinge("close")
             pose = "cover"
         positions = {"cover": ("close", "portrait"), "wide": ("open", "landscape"),
                      "tall": ("open", "portrait"), "side": ("close", "landscape"),
                      "flipped": ("open", "landscape-flipped")}
         hinge, orientation = positions[pose]
-        state = self.control(hinge)
+        state = self.set_hinge(hinge)
         # A hinge command already returns the resulting screen and orientation.
         # Avoid driving the rotation sensor again when it is in position.
         if state["orientation"] != orientation:
@@ -328,6 +350,7 @@ def phone_cases():
         ui + "testHomeToolbarRefreshWorksAfterScrolling",
         ui + "testHomeTabAcceptsReselectionAcrossTheWholeButton",
         ui + "testHomeTabReselectRetriesTheVisibleHotCategory",
+        ui + "testLandscapeReplyRemainsVisibleAboveKeyboard",
         ui + "testForumInputCanDismissTheKeyboardWithoutEnteringTheForum",
         ui + "testScrollingThreadRecordsAndRestoresReadingPosition",
         ui + "testForumThreadUserProfileRightSwipeNeverSkipsThread",

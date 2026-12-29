@@ -123,8 +123,8 @@ class SimulatorTests(unittest.TestCase):
 
     def test_hinge_and_rotation_validate_both_display_and_orientation(self):
         driver = ci.DuoDriver("fixture", "cli", Path("."))
-        tall = {"orientation": "portrait", "activeScreen": "inner"}
-        wide = {"orientation": "landscape", "activeScreen": "inner"}
+        tall = dict(udid="fixture", orientation="portrait", activeScreen="inner", hingeAngle=180)
+        wide = dict(tall, orientation="landscape")
         with patch.object(driver, "control", return_value=tall) as control:
             self.assertEqual(driver.move("tall"), tall)
             control.assert_called_once_with("open")
@@ -137,9 +137,37 @@ class SimulatorTests(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "Wrong orientation"):
                 driver.move("wide")
 
+    def test_timeout_checks_the_actual_hinge_before_another_movement(self):
+        driver = ci.DuoDriver("fixture", "cli", Path("."))
+        closed = dict(udid="fixture", activeScreen="cover", orientation="portrait", hingeAngle=0)
+        opened = dict(closed, activeScreen="inner", hingeAngle=180)
+        timeout = subprocess.TimeoutExpired("close", 115)
+        with patch.object(driver, "control") as control:
+            control.side_effect = [timeout, closed]
+            self.assertEqual(driver.move("cover"), closed)
+            self.assertEqual([c.args for c in control.call_args_list], [("close",), ("state",)])
+            control.reset_mock()
+            control.side_effect = [timeout, opened, closed]
+            self.assertEqual(driver.move("cover"), closed)
+            self.assertEqual([c.args for c in control.call_args_list], [("close",), ("state",), ("close",)])
+            control.side_effect = [timeout, dict(closed, udid="other")]
+            with self.assertRaisesRegex(RuntimeError, "different simulator"):
+                driver.move("cover")
+            control.side_effect = [timeout, opened, dict(closed, hingeAngle=160)]
+            with self.assertRaisesRegex(RuntimeError, "hinge angle"):
+                driver.move("cover")
+            control.side_effect = [timeout, opened, timeout]
+            with self.assertRaises(subprocess.TimeoutExpired):
+                driver.move("cover")
+            control.side_effect = [dict(opened, hingeAngle=92.3)]
+            self.assertEqual(driver.move("half")["hingeAngle"], 92.3)
+            control.side_effect = [opened]
+            with self.assertRaisesRegex(RuntimeError, "hinge angle"):
+                driver.move("half")
+
     def test_only_an_unsettled_sensor_gets_another_rotation(self):
         driver = ci.DuoDriver("fixture", "cli", Path("."))
-        initial = {"activeScreen": "cover", "orientation": "landscape"}
+        initial = dict(udid="fixture", activeScreen="cover", orientation="landscape", hingeAngle=0)
         expected = dict(initial, orientation="portrait", sizePoints=[466, 678])
         lag = subprocess.CalledProcessError(
             1, "rotate", stderr="duoctl: the active screen did not rotate to portrait (the app may not support it)"

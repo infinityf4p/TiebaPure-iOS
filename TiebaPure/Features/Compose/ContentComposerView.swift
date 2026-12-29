@@ -144,42 +144,10 @@ struct ContentComposerView: View {
 
     var body: some View {
         NavigationStack {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 20) {
-                    if onSaveDraft == nil {
-                        Label("临时编辑不会保存更改。发送或退出后，原草稿仍会保留。", systemImage: "exclamationmark.triangle")
-                            .font(.subheadline)
-                            .fixedSize(horizontal: false, vertical: true)
-                            .accessibilityIdentifier("content-composer-temporary-notice")
-                    }
-                    Text(target.prompt)
-                        .font(.subheadline)
-                        .foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
-
-                    if target.kind == .newThread {
-                        titleSection
-                    }
-
-                    bodySection
-
-                    if editor.attachments.isEmpty == false || editor.photoLoadProgress != nil {
-                        attachmentSection
-                    }
-
-                    statusSection
+            VStack(spacing: 0) {
+                GeometryReader { viewport in
+                    fields(in: viewport.size)
                 }
-                .frame(maxWidth: 720, alignment: .leading)
-                .padding(.horizontal, 16)
-                .padding(.vertical, 20)
-            }
-            .scrollDismissesKeyboard(.interactively)
-            .accessibilityIdentifier("content-composer-scroll-view")
-            .background(Color(uiColor: .systemGroupedBackground))
-            .navigationTitle(target.kind.navigationTitle)
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar { navigationToolbar }
-            .safeAreaInset(edge: .bottom, spacing: 0) {
                 VStack(spacing: 0) {
                     if editor.showsEmoticons {
                         Divider()
@@ -192,6 +160,10 @@ struct ContentComposerView: View {
                 }
                 .background(.bar)
             }
+            .background(Color(uiColor: .systemGroupedBackground))
+            .navigationTitle(target.kind.navigationTitle)
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar { navigationToolbar }
             .compatibleOnChange(of: focusedField) { _, field in
                 editor.editingField = field
                 guard field != nil, editor.showsEmoticons else { return }
@@ -237,6 +209,58 @@ struct ContentComposerView: View {
         }
     }
 
+    // A landscape phone may have only 75 pt between the navigation bar
+    // and keyboard controls. Keep the inputs first in that space without
+    // replacing either text view while the keyboard or window resizes.
+    private func fields(in size: CGSize) -> some View {
+        let compact = size.height < 220
+        let sideBySide = compact && size.width >= 520 && target.kind == .newThread
+        let inputs = sideBySide
+            ? AnyLayout(HStackLayout(alignment: .top, spacing: 12))
+            : AnyLayout(VStackLayout(alignment: .leading, spacing: compact ? 8 : 20))
+        let height = min(max(editorMinimumHeight, 132), max(64, size.height - 4))
+
+        return ScrollView {
+            VStack(alignment: .leading, spacing: compact ? 8 : 20) {
+                if !compact { contextSection }
+
+                inputs {
+                    if target.kind == .newThread {
+                        titleSection(compact: compact)
+                            .frame(width: sideBySide ? min(240, size.width / 3) : nil)
+                    }
+
+                    bodySection(height: height, compact: compact)
+                }
+
+                if compact { contextSection }
+                if editor.attachments.isEmpty == false || editor.photoLoadProgress != nil {
+                    attachmentSection
+                }
+                statusSection
+            }
+            .frame(maxWidth: 720, alignment: .leading)
+            .padding(.horizontal, 16)
+            .padding(.vertical, compact ? 2 : 20)
+        }
+        .scrollDismissesKeyboard(.interactively)
+        .accessibilityIdentifier("content-composer-scroll-view")
+    }
+
+    @ViewBuilder
+    private var contextSection: some View {
+        if onSaveDraft == nil {
+            Label("临时编辑不会保存更改。发送或退出后，原草稿仍会保留。", systemImage: "exclamationmark.triangle")
+                .font(.subheadline)
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityIdentifier("content-composer-temporary-notice")
+        }
+        Text(target.prompt)
+            .font(.subheadline)
+            .foregroundStyle(.secondary)
+            .fixedSize(horizontal: false, vertical: true)
+    }
+
     @ViewBuilder
     private var titleInput: some View {
         if #available(iOS 18.0, *) {
@@ -259,17 +283,21 @@ struct ContentComposerView: View {
         }
     }
 
-    private var titleSection: some View {
+    private var titleHeading: some View {
+        HStack(alignment: .firstTextBaseline) {
+            Text("标题")
+                .font(.headline)
+            Spacer(minLength: 12)
+            characterCounter(
+                editor.title.count,
+                limit: ContentSubmissionPolicy.maximumTitleCharacters
+            )
+        }
+    }
+
+    private func titleSection(compact: Bool) -> some View {
         VStack(alignment: .leading, spacing: 8) {
-            HStack(alignment: .firstTextBaseline) {
-                Text("标题")
-                    .font(.headline)
-                Spacer(minLength: 12)
-                characterCounter(
-                    editor.title.count,
-                    limit: ContentSubmissionPolicy.maximumTitleCharacters
-                )
-            }
+            if !compact { titleHeading }
 
             titleInput
                 .textFieldStyle(.plain)
@@ -288,20 +316,25 @@ struct ContentComposerView: View {
                         .stroke(Color(uiColor: .separator), lineWidth: 0.5)
                 }
                 .accessibilityLabel("帖子标题")
+            if compact { titleHeading }
         }
     }
 
-    private var bodySection: some View {
+    private var bodyHeading: some View {
+        HStack(alignment: .firstTextBaseline) {
+            Text("正文")
+                .font(.headline)
+            Spacer(minLength: 12)
+            characterCounter(
+                editor.bodyText.count,
+                limit: ContentSubmissionPolicy.maximumBodyCharacters
+            )
+        }
+    }
+
+    private func bodySection(height: CGFloat, compact: Bool) -> some View {
         VStack(alignment: .leading, spacing: 8) {
-            HStack(alignment: .firstTextBaseline) {
-                Text("正文")
-                    .font(.headline)
-                Spacer(minLength: 12)
-                characterCounter(
-                    editor.bodyText.count,
-                    limit: ContentSubmissionPolicy.maximumBodyCharacters
-                )
-            }
+            if !compact { bodyHeading }
 
             ZStack(alignment: .topLeading) {
                 if editor.bodyText.isEmpty {
@@ -318,7 +351,7 @@ struct ContentComposerView: View {
                     .scrollContentBackground(.hidden)
                     .padding(.horizontal, 8)
                     .padding(.vertical, 6)
-                    .frame(minHeight: max(editorMinimumHeight, 132))
+                    .frame(height: height)
                     .accessibilityLabel("正文内容")
             }
             .background(Color(uiColor: .secondarySystemGroupedBackground))
@@ -327,6 +360,7 @@ struct ContentComposerView: View {
                 RoundedRectangle(cornerRadius: 8, style: .continuous)
                     .stroke(Color(uiColor: .separator), lineWidth: 0.5)
             }
+            if compact { bodyHeading }
         }
     }
 
