@@ -16,7 +16,7 @@ struct ForumHubView: View {
     @State private var forumInput = ""
     @FocusState private var forumInputFocused: Bool
     @State private var navigationPath: [ForumHubNavigationRoute] = []
-    @State private var splitDetailPath: [ReaderSplitThreadRoute] = []
+    @State private var readerDetail = ReaderDetailState()
     @State private var requestGeneration = 0
     @State private var loadTask: Task<[Forum], Error>?
     @State private var statusTask: Task<[FollowedForumStatus], Error>?
@@ -29,9 +29,9 @@ struct ForumHubView: View {
         ReaderSplitLayout(
             account: account,
             navigationPath: $navigationPath,
-            detailPath: $splitDetailPath,
+            detail: $readerDetail,
             openThreadInDetail: { route in
-                splitDetailPath = [route]
+                readerDetail = ReaderDetailState(thread: route)
             },
             openThreadInCompact: { route in
                 openThreadFromForum(route)
@@ -276,7 +276,7 @@ struct ForumHubView: View {
             didLoadFollowed = false
             isLoadingFollowed = false
             navigationPath = []
-            splitDetailPath = []
+            readerDetail = ReaderDetailState()
             if let account {
                 Task { await loadFollowed(account: account) }
             }
@@ -406,15 +406,15 @@ struct ForumHubView: View {
         let bridged = ForumHubSplitDetailBridgePolicy.state(
             changingTo: sizeClass,
             navigationPath: navigationPath,
-            splitDetail: splitDetailPath.last
+            splitDetail: readerDetail.selectedThread
         )
         navigationPath = bridged.navigationPath
-        splitDetailPath = bridged.splitDetail.map { [$0] } ?? []
+        readerDetail = ReaderDetailState(thread: bridged.splitDetail)
     }
 
     private func openThreadFromForum(_ route: ReaderSplitThreadRoute) {
         if ReaderNavigationPolicy.usesStableColumns || readerLayoutClass == .regular {
-            splitDetailPath = [route]
+            readerDetail = ReaderDetailState(thread: route)
         } else {
             navigationPath.append(.thread(route))
         }

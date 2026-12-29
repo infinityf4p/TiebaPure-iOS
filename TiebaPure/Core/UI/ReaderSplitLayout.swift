@@ -136,6 +136,53 @@ struct ReaderSplitDetailPlaceholder: View {
     }
 }
 
+// Use one typed path inside the reader. Mixing an unbound detail stack
+// with per-screen presentation flags can pop two levels on a back swipe
+// and causes repeated layout work on older versions of SwiftUI.
+enum ReaderPage: Hashable {
+    case thread(ReaderSplitThreadRoute)
+    case user(UserSummary, sourceThreadID: Int64?)
+    case forum(ForumHubRoute)
+    case search(forum: ForumHubRoute?, keyword: String)
+
+    static let globalSearch = Self.search(forum: nil, keyword: "")
+}
+
+struct ReaderDetailState: Equatable {
+    private(set) var root: ReaderPage?
+    var path: [ReaderPage] = []
+
+    init(thread: ReaderSplitThreadRoute? = nil, showsSearch: Bool = false) {
+        root = thread.map(ReaderPage.thread)
+        if showsSearch { showSearch() }
+    }
+
+    var selectedThread: ReaderSplitThreadRoute? {
+        guard case let .thread(thread) = root else { return nil }
+        return thread
+    }
+
+    var showsGlobalSearch: Bool {
+        root == .globalSearch || path.contains(.globalSearch)
+    }
+
+    mutating func showSearch() {
+        if root == nil || root == .globalSearch {
+            root = .globalSearch
+            path = []
+        } else if let search = path.firstIndex(of: .globalSearch) {
+            path = Array(path.prefix(through: search))
+        } else {
+            path.append(.globalSearch)
+        }
+    }
+
+    mutating func returnToSource(from page: ReaderPage) {
+        guard path.last == page else { return }
+        path.removeLast()
+    }
+}
+
 /// The sidebar hosts the tab's list and its nested navigation. Keep the
 /// selected thread and search in the same detail hierarchy through each
 /// resize so the system can move the live view between displays.
@@ -144,8 +191,7 @@ struct ReaderSplitLayout<Route: Hashable, ListColumn: View>: View {
 
     let account: Account?
     @Binding private var navigationPath: [Route]
-    @Binding private var detailPath: [ReaderSplitThreadRoute]
-    @Binding private var showsSearch: Bool
+    @Binding private var detail: ReaderDetailState
     private let openThreadInDetail: (ReaderSplitThreadRoute) -> Void
     private let openThreadInCompact: (ReaderSplitThreadRoute) -> Void
     private let listColumn: () -> ListColumn
@@ -153,16 +199,14 @@ struct ReaderSplitLayout<Route: Hashable, ListColumn: View>: View {
     init(
         account: Account?,
         navigationPath: Binding<[Route]>,
-        detailPath: Binding<[ReaderSplitThreadRoute]>,
-        showsSearch: Binding<Bool> = .constant(false),
+        detail: Binding<ReaderDetailState>,
         openThreadInDetail: @escaping (ReaderSplitThreadRoute) -> Void,
         openThreadInCompact: @escaping (ReaderSplitThreadRoute) -> Void,
         @ViewBuilder listColumn: @escaping () -> ListColumn
     ) {
         self.account = account
         _navigationPath = navigationPath
-        _detailPath = detailPath
-        _showsSearch = showsSearch
+        _detail = detail
         self.openThreadInDetail = openThreadInDetail
         self.openThreadInCompact = openThreadInCompact
         self.listColumn = listColumn
@@ -188,11 +232,10 @@ struct ReaderSplitLayout<Route: Hashable, ListColumn: View>: View {
     @available(iOS 17.0, *)
     private var preferredColumn: Binding<NavigationSplitViewColumn> {
         Binding(
-            get: { detailPath.isEmpty && !showsSearch ? .sidebar : .detail },
+            get: { detail.root == nil ? .sidebar : .detail },
             set: { column in
-                guard column == .sidebar, !isSplit else { return }
-                showsSearch = false
-                detailPath = []
+                guard column == .sidebar, !isSplit, detail.path.isEmpty else { return }
+                detail = ReaderDetailState()
             }
         )
     }
@@ -210,21 +253,7 @@ struct ReaderSplitLayout<Route: Hashable, ListColumn: View>: View {
                     max: ReaderSplitColumnWidthPolicy.maximumWidth(containerWidth: width)
                 )
         } detail: {
-            NavigationStack {
-                adaptiveDetail
-                    .toolbar {
-                        if isSplit && (showsSearch || !detailPath.isEmpty) {
-                            ToolbarItem(placement: .topBarLeading) {
-                                Button {
-                                    if showsSearch { showsSearch = false } else { detailPath = [] }
-                                } label: {
-                                    Label("关闭详情", systemImage: "xmark")
-                                }
-                                .accessibilityIdentifier("reader-close-detail")
-                            }
-                        }
-                    }
-            }
+            detailStack
         }
         .navigationSplitViewStyle(.balanced)
         // A tall inner display can be regular yet too narrow for two columns.
@@ -232,33 +261,97 @@ struct ReaderSplitLayout<Route: Hashable, ListColumn: View>: View {
         .environment(\.horizontalSizeClass, readerLayoutClass)
     }
 
-    @ViewBuilder
-    private var adaptiveDetail: some View {
-        if let route = detailPath.last {
-            threadDestination(route)
-                .navigationDestination(isPresented: $showsSearch) { globalSearch }
-        } else if showsSearch {
-            globalSearch
-        } else {
-            ReaderSplitDetailPlaceholder()
+    private var detailStack: some View {
+        NavigationStack(path: $detail.path) {
+            Group {
+                if let root = detail.root {
+                    page(root)
+                } else {
+                    ReaderSplitDetailPlaceholder()
+                }
+            }
+            .navigationDestination(for: ReaderPage.self, destination: page)
+            .toolbar {
+                if isSplit && detail.root != nil {
+                    ToolbarItem(placement: .topBarLeading) {
+                        Button {
+                            detail = ReaderDetailState()
+                        } label: {
+                            Label("关闭详情", systemImage: "xmark")
+                        }
+                        .accessibilityIdentifier("reader-close-detail")
+                    }
+                }
+            }
         }
     }
 
-    private var globalSearch: some View {
-        SearchResultsView(account: account, scope: .global, initialKeyword: "")
+    @ViewBuilder
+    private func page(_ route: ReaderPage) -> some View {
+        switch route {
+        case let .thread(thread):
+            ThreadDetailView(
+                account: account,
+                threadID: thread.threadID,
+                forumID: thread.forumID,
+                initialPostID: thread.initialPostID,
+                initialDestination: thread.initialDestination,
+                ownThreadDeletionTarget: thread.ownThreadDeletionTarget,
+                mainPostFallback: thread.mainPostFallback,
+                openSearchInParent: { openSearch($0) },
+                openUserInParent: { detail.path.append(.user($0, sourceThreadID: thread.threadID)) },
+                openForumInParent: openForum
+            )
+            .id(thread)
+        case let .user(user, sourceThreadID):
+            UserProfileView(
+                account: account,
+                user: user,
+                sourceThreadID: sourceThreadID,
+                onReturnToSourceThread: { detail.returnToSource(from: route) },
+                openThreadInParent: openThread,
+                openForumInParent: openForum
+            )
+        case let .forum(forum):
+            ForumThreadsView(
+                account: account,
+                forum: forum.forum,
+                openThreadInParent: openThread,
+                openSearchInParent: { openSearch($0.scope, keyword: $0.keyword) },
+                openUserInParent: { detail.path.append(.user($0, sourceThreadID: nil)) }
+            )
+        case let .search(forum, keyword):
+            SearchResultsView(
+                account: account,
+                scope: forum.map { .forum($0.forum) } ?? .global,
+                initialKeyword: keyword,
+                openThreadInParent: {
+                    openThread(ReaderSplitThreadRoute(
+                        threadID: $0.threadID, forumID: $0.forumID, initialPostID: $0.postID
+                    ))
+                },
+                openForumInParent: openForum,
+                openUserInParent: { detail.path.append(.user($0, sourceThreadID: nil)) }
+            )
+        }
     }
 
-    private func threadDestination(_ route: ReaderSplitThreadRoute) -> some View {
-        ThreadDetailView(
-            account: account,
-            threadID: route.threadID,
-            forumID: route.forumID,
-            initialPostID: route.initialPostID,
-            initialDestination: route.initialDestination,
-            ownThreadDeletionTarget: route.ownThreadDeletionTarget,
-            mainPostFallback: route.mainPostFallback
-        )
-        .id(route)
+    private func openThread(_ route: ReaderSplitThreadRoute) {
+        detail.path.append(.thread(route))
+    }
+
+    private func openForum(_ forum: Forum) {
+        RecentForumStore.shared.save(forum)
+        detail.path.append(.forum(ForumHubRoute(forum: forum)))
+    }
+
+    private func openSearch(_ scope: SearchScope, keyword: String = "") {
+        switch scope {
+        case .global:
+            detail.path.append(.search(forum: nil, keyword: keyword))
+        case let .forum(forum):
+            detail.path.append(.search(forum: ForumHubRoute(forum: forum), keyword: keyword))
+        }
     }
 
     private func legacySplitNavigation(width: CGFloat) -> some View {
@@ -266,11 +359,7 @@ struct ReaderSplitLayout<Route: Hashable, ListColumn: View>: View {
             sidebar
                 .navigationSplitViewColumnWidth(ReaderSplitColumnWidthPolicy.preferredWidth(containerWidth: width))
         } detail: {
-            NavigationStack(path: $detailPath) {
-                ReaderSplitDetailPlaceholder()
-                    .navigationDestination(isPresented: $showsSearch) { globalSearch }
-                    .navigationDestination(for: ReaderSplitThreadRoute.self, destination: threadDestination)
-            }
+            detailStack
         }
         .navigationSplitViewStyle(.balanced)
     }
@@ -278,7 +367,7 @@ struct ReaderSplitLayout<Route: Hashable, ListColumn: View>: View {
     private var sidebar: some View {
         listStack
             .environment(\.isReaderSplitListColumn, isSplit)
-            .environment(\.readerSelectedThreadID, isSplit && !showsSearch ? detailPath.last?.threadID : nil)
+            .environment(\.readerSelectedThreadID, isSplit && !detail.showsGlobalSearch ? detail.selectedThread?.threadID : nil)
             .environment(\.readerSplitOpenThread, ReaderSplitOpenThreadAction(open: openThreadInDetail))
     }
 

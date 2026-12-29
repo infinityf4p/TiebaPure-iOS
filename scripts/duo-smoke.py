@@ -54,13 +54,26 @@ class DuoDriver:
         self.records = []
 
     def control(self, *args):
-        return json.loads(read(sys.executable, self.controller, "-d", self.device, *map(str, args)))
+        # During a hinge hand-off CoreSimulator briefly has no active screen.
+        # Only retry this specific transient state, never an assertion or a tap.
+        for attempt in range(3):
+            try:
+                response = read(sys.executable, self.controller, "-d", self.device,
+                                *map(str, args), stderr=subprocess.PIPE, timeout=65)
+                return json.loads(response)
+            except subprocess.CalledProcessError as exc:
+                print("Duo driver:", exc.stderr.strip(), file=sys.stderr)
+                if attempt == 2 or "no display is active" not in exc.stderr:
+                    raise
+                time.sleep(1 + attempt)
 
     def move(self, pose):
         if pose == "stay":
             return self.control("state")
         if pose == "half":
-            return self.control("half")
+            state = self.control("half")
+            require(45 <= state["hingeAngle"] <= 135, "Unexpected half-open position")
+            return state
         if pose == "cycle":
             for _ in range(2):
                 self.control("open")
@@ -74,6 +87,7 @@ class DuoDriver:
         state = self.control("rotate", orientation)
         screen = "cover" if hinge == "close" else "inner"
         require(state["activeScreen"] == screen, "Wrong display for " + pose)
+        require(state["orientation"] == orientation, "Wrong orientation for " + pose)
         return state
 
     def snapshot(self, pose, label):
@@ -97,7 +111,7 @@ class DuoDriver:
         start = time.monotonic()
         with subprocess.Popen(command, env=dict(os.environ, TEST_RUNNER_TIEBAPURE_DUO="1")) as test:
             while test.poll() is None:
-                if time.monotonic() - start > 4100:
+                if time.monotonic() - start > 4600:
                     test.terminate()
                     raise TimeoutError("Duo tests timed out")
                 for request in self.apps.glob("*/tmp/tiebapure-duo-*.pose"):
@@ -119,7 +133,11 @@ class DuoDriver:
                         tmp.replace(reply)
                 time.sleep(0.2)
             require(test.returncode == 0, f"Duo test exit {test.returncode}")
-        require(bool(self.records), "No pose requests from the UI tests")
+        names = {r["name"] for r in self.records}
+        expected = {"reader-repeated", "tabs-return", "movie-return", "search-return",
+                    "image-closed", "reply-return", "resolution-return", "large-qr-return",
+                    "hero-return", "profile-reader", "subposts-return", "reselect-return"}
+        require(expected <= names, f"Missing Duo checks: {sorted(expected - names)}")
 
 
 def exercise(device, folder):
@@ -128,10 +146,8 @@ def exercise(device, folder):
              "-destination", "platform=iOS Simulator,id=" + device,
              "-configuration", "Debug", "-derivedDataPath", str(derived), "-jobs", "3",
              "-parallel-testing-enabled", "NO", "-onlyUsePackageVersionsFromResolvedFile"]
-    sim("boot", device)
-    status = sim("bootstatus", device, "-b", timeout=620)
-    require("Data Migration Failed" not in status, "Simulator boot failed")
-    print("Duo ready", DEVICE)
+    # Keep the device fresh. A long first build can put a headless Duo's
+    # displays to sleep before the first test gets a chance to run.
     subprocess.run(xcode + ["-quiet", "build-for-testing"], check=True)
     app = derived / "Build/Products/Debug-iphonesimulator/TiebaPure.app"
     print("Simulator SDK", read("plutil", "-extract", "DTSDKName", "raw", app / "Info.plist"))
@@ -149,8 +165,16 @@ def exercise(device, folder):
         ui + "testDuoExpandsTheVisiblePreviewOnlyWhenItNeedsMorePixels",
         ui + "testDuoImageZoomAndPagingThroughFold",
         ui + "testDuoAccessibleReaderAndLogin",
+        ui + "testDuoExpandedHomeClosesThenRefreshes",
+        ui + "testDuoProfileAndSourceKeepTheirNavigationDepth",
+        ui + "testDuoSubpostSheetReturnsToTheSameThread",
+        ui + "testDuoMediaDismissalReturnsToTheScrolledThumbnail",
     ]
-    driver = DuoDriver(device, fetch_controller(folder))
+    controller = fetch_controller(folder)
+    status = sim("bootstatus", device, "-b", timeout=620)
+    require("Data Migration Failed" not in status, "Simulator boot failed")
+    print("Duo ready", DEVICE)
+    driver = DuoDriver(device, controller)
     driver.run(xcode + ["test-without-building"] + ["-only-testing:" + x for x in cases])
 
 

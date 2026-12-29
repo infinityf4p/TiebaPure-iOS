@@ -2020,6 +2020,12 @@ final class TiebaPureUITests: XCTestCase {
         XCTAssertFalse(app.buttons["超长昵称、深色模式和辅助功能字号"].exists)
     }
 
+    func testHomeTabReselectRetriesTheVisibleHotCategory() {
+        assertFailedHotCategoryRecovers { app in
+            rootTab("首页", in: app).tap()
+        }
+    }
+
     func testHotToolbarRefreshCanRecoverAFailedCategory() {
         assertFailedHotCategoryRecovers { app in
             app.buttons["home-refresh-button"].tap()
@@ -2119,6 +2125,38 @@ final class TiebaPureUITests: XCTestCase {
         XCTAssertTrue(topic.waitForExistence(timeout: 5))
         XCTAssertFalse(app.buttons["确定性主帖：回复筛选与媒体布局"].exists)
         XCTAssertTrue(app.buttons["超长昵称、深色模式和辅助功能字号"].exists)
+    }
+
+    func testHomeReselectAtTopRefreshesOnlyAfterReturningFromAnotherTab() {
+        let app = launchApp(scenario: "refreshUpdate", disableAnimations: false)
+        let first = app.buttons["确定性主帖：回复筛选与媒体布局"]
+        let updated = app.buttons["下拉刷新已更新"]
+        XCTAssertTrue(first.waitForExistence(timeout: 30))
+        rootTab("进吧", in: app).tap()
+        XCTAssertTrue(app.textFields["输入吧名"].waitForExistence(timeout: 10))
+        rootTab("首页", in: app).tap()
+        XCTAssertTrue(first.waitForExistence(timeout: 10))
+        XCTAssertFalse(updated.waitForExistence(timeout: 2))
+        rootTab("首页", in: app).tap()
+        XCTAssertTrue(updated.waitForExistence(timeout: 10))
+        XCTAssertTrue(updated.isHittable)
+    }
+
+    func testHomeTabAcceptsReselectionAcrossTheWholeButton() {
+        let app = launchApp(scenario: "refreshUpdate", disableAnimations: false)
+        let first = app.buttons["确定性主帖：回复筛选与媒体布局"]
+        let updated = app.buttons["下拉刷新已更新"]
+        XCTAssertTrue(first.waitForExistence(timeout: 25))
+        let home = rootTab("首页", in: app)
+        home.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.32)).tap()
+        XCTAssertTrue(updated.waitForExistence(timeout: 10))
+
+        let scroll = app.scrollViews["home-feed-scroll-view"]
+        scroll.swipeUp()
+        scroll.swipeUp()
+        XCTAssertFalse(updated.isHittable)
+        home.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.70)).tap()
+        XCTAssertTrue(waitForHittable(updated, expected: true, timeout: 8))
     }
 
     func testHomeTabReselectWithNormalAnimations() {
@@ -7436,6 +7474,112 @@ extension TiebaPureUITests {
                 XCTAssertTrue(app.buttons["reader-close-detail"].isHittable)
             }
         }
+    }
+
+    func testDuoExpandedHomeClosesThenRefreshes() throws {
+        try requireDuoDriver()
+        let app = launchApp(scenario: "refreshUpdate", disableAnimations: false)
+        try duo(app, .cover, "reselect-home")
+        try duo(app, .wide, "reselect-wide")
+        let empty = app.descendants(matching: .any)["split-detail-placeholder"]
+        let refreshed = app.buttons["下拉刷新已更新"]
+        let reader = app.scrollViews["thread-detail-scroll-view"]
+        XCTAssertTrue(empty.waitForExistence(timeout: 8))
+        openFirstThread(in: app)
+        XCTAssertTrue(reader.waitForExistence(timeout: 8))
+        try duo(app, .flipped, "reselect-flipped")
+        let close = app.buttons["reader-close-detail"]
+        XCTAssertTrue(close.isHittable)
+        close.tap()
+        XCTAssertTrue(empty.waitForExistence(timeout: 8))
+        openFirstThread(in: app)
+        XCTAssertTrue(reader.waitForExistence(timeout: 8))
+        let home = rootTab("首页", in: app)
+        XCTAssertTrue(home.isHittable)
+        home.tap()
+        XCTAssertTrue(empty.waitForExistence(timeout: 8))
+        XCTAssertFalse(refreshed.waitForExistence(timeout: 2))
+        home.tap()
+        XCTAssertTrue(refreshed.waitForExistence(timeout: 10))
+        XCTAssertTrue(refreshed.isHittable)
+        try duo(app, .stay, "reselect-updated")
+        try duo(app, .cover, "reselect-return")
+        XCTAssertTrue(refreshed.isHittable)
+        XCTAssertFalse(reader.exists)
+    }
+
+    func testDuoProfileAndSourceKeepTheirNavigationDepth() throws {
+        try requireDuoDriver()
+        let app = launchApp(disableAnimations: false)
+        try duo(app, .cover, "profile-home")
+        openFirstThread(in: app)
+        let author = app.buttons["thread-main-user-button"]
+        XCTAssertTrue(author.waitForExistence(timeout: 8))
+        author.tap()
+        let profile = app.descendants(matching: .any)["user-profile-screen"]
+        XCTAssertTrue(profile.waitForExistence(timeout: 8))
+        try duo(app, .wide, "profile-wide")
+        XCTAssertTrue(profile.exists)
+        try duo(app, .cover, "profile-folded")
+        let source = app.buttons["user-profile-thread-row-1001"]
+        XCTAssertTrue(scrollToHittable(source, in: app.scrollViews["user-profile-screen"]))
+        source.tap()
+        XCTAssertTrue(profile.waitForNonExistence(timeout: 8))
+        XCTAssertTrue(waitForHittable(author, expected: true, timeout: 8))
+        try duo(app, .stay, "profile-reader")
+        middleSwipeRight(in: app, y: 0.2)
+        XCTAssertTrue(app.scrollViews["thread-detail-scroll-view"].waitForNonExistence(timeout: 8))
+        XCTAssertTrue(app.buttons["home-search-button"].isHittable)
+    }
+
+    func testDuoSubpostSheetReturnsToTheSameThread() throws {
+        try requireDuoDriver()
+        let app = launchApp(scenario: "subpostReference", disableAnimations: false)
+        try duo(app, .cover, "subposts-home")
+        openFirstThread(in: app)
+        XCTAssertTrue(waitForElement(named: "查看全部4条回复", in: app, maxSwipes: 20))
+        app.buttons["查看全部4条回复"].tap()
+        let sheet = app.navigationBars["2楼的回复(4条)"]
+        XCTAssertTrue(sheet.waitForExistence(timeout: 8))
+        try duo(app, .wide, "subposts-wide")
+        XCTAssertTrue(sheet.exists)
+        try duo(app, .half, "subposts-half")
+        XCTAssertTrue(sheet.exists)
+        try duo(app, .cover, "subposts-return")
+        XCTAssertTrue(sheet.exists)
+        let author = app.buttons.matching(identifier: "thread-user-button-1").firstMatch
+        XCTAssertTrue(author.waitForExistence(timeout: 8))
+        author.tap()
+        let profile = app.descendants(matching: .any)["user-profile-screen"]
+        XCTAssertTrue(profile.waitForExistence(timeout: 8))
+        middleSwipeRight(in: app)
+        XCTAssertTrue(profile.waitForNonExistence(timeout: 8))
+        XCTAssertTrue(sheet.waitForExistence(timeout: 8))
+        subpostDismissSwipeRight(in: app)
+        XCTAssertTrue(sheet.waitForNonExistence(timeout: 8))
+        XCTAssertTrue(app.scrollViews["thread-detail-scroll-view"].exists)
+    }
+
+    func testDuoMediaDismissalReturnsToTheScrolledThumbnail() throws {
+        try requireDuoDriver()
+        let app = launchApp(scenario: "imageGesture", disableAnimations: false)
+        try duo(app, .cover, "hero-home")
+        let media = app.buttons["media-item-image-1004-1"]
+        XCTAssertTrue(revealBySwipingUp(media, in: app, maxSwipes: 8))
+        XCTAssertFalse(app.buttons["media-item-image-1001-1"].isHittable)
+        media.tap()
+        let pager = app.descendants(matching: .any)["full-screen-image-pager"]
+        XCTAssertTrue(pager.waitForExistence(timeout: 8))
+        try duo(app, .wide, "hero-preview")
+        XCTAssertTrue(pager.exists)
+        dismissFullScreenImageBySingleTap(in: app)
+        XCTAssertTrue(waitForHittable(media, expected: true, timeout: 8))
+        try duo(app, .stay, "hero-dismissed")
+        media.tap()
+        XCTAssertTrue(pager.waitForExistence(timeout: 8))
+        try duo(app, .cover, "hero-return")
+        dismissFullScreenImageBySingleTap(in: app)
+        XCTAssertTrue(waitForHittable(media, expected: true, timeout: 8))
     }
 
     func testDuoSearchSurvivesTypingAndSubmission() throws {
