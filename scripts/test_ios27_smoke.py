@@ -79,6 +79,22 @@ class SimulatorTests(unittest.TestCase):
             with self.assertRaises(subprocess.CalledProcessError):
                 driver.wait_for_display()
 
+    def test_hinge_and_rotation_validate_both_display_and_orientation(self):
+        driver = ci.DuoDriver("fixture", "cli", Path("."))
+        tall = {"orientation": "portrait", "activeScreen": "inner"}
+        wide = {"orientation": "landscape", "activeScreen": "inner"}
+        with patch.object(driver, "control", return_value=tall) as control:
+            self.assertEqual(driver.move("tall"), tall)
+            control.assert_called_once_with("open")
+        with patch.object(driver, "control", side_effect=[tall, wide]) as control:
+            self.assertEqual(driver.move("wide"), wide)
+            self.assertEqual([c.args for c in control.call_args_list], [("open",), ("rotate", "landscape")])
+        with patch.object(driver, "control", return_value=tall):
+            with self.assertRaisesRegex(RuntimeError, "Wrong display"):
+                driver.move("cover")
+            with self.assertRaisesRegex(RuntimeError, "Wrong orientation"):
+                driver.move("wide")
+
     def test_create_timeout_has_a_limit(self):
         with patch.object(ci, "sim", side_effect=subprocess.TimeoutExpired("create", 1)) as sim:
             with self.assertRaisesRegex(RuntimeError, "Unable to start"):

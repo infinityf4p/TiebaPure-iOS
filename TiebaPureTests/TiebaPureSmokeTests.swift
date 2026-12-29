@@ -5,6 +5,16 @@ import XCTest
 @testable import TiebaPure
 
 final class TiebaPureSmokeTests: XCTestCase {
+    func testReadingResumePreservesFloorWithoutTreatingLinksAsSavedPositions() {
+        let position = ThreadReadingPosition(threadID: 1001, postID: 4031, floor: 33, updatedAt: .distantPast)
+        let resume = ThreadPostTarget.resume(position)
+        let link = ThreadPostTarget.explicit(position.postID)
+        XCTAssertEqual(resume.postID, link.postID)
+        XCTAssertEqual(resume.restoredFloor, 33)
+        XCTAssertNil(link.restoredFloor)
+        XCTAssertNotEqual(resume, link)
+    }
+
     func testReaderNeedsTwoUsableColumnsAndEnoughVerticalSpace() {
         let supportsSplit = ReaderSplitColumnWidthPolicy.supportsSplit(in:)
         XCTAssertFalse(supportsSplit(CGSize(width: 932, height: 430)))

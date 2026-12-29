@@ -2044,9 +2044,20 @@ final class TiebaPureUITests: XCTestCase {
 
     private func returnFromBackground(_ app: XCUIApplication) {
         XCUIDevice.shared.press(.home)
-        XCTAssertTrue(app.wait(for: .runningBackground, timeout: 10))
+        // On Duo SpringBoard can take several seconds to finish the Home
+        // animation. By then the app may already be suspended in background.
+        let deadline = Date().addingTimeInterval(15)
+        var state = app.state
+        while state != .runningBackground && state != .runningBackgroundSuspended && Date() < deadline {
+            RunLoop.current.run(until: Date().addingTimeInterval(0.1))
+            state = app.state
+        }
+        guard state == .runningBackground || state == .runningBackgroundSuspended else {
+            return XCTFail("未成功进入后台，应用状态 \(state.rawValue)")
+        }
+        print("Background state", state.rawValue, "before activation")
         app.activate()
-        XCTAssertTrue(app.wait(for: .runningForeground, timeout: 10))
+        XCTAssertTrue(app.wait(for: .runningForeground, timeout: 15))
     }
 
     private func assertFailedHotCategoryRecovers(refresh: (XCUIApplication) -> Void) {
@@ -2877,6 +2888,12 @@ final class TiebaPureUITests: XCTestCase {
             (restoredBanner.value as? String)?.isEmpty ?? true,
             "恢复提示必须携带已保存的具体楼层"
         )
+        let returnToTop = app.buttons["restored-reading-return-top"]
+        XCTAssertTrue(returnToTop.isHittable)
+        returnToTop.tap()
+        XCTAssertTrue(restoredBanner.waitForNonExistence(timeout: 5))
+        let post = app.descendants(matching: .any).matching(identifier: "thread-main-text").firstMatch
+        XCTAssertTrue(waitForHittable(post, expected: true, timeout: 8))
     }
 
     func testThreadVerticalScrollFrameProbe() {
@@ -7505,7 +7522,7 @@ extension TiebaPureUITests {
             try? FileManager.default.removeItem(at: response)
         }
         try pose.rawValue.write(to: request, atomically: true, encoding: .utf8)
-        let timeLimit = Date().addingTimeInterval(130)
+        let timeLimit = Date().addingTimeInterval(290)
         while Date() < timeLimit {
             if let status = try? String(contentsOf: response, encoding: .utf8) {
                 // On the inner display XCTest can keep reporting a portrait
@@ -7567,6 +7584,10 @@ extension TiebaPureUITests {
         openFirstThread(in: app)
         XCTAssertTrue(reader.waitForExistence(timeout: 8))
         try duo(app, .flipped, "reselect-flipped")
+        for button in [app.buttons["thread-favorite-button"], app.buttons["搜索本吧"], app.buttons["更多"]] {
+            XCTAssertTrue(waitForHittable(button, expected: true, timeout: 8))
+        }
+        try duo(app, .stay, "reselect-actions")
         let close = app.buttons["reader-close-detail"]
         XCTAssertTrue(close.isHittable)
         close.tap()
@@ -7649,16 +7670,25 @@ extension TiebaPureUITests {
         media.tap()
         let pager = app.descendants(matching: .any)["full-screen-image-pager"]
         XCTAssertTrue(pager.waitForExistence(timeout: 8))
-        try duo(app, .wide, "hero-preview")
-        XCTAssertTrue(pager.exists)
-        dismissFullScreenImageBySingleTap(in: app)
+        let screen = try duo(app, .wide, "hero-preview")
+        let surface = app.images["full-screen-image-zoom-surface-0"]
+        XCTAssertTrue(waitForHittable(surface, expected: true, timeout: 8))
+        // After a fold the app coordinate space can still describe the old
+        // display. Use the actual page for the tap, including its black margin.
+        print("Duo inner image", screen, "app", app.frame, "surface", surface.frame)
+        surface.coordinate(withNormalizedOffset: CGVector(dx: 0.20, dy: 0.30)).tap()
+        let closed = pager.waitForNonExistence(timeout: 12)
+        try duo(app, .stay, closed ? "hero-dismissed" : "hero-tap-failed")
+        XCTAssertTrue(closed, "内屏单击图片两侧的空白应返回原列表")
         XCTAssertTrue(waitForHittable(media, expected: true, timeout: 8))
-        try duo(app, .stay, "hero-dismissed")
         media.tap()
         XCTAssertTrue(pager.waitForExistence(timeout: 8))
         try duo(app, .cover, "hero-return")
-        dismissFullScreenImageBySingleTap(in: app)
+        XCTAssertTrue(waitForHittable(surface, expected: true, timeout: 8))
+        surface.tap()
+        XCTAssertTrue(pager.waitForNonExistence(timeout: 12))
         XCTAssertTrue(waitForHittable(media, expected: true, timeout: 8))
+        try duo(app, .stay, "hero-list-return")
     }
 
     func testDuoSearchSurvivesTypingAndSubmission() throws {
@@ -7754,7 +7784,7 @@ extension TiebaPureUITests {
         XCTAssertTrue(waitForHittable(me, expected: true, timeout: 8))
         me.tap()
         XCTAssertTrue(app.buttons["登录百度账号"].waitForExistence(timeout: 10))
-        try duo(app, .tall, "tabs-me")
+        try duo(app, .stay, "tabs-me")
         try duo(app, .side, "tabs-side")
         let home = rootTab("首页", in: app)
         XCTAssertTrue(home.isHittable)

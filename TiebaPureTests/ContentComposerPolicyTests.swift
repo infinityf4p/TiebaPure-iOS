@@ -51,6 +51,64 @@ final class ContentComposerPolicyTests: XCTestCase {
         XCTAssertNil(route.draft)
     }
 
+    @MainActor
+    func testPhotoImportKeepsProgressAcrossSheetsAndAllowsRetryAfterCancellation() async throws {
+        let editor = ContentComposerEditor()
+        let image = ContentSubmissionImage(data: Data([7]), pixelWidth: 1, pixelHeight: 1)
+        let task = try XCTUnwrap(editor.importPhotos(count: 2, kind: .threadReply) { index in
+            if index == 0 { throw CancellationError() }
+            return image
+        })
+        XCTAssertEqual(editor.photoLoadProgress?.total, 2)
+        XCTAssertNil(editor.importPhotos(count: 1, kind: .threadReply) { _ in image })
+        await task.value
+        XCTAssertEqual(editor.attachments, [image])
+        XCTAssertNil(editor.photoLoadProgress)
+        XCTAssertNil(editor.attachmentErrorMessage)
+
+        let retry = try XCTUnwrap(editor.importPhotos(count: 1, kind: .threadReply) { _ in image })
+        await retry.value
+        XCTAssertEqual(editor.attachments.count, 2)
+        XCTAssertNil(editor.photoLoadProgress)
+    }
+
+    @MainActor
+    func testCancelledBatchAndClosedEditorNeverApplyPendingPhotos() async throws {
+        let image = ContentSubmissionImage(data: Data([8]), pixelWidth: 1, pixelHeight: 1)
+        var editor: ContentComposerEditor? = ContentComposerEditor()
+        let task = try XCTUnwrap(editor?.importPhotos(count: 1, kind: .threadReply) { _ in image })
+        task.cancel()
+        await task.value
+        XCTAssertNil(editor?.photoLoadProgress)
+        XCTAssertTrue(editor?.attachments.isEmpty == true)
+
+        let retry = try XCTUnwrap(editor?.importPhotos(count: 1, kind: .threadReply) { _ in image })
+        editor = nil
+        // The route was the only owner. Releasing it cancels the pending import.
+        XCTAssertTrue(retry.isCancelled)
+        await retry.value
+    }
+
+    @MainActor
+    func testPhotoImportRespectsCapacityAndClearsErrorOnNextSelection() async throws {
+        let editor = ContentComposerEditor()
+        let image = ContentSubmissionImage(data: Data([9]), pixelWidth: 1, pixelHeight: 1)
+        XCTAssertNil(editor.importPhotos(count: 1, kind: .newThread) { _ in image })
+        editor.attachments = Array(repeating: image, count: ContentSubmissionPolicy.maximumImages - 1)
+        let failed = try XCTUnwrap(editor.importPhotos(count: 4, kind: .threadReply) { index in
+            XCTAssertEqual(index, 0)
+            throw ContentSubmissionValidationError.invalidImage
+        })
+        XCTAssertEqual(editor.photoLoadProgress?.total, 1)
+        await failed.value
+        XCTAssertNotNil(editor.attachmentErrorMessage)
+        XCTAssertNil(editor.photoLoadProgress)
+        let retry = try XCTUnwrap(editor.importPhotos(count: 2, kind: .threadReply) { _ in image })
+        await retry.value
+        XCTAssertNil(editor.attachmentErrorMessage)
+        XCTAssertEqual(editor.attachments.count, ContentSubmissionPolicy.maximumImages)
+    }
+
     func testForumResolverUsesKnownIDAndRequiresForumName() {
         let known = Forum(
             id: 42,

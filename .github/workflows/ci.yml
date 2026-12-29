@@ -94,6 +94,7 @@ jobs:
             -only-testing:TiebaPureUITests/TiebaPureUITests/testForegroundBackgroundKeepsFixtureContent \
             -only-testing:TiebaPureUITests/TiebaPureUITests/testForegroundKeepsTheHotCategoryUntilManualRefresh \
             -only-testing:TiebaPureUITests/TiebaPureUITests/testHomeTabReselectWithNormalAnimations \
+            -only-testing:TiebaPureUITests/TiebaPureUITests/testScrollingThreadRecordsAndRestoresReadingPosition \
             -only-testing:TiebaPureUITests/TiebaPureUITests/testHomeTabReselectFromDetailOnlyReturnsToFeed \
             -only-testing:TiebaPureUITests/TiebaPureUITests/testHomeTabReselectFromSearchOnlyReturnsToFeed \
             -only-testing:TiebaPureUITests/TiebaPureUITests/testHomeTabReselectDuringInFlightRefreshReturnsToTop \

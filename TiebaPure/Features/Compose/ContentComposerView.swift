@@ -16,6 +16,59 @@ final class ContentComposerEditor: ObservableObject {
     @Published fileprivate var isSavingDraft = false
     @Published fileprivate var draftStatusMessage: String?
 
+    @Published private(set) var photoLoadProgress: (completed: Int, total: Int)?
+    @Published fileprivate(set) var attachmentErrorMessage: String?
+    private var photoLoadingTask: Task<Void, Never>?
+
+    deinit {
+        photoLoadingTask?.cancel()
+    }
+
+    // The route can outlive a sheet when the window changes size. Hold the
+    // import here so a new sheet sees the same progress and cannot start a
+    // second batch. A dismissed route must not be kept alive by its loader.
+    @discardableResult
+    func importPhotos(
+        count: Int,
+        kind: ContentSubmissionKind,
+        load: @escaping @MainActor (Int) async throws -> ContentSubmissionImage
+    ) -> Task<Void, Never>? {
+        let limit = ContentComposerPolicy.remainingImageSlots(currentCount: attachments.count, kind: kind)
+        let total = min(limit, count)
+        guard total > 0, photoLoadingTask == nil else { return nil }
+        attachmentErrorMessage = nil
+        photoLoadProgress = (0, total)
+        let task = Task { [weak self] in
+            defer {
+                self?.photoLoadingTask = nil
+                self?.photoLoadProgress = nil
+            }
+            var prepared: [ContentSubmissionImage] = []
+            var firstError: String?
+            for index in 0..<total {
+                guard !Task.isCancelled else { return }
+                do {
+                    prepared.append(try await load(index))
+                } catch is CancellationError {
+                    // The picker may cancel one item without cancelling the batch.
+                    if Task.isCancelled { return }
+                } catch {
+                    firstError = firstError ?? error.localizedDescription
+                }
+                self?.photoLoadProgress = (index + 1, total)
+            }
+            guard !Task.isCancelled, let self else { return }
+            let available = ContentComposerPolicy.remainingImageSlots(currentCount: attachments.count, kind: kind)
+            attachments.append(contentsOf: prepared.prefix(available))
+            attachmentErrorMessage = firstError
+            if !submissionState.didSucceed {
+                submissionState = .idle
+            }
+        }
+        photoLoadingTask = task
+        return task
+    }
+
     func restore(_ draft: ContentDraft?, kind: ContentSubmissionKind) {
         title = draft?.title ?? ""
         bodyText = draft?.body ?? ""
@@ -37,9 +90,6 @@ struct ContentComposerView: View {
 
     @ObservedObject private var editor: ContentComposerEditor
     @State private var photoSelection: [PhotosPickerItem] = []
-    @State private var photoLoadingTask: Task<Void, Never>?
-    @State private var photoLoadProgress: (completed: Int, total: Int)?
-    @State private var attachmentErrorMessage: String?
     @State private var showsEmoticons = false
     @State private var showsUnsavedChangesConfirmation = false
     @StateObject private var dismissalGate = ContentComposerDismissalGate()
@@ -89,7 +139,7 @@ struct ContentComposerView: View {
 
                     bodySection
 
-                    if editor.attachments.isEmpty == false || photoLoadProgress != nil {
+                    if editor.attachments.isEmpty == false || editor.photoLoadProgress != nil {
                         attachmentSection
                     }
 
@@ -154,9 +204,6 @@ struct ContentComposerView: View {
         }
         .compatibleOnChange(of: photoSelection) { _, newValue in
             preparePhotoSelection(newValue)
-        }
-        .onDisappear {
-            photoLoadingTask?.cancel()
         }
     }
 
@@ -250,7 +297,7 @@ struct ContentComposerView: View {
                         }
                     }
 
-                    if let progress = photoLoadProgress {
+                    if let progress = editor.photoLoadProgress {
                         VStack(spacing: 8) {
                             ProgressView()
                             Text("\(progress.completed)/\(progress.total)")
@@ -312,7 +359,7 @@ struct ContentComposerView: View {
     @ViewBuilder
     private var statusSection: some View {
         VStack(alignment: .leading, spacing: 8) {
-            if let attachmentErrorMessage {
+            if let attachmentErrorMessage = editor.attachmentErrorMessage {
                 ContentComposerStatusView(
                     message: attachmentErrorMessage,
                     systemImage: "photo.badge.exclamationmark",
@@ -424,7 +471,7 @@ struct ContentComposerView: View {
                     .padding(.horizontal, 8)
                     .contentShape(Rectangle())
             }
-            .disabled(isBusy || photoLoadProgress != nil)
+            .disabled(isBusy || editor.photoLoadProgress != nil)
             .accessibilityHint("还可添加 \(remaining) 张")
         } else {
             Label("图片", systemImage: "photo.on.rectangle.angled")
@@ -452,7 +499,7 @@ struct ContentComposerView: View {
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .disabled(isBusy || photoLoadProgress != nil)
+        .disabled(isBusy || editor.photoLoadProgress != nil)
         .accessibilityValue(showsEmoticons ? "已展开" : "已收起")
     }
 
@@ -481,7 +528,7 @@ struct ContentComposerView: View {
             }
         }
         .buttonStyle(.plain)
-        .disabled(isBusy || photoLoadProgress != nil)
+        .disabled(isBusy || editor.photoLoadProgress != nil)
     }
 
     private var currentRequest: ContentSubmissionRequest {
@@ -511,7 +558,7 @@ struct ContentComposerView: View {
 
     private var canSubmit: Bool {
         guard isBusy == false,
-              photoLoadProgress == nil,
+              editor.photoLoadProgress == nil,
               editor.submissionState.didSucceed == false else {
             return false
         }
@@ -522,7 +569,7 @@ struct ContentComposerView: View {
         if editor.submissionState.didSucceed {
             return "内容已发送"
         }
-        if photoLoadProgress != nil {
+        if editor.photoLoadProgress != nil {
             return "图片仍在处理中"
         }
         return ContentComposerPolicy.validationMessage(for: currentRequest) ?? "暂时无法发送"
@@ -577,7 +624,7 @@ struct ContentComposerView: View {
     }
 
     private func persistDraft(thenClose: Bool) {
-        guard let onSaveDraft, isBusy == false, photoLoadProgress == nil else { return }
+        guard let onSaveDraft, isBusy == false, editor.photoLoadProgress == nil else { return }
         let request = currentRequest
         editor.isSavingDraft = true
         editor.draftStatusMessage = nil
@@ -614,59 +661,22 @@ struct ContentComposerView: View {
     }
 
     private func preparePhotoSelection(_ selection: [PhotosPickerItem]) {
-        guard selection.isEmpty == false else { return }
-        photoLoadingTask?.cancel()
-
-        let remaining = ContentComposerPolicy.remainingImageSlots(
-            currentCount: editor.attachments.count,
-            kind: target.kind
-        )
-        let items = Array(selection.prefix(remaining))
+        guard !selection.isEmpty else { return }
         photoSelection = []
-        guard items.isEmpty == false else { return }
-
-        attachmentErrorMessage = nil
-        photoLoadProgress = (0, items.count)
-        photoLoadingTask = Task {
-            var prepared: [ContentSubmissionImage] = []
-            var firstErrorMessage: String?
-
-            for (index, item) in items.enumerated() {
-                guard Task.isCancelled == false else { return }
-                do {
-                    guard let data = try await item.loadTransferable(type: Data.self) else {
-                        throw ContentSubmissionValidationError.invalidImage
-                    }
-                    let image = try await Task.detached(priority: .userInitiated) {
-                        try ContentComposerImageDecoder.decode(data)
-                    }.value
-                    prepared.append(image)
-                } catch is CancellationError {
-                    return
-                } catch {
-                    firstErrorMessage = firstErrorMessage ?? error.localizedDescription
-                }
-                photoLoadProgress = (index + 1, items.count)
+        editor.importPhotos(count: selection.count, kind: target.kind) { index in
+            guard let data = try await selection[index].loadTransferable(type: Data.self) else {
+                throw ContentSubmissionValidationError.invalidImage
             }
-
-            guard Task.isCancelled == false else { return }
-            let available = ContentComposerPolicy.remainingImageSlots(
-                currentCount: editor.attachments.count,
-                kind: target.kind
-            )
-            editor.attachments.append(contentsOf: prepared.prefix(available))
-            attachmentErrorMessage = firstErrorMessage
-            photoLoadProgress = nil
-            photoLoadingTask = nil
-            if editor.submissionState.didSucceed == false {
-                editor.submissionState = .idle
-            }
+            try Task.checkCancellation()
+            return try await Task.detached(priority: .userInitiated) {
+                try ContentComposerImageDecoder.decode(data)
+            }.value
         }
     }
 
     private func removeAttachment(id: UUID) {
         editor.attachments.removeAll { $0.id == id }
-        attachmentErrorMessage = nil
+        editor.attachmentErrorMessage = nil
         if editor.submissionState.didSucceed == false {
             editor.submissionState = .idle
         }

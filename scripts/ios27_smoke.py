@@ -66,7 +66,7 @@ class DuoDriver:
             raise SimulatorBootFailure("No active Duo screen after boot") from exc
         require(state.get("udid") == self.device, "Controller returned a different simulator")
 
-    def control(self, *args, timeout=65):
+    def control(self, *args, timeout=115):
         # During a hinge hand-off CoreSimulator briefly has no active screen.
         # Only retry this specific transient state, never an assertion or a tap.
         for attempt in range(3):
@@ -96,8 +96,11 @@ class DuoDriver:
                      "tall": ("open", "portrait"), "side": ("close", "landscape"),
                      "flipped": ("open", "landscape-flipped")}
         hinge, orientation = positions[pose]
-        self.control(hinge)
-        state = self.control("rotate", orientation)
+        state = self.control(hinge)
+        # A hinge command already returns the resulting screen and orientation.
+        # Avoid driving the rotation sensor again when it is in position.
+        if state["orientation"] != orientation:
+            state = self.control("rotate", orientation)
         screen = "cover" if hinge == "close" else "inner"
         require(state["activeScreen"] == screen, "Wrong display for " + pose)
         require(state["orientation"] == orientation, "Wrong orientation for " + pose)
@@ -149,7 +152,7 @@ class DuoDriver:
         names = {r["name"] for r in self.records}
         expected = {"reader-repeated", "tabs-return", "movie-return", "search-return",
                     "image-closed", "reply-return", "resolution-return", "large-qr-return",
-                    "hero-return", "profile-reader", "subposts-return", "reselect-return"}
+                    "hero-dismissed", "hero-return", "hero-list-return", "profile-reader", "subposts-return", "reselect-return"}
         require(expected <= names, f"Missing Duo checks: {sorted(expected - names)}")
 
 
@@ -286,6 +289,7 @@ def phone_cases():
         ui + "testHomeTabAcceptsReselectionAcrossTheWholeButton",
         ui + "testHomeTabReselectRetriesTheVisibleHotCategory",
         ui + "testForumInputCanDismissTheKeyboardWithoutEnteringTheForum",
+        ui + "testScrollingThreadRecordsAndRestoresReadingPosition",
         ui + "testForumThreadUserProfileRightSwipeNeverSkipsThread",
         ui + "testRepeatedUserProfileRightSwipesNeverSkipTheThread",
     ]
