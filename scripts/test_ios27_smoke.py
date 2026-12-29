@@ -33,18 +33,51 @@ class SimulatorTests(unittest.TestCase):
         first = "AAAAAAAA-AAAA-AAAA-AAAA-AAAAAAAAAAAA"
         second = "BBBBBBBB-BBBB-BBBB-BBBB-BBBBBBBBBBBB"
         with patch.object(ci, "dispose") as dispose, patch.object(ci, "sim") as sim:
-            sim.side_effect = [first, "Data Migration Failed", second, "Finished"]
-            self.assertEqual(ci.new_device(ci.PHONE, ci.RUNTIME), second)
+            sim.side_effect = [first, "", "Data Migration Failed", second, "", "Finished"]
+            self.assertEqual(ci.new_device(ci.PHONE, ci.RUNTIME), (second, None))
             dispose.assert_called_once_with(first)
             self.assertEqual([c.args[0] for c in sim.call_args_list],
-                             ["create", "bootstatus", "create", "bootstatus"])
+                             ["create", "boot", "bootstatus"] * 2)
 
     def test_no_second_simulator_when_the_first_cannot_be_removed(self):
         with patch.object(ci, "dispose", return_value=False), patch.object(ci, "sim") as sim:
-            sim.side_effect = ["AAAAAAAA-AAAA-AAAA-AAAA-AAAAAAAAAAAA", "Data Migration Failed"]
+            sim.side_effect = ["AAAAAAAA-AAAA-AAAA-AAAA-AAAAAAAAAAAA", "", "Data Migration Failed"]
             with self.assertRaises(ci.SimulatorBootFailure):
-                ci.new_device(ci.DUO, ci.RUNTIME)
-            self.assertEqual(sim.call_count, 2)
+                ci.new_device(ci.PHONE, ci.RUNTIME)
+            self.assertEqual(sim.call_count, 3)
+
+    def test_duo_path_is_resolved_before_boot_for_the_targeted_device(self):
+        device = "AAAAAAAA-AAAA-AAAA-AAAA-AAAAAAAAAAAA"
+        devices = {ci.RUNTIME: [{"udid": device, "dataPath": "/a/b/data"}]}
+        with patch.object(ci, "sim") as sim:
+            sim.side_effect = [device, ci.json.dumps({"devices": devices}), "",
+                               "Device already booted, nothing to do."]
+            self.assertEqual(ci.new_device(ci.DUO, ci.RUNTIME), (device, Path("/a/b/data")))
+            self.assertEqual(sim.call_args_list[1].args, ("list", "devices", device, "-j"))
+            self.assertEqual(sim.call_args_list[2].args, ("boot", device))
+
+    def test_boot_wait_is_bounded_and_skipped_for_idle_machines(self):
+        with patch.object(ci.os, "cpu_count", return_value=3), patch.object(ci.time, "sleep") as sleep, \
+                patch.object(ci.time, "monotonic", side_effect=[0, 0, 0, 20]), \
+                patch.object(ci.os, "getloadavg", side_effect=[(1,), (98,), (61,)]):
+            ci.wait_for_host()
+            sleep.assert_not_called()
+            ci.wait_for_host(20)
+            sleep.assert_called_once_with(20)
+
+    def test_only_display_startup_problems_trigger_handoff(self):
+        driver = ci.DuoDriver("fixture", "cli", Path("."))
+        with patch.object(driver, "control") as control:
+            control.return_value = {"udid": "fixture"}
+            driver.wait_for_display()
+            for exc in (subprocess.TimeoutExpired("state", 1),
+                        subprocess.CalledProcessError(1, "state", stderr="no display is active")):
+                control.side_effect = exc
+                with self.assertRaises(ci.SimulatorBootFailure):
+                    driver.wait_for_display()
+            control.side_effect = subprocess.CalledProcessError(1, "state", stderr="controller failed")
+            with self.assertRaises(subprocess.CalledProcessError):
+                driver.wait_for_display()
 
     def test_create_timeout_has_a_limit(self):
         with patch.object(ci, "sim", side_effect=subprocess.TimeoutExpired("create", 1)) as sim:

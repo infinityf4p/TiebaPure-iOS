@@ -47,21 +47,32 @@ def fetch_controller(folder):
 
 class DuoDriver:
     """Receive pose requests from the UI test runner of this new simulator."""
-    def __init__(self, device, controller):
+    def __init__(self, device, controller, data):
         self.device = device
         self.controller = controller
-        devices = json.loads(sim("list", "devices", "-j"))["devices"]
-        data = next(d["dataPath"] for group in devices.values() for d in group if d["udid"] == device)
-        self.apps = Path(data) / "Containers/Data/Application"
+        self.apps = data / "Containers/Data/Application"
         self.records = []
 
-    def control(self, *args):
+    def wait_for_display(self):
+        # bootstatus can finish before CoreSimulator and the display service
+        # answer requests. Only startup can transfer to another runner.
+        try:
+            state = self.control("state", timeout=210)
+        except subprocess.TimeoutExpired as exc:
+            raise SimulatorBootFailure("Duo display service did not respond") from exc
+        except subprocess.CalledProcessError as exc:
+            if "no display is active" not in exc.stderr:
+                raise
+            raise SimulatorBootFailure("No active Duo screen after boot") from exc
+        require(state.get("udid") == self.device, "Controller returned a different simulator")
+
+    def control(self, *args, timeout=65):
         # During a hinge hand-off CoreSimulator briefly has no active screen.
         # Only retry this specific transient state, never an assertion or a tap.
         for attempt in range(3):
             try:
                 response = read(sys.executable, self.controller, "-d", self.device,
-                                *map(str, args), stderr=subprocess.PIPE, timeout=65)
+                                *map(str, args), stderr=subprocess.PIPE, timeout=timeout)
                 return json.loads(response)
             except subprocess.CalledProcessError as exc:
                 print("Duo driver:", exc.stderr.strip(), file=sys.stderr)
@@ -175,6 +186,18 @@ def runtime_for(state, model, runtime=RUNTIME):
     return sorted(compatible, reverse=True)[0]
 
 
+def wait_for_host(seconds=240):
+    # xcode-27 can still be mounting runtimes after simctl list returns.
+    # Avoid overlapping that burst with data migration (runner-images#15553).
+    deadline = time.monotonic() + seconds
+    while (load := os.getloadavg())[0] > 4 * (os.cpu_count() or 3):
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            break
+        print("Waiting for host before first boot", load)
+        time.sleep(min(30, remaining))
+
+
 def new_device(model, runtime):
     # A migration failure can be reported alongside a successful exit code.
     # Only boot failures get a fresh device. Never repeat test assertions.
@@ -185,10 +208,18 @@ def new_device(model, runtime):
             name = "TiebaPure Duo CI" if model == DUO else "TiebaPure Phone CI"
             device = sim("create", name, model, runtime, timeout=150)
             require(re.fullmatch(r"[A-F0-9-]{36}", device), "Bad simctl device ID")
+            data = None
+            if model == DUO:
+                # Locate only this fixture container before migration starts.
+                groups = json.loads(sim("list", "devices", device, "-j"))["devices"]
+                item, = [d for group in groups.values() for d in group if d["udid"] == device]
+                data = Path(item["dataPath"])
+            sim("boot", device, timeout=150)
             status = sim("bootstatus", device, "-b", timeout=600)
             print(status[-500:], "load", os.getloadavg())
-            if "data migration failed" not in status.lower():
-                return device
+            ready = status.endswith("Finished") or "Device already booted" in status
+            if ready and "data migration failed" not in status.lower():
+                return device, data
         except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as exc:
             print("Simulator boot error", str(exc)[:250])
         if device and not dispose(device):
@@ -270,15 +301,19 @@ def exercise(model, runtime, folder):
     cases = duo_cases() if duo else phone_cases()
     controller = fetch_controller(folder) if duo else None
     results = folder / "Test.xcresult"
-    device = new_device(model, runtime)
+    wait_for_host()
+    device, data = new_device(model, runtime)
     try:
+        driver = DuoDriver(device, controller, data) if duo else None
+        if driver:
+            driver.wait_for_display()
         print("Testing", runtime, model, device)
         command = xcode + [
             "-destination", "platform=iOS Simulator,id=" + device, "-destination-timeout", "240",
             "-resultBundlePath", str(results), "test-without-building",
         ] + ["-only-testing:" + x for x in cases]
-        if duo:
-            DuoDriver(device, controller).run(command)
+        if driver:
+            driver.run(command)
         else:
             subprocess.run(command, check=True, timeout=2100)
         report = read("xcrun", "xcresulttool", "get", "test-results", "tests", "--path", results)
