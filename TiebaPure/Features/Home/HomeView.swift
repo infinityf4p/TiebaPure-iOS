@@ -58,6 +58,7 @@ struct HomeView: View {
             foldNavigationForSizeClassChange(to: sizeClass)
         }
         .onChange(of: refreshToken) { _ in
+            qaHomeEvent("Home token changed, stack=\(navigationPath.count) search=\(showsSplitSearch) detail=\(splitDetailPath.count)")
             // Observe outside the feed's navigation destination so reselecting
             // Home also works while a detail or search view covers the list.
             if navigationPath.isEmpty == false || showsSplitSearch
@@ -77,6 +78,7 @@ struct HomeView: View {
     }
 
     private func refreshFromTop() {
+        qaHomeEvent("Refresh from top \(feedSegment)")
         requestScrollToTopForVisibleSegment()
         requestRefreshForVisibleSegment()
     }
@@ -661,6 +663,7 @@ struct HomeView: View {
     }
 
     private func reload() async {
+        qaHomeEvent("Reload")
         loadTask?.cancel()
         requestGeneration += 1
         let generation = requestGeneration

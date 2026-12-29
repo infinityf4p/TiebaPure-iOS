@@ -2121,6 +2121,27 @@ final class TiebaPureUITests: XCTestCase {
         XCTAssertTrue(app.buttons["超长昵称、深色模式和辅助功能字号"].exists)
     }
 
+    func testOrdinaryHomeReselectUsesTheRealTab() {
+        let app = launchApp(scenario: "refreshUpdate", disableAnimations: false)
+        XCTAssertTrue(threadRows(in: app).firstMatch.waitForExistence(timeout: 30))
+        let home = rootTab("首页", in: app)
+        print("QA Home", app.frame, home.frame, home.label, home.identifier, home.isSelected)
+        attachScreenshot(named: "fixture-home-before")
+        let update = app.buttons["下拉刷新已更新"]
+        XCTAssertFalse(update.exists)
+        home.tap()
+        let succeeded = update.waitForExistence(timeout: 10)
+        attachScreenshot(named: "fixture-home-after")
+        if !succeeded {
+            let refresh = app.buttons["home-refresh-button"]
+            if refresh.isHittable {
+                refresh.tap()
+                print("QA Toolbar refresh works",update.waitForExistence(timeout: 8))
+            }
+        }
+        XCTAssertTrue(succeeded, "点已选中的首页标签应实际刷新")
+    }
+
     func testHomeTabReselectWithNormalAnimations() {
         let app = launchApp(scenario: "refreshUpdate", disableAnimations: false)
         let scrollView = app.scrollViews["home-feed-scroll-view"]

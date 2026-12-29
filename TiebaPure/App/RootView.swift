@@ -286,6 +286,20 @@ struct ExternalRouteView: View {
     }
 }
 
+@MainActor
+func qaHomeEvent(_ event: String) {
+    guard ProcessInfo.processInfo.arguments.contains("UITEST_USE_FIXTURES") else { return }
+    let url = FileManager.default.temporaryDirectory.appendingPathComponent("tiebapure-qa-tabs.txt")
+    let line = "\(ProcessInfo.processInfo.processIdentifier) \(event)\n"
+    if let file = try? FileHandle(forWritingTo: url) {
+        defer { try? file.close() }
+        _ = try? file.seekToEnd()
+        try? file.write(contentsOf: Data(line.utf8))
+    } else {
+        try? Data(line.utf8).write(to: url)
+    }
+}
+
 private struct MainTabView: View {
     let account: Account?
     @State private var selectedTab: RootTab = .home
@@ -315,6 +329,7 @@ private struct MainTabView: View {
         }
         .background(
             TabSelectionObserver {
+                qaHomeEvent("Root refresh token, selected \(selectedTab)")
                 homeRefreshToken += 1
             }
         )
@@ -363,6 +378,7 @@ private struct MainTabView: View {
         Binding(
             get: { selectedTab },
             set: { newValue in
+                qaHomeEvent("Binding old=\(selectedTab) new=\(newValue)")
                 selectedTab = newValue
             }
         )
@@ -426,6 +442,7 @@ struct TabSelectionObserver: UIViewControllerRepresentable {
             ) else {
                 return
             }
+            qaHomeEvent("Controller found \(type(of: tabBarController))")
             coordinator.attach(to: tabBarController)
             DispatchQueue.main.async { [weak self] in
                 guard let self, self.isObservationActive else { return }
@@ -475,6 +492,7 @@ struct TabSelectionObserver: UIViewControllerRepresentable {
                 return
             }
             detach()
+            qaHomeEvent("Attaching, count=\(tabBarController.viewControllers?.count ?? -1), selected=\(tabBarController.selectedIndex), owner=\(String(describing: tabBarController.delegate.map { type(of: $0) }))")
             previousDelegate = tabBarController.delegate
             observedController = tabBarController
             tabBarController.delegate = self
@@ -492,6 +510,7 @@ struct TabSelectionObserver: UIViewControllerRepresentable {
             _ tabBarController: UITabBarController,
             shouldSelect viewController: UIViewController
         ) -> Bool {
+            qaHomeEvent("Should select first=\(tabBarController.viewControllers?.first === viewController) repeated=\(tabBarController.selectedViewController === viewController) index=\(tabBarController.selectedIndex)")
             if tabBarController.selectedViewController === viewController,
                tabBarController.viewControllers?.first === viewController {
                 // Home owns both returning to its root and refreshing. Letting
@@ -510,10 +529,14 @@ struct TabSelectionObserver: UIViewControllerRepresentable {
             _ tabBarController: UITabBarController,
             didSelect viewController: UIViewController
         ) {
+            qaHomeEvent("didSelect viewController")
             previousDelegate?.tabBarController?(tabBarController, didSelect: viewController)
         }
 
         override func responds(to aSelector: Selector!) -> Bool {
+            if Thread.isMainThread, NSStringFromSelector(aSelector).lowercased().contains("select") {
+                MainActor.assumeIsolated { qaHomeEvent("responds \(NSStringFromSelector(aSelector))") }
+            }
             if super.responds(to: aSelector) { return true }
             guard Thread.isMainThread else { return false }
             return MainActor.assumeIsolated { previousDelegate?.responds(to: aSelector) == true }
@@ -522,6 +545,7 @@ struct TabSelectionObserver: UIViewControllerRepresentable {
         override func forwardingTarget(for aSelector: Selector!) -> Any? {
             if Thread.isMainThread, let delegate = MainActor.assumeIsolated({ previousDelegate }),
                delegate.responds(to: aSelector) {
+                MainActor.assumeIsolated { qaHomeEvent("forward \(NSStringFromSelector(aSelector))") }
                 return delegate
             }
             return super.forwardingTarget(for: aSelector)
