@@ -2874,18 +2874,42 @@ final class TiebaPureUITests: XCTestCase {
         XCTAssertFalse(app.descendants(matching: .any)["thread-favorite-row-1004"].exists)
     }
 
+    private func openAccountLoginFixture(
+        in app: XCUIApplication,
+        file: StaticString = #filePath,
+        line: UInt = #line
+    ) -> XCUIElement? {
+        rootTab("我的", in: app).tap()
+        let login = app.buttons["登录百度账号"]
+        guard login.waitForExistence(timeout: 8) else {
+            XCTFail("缺少登录入口", file: file, line: line)
+            return nil
+        }
+        login.tap()
+
+        let account = app.segmentedControls.buttons["账号登录"]
+        guard account.waitForExistence(timeout: 8), account.isSelected else {
+            XCTFail("登录面板应默认选中账号登录", file: file, line: line)
+            return nil
+        }
+
+        // On a fresh simulator WebKit starts a process and installs fixture
+        // cookies before loading the local page. Only that first load gets
+        // a separate deadline. Retries still use the normal interaction limit.
+        let action = app.links["跳过设置密码"]
+        guard waitForHittable(action, expected: true, timeout: 20) else {
+            XCTFail("账号登录面板已打开，但 WebKit 登录样本无法点击", file: file, line: line)
+            return nil
+        }
+        return action
+    }
+
     func testFailedValidationCanRestartLoginInTheSameSheet() {
         let app = launchApp(
             scenario: "loginFailureOnce",
             additionalArguments: ["UITEST_LOGIN_REDIRECT_FIXTURE"]
         )
-        rootTab("我的", in: app).tap()
-        let login = app.buttons["登录百度账号"]
-        guard login.waitForExistence(timeout: 8) else { return XCTFail("缺少登录入口") }
-        login.tap()
-
-        let skipPassword = app.links["跳过设置密码"]
-        guard skipPassword.waitForExistence(timeout: 8) else { return XCTFail("未加载登录样本") }
+        guard let skipPassword = openAccountLoginFixture(in: app) else { return }
         skipPassword.tap()
         let alert = app.alerts["登录失败"]
         XCTAssertTrue(alert.waitForExistence(timeout: 8))
@@ -2966,11 +2990,8 @@ final class TiebaPureUITests: XCTestCase {
             scenario: "loginFailureOnce",
             additionalArguments: ["UITEST_LOGIN_REDIRECT_FIXTURE"]
         )
-        rootTab("我的", in: app).tap()
-        app.buttons["登录百度账号"].tap()
-        let account = app.links["跳过设置密码"]
+        guard let account = openAccountLoginFixture(in: app) else { return }
         let qr = app.buttons["模拟扫码确认"]
-        guard account.waitForExistence(timeout: 8) else { return XCTFail("默认应打开账号登录") }
         XCTAssertFalse(app.buttons["刷新二维码"].exists)
         app.segmentedControls.buttons["扫码登录"].tap()
         guard qr.waitForExistence(timeout: 8) else { return XCTFail("未打开扫码页") }
@@ -2997,13 +3018,7 @@ final class TiebaPureUITests: XCTestCase {
     func testVerifiedLoginSkipPasswordStaysInAppAndPublishesAccount() {
         let app = launchApp(additionalArguments: ["UITEST_LOGIN_REDIRECT_FIXTURE"])
 
-        rootTab("我的", in: app).tap()
-        let loginButton = app.buttons["登录百度账号"]
-        XCTAssertTrue(loginButton.waitForExistence(timeout: 8))
-        loginButton.tap()
-
-        let skipPassword = app.links["跳过设置密码"]
-        XCTAssertTrue(skipPassword.waitForExistence(timeout: 8))
+        guard let skipPassword = openAccountLoginFixture(in: app) else { return }
         XCTAssertFalse(app.alerts["登录失败"].exists)
         skipPassword.tap()
 
