@@ -7918,9 +7918,11 @@ extension TiebaPureUITests {
         controls[1].tap()
         let close = app.buttons["收起表情"]
         let face = app.buttons["content-composer-emoticon-image_emoticon1"]
+        // With Reduce Motion the panel appears before UIKit finishes
+        // withdrawing its keyboard from the accessibility hierarchy.
+        XCTAssertTrue(app.keyboards.firstMatch.waitForNonExistence(timeout: 5))
         XCTAssertTrue(waitForHittable(close, expected: true, timeout: 8))
         XCTAssertTrue(waitForHittable(face, expected: true, timeout: 8))
-        XCTAssertFalse(app.keyboards.firstMatch.exists)
         XCTAssertEqual(editor.value as? String, "中文")
         face.tap()
         XCTAssertTrue(waitForValueContaining("中文 #(呵呵)", on: editor, timeout: 5))

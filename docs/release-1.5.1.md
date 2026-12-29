@@ -31,5 +31,5 @@
 ## 验证范围
 
 - 常规构建使用 Xcode 26.6，iOS 27 和 Duo 测试使用 Xcode 27.3。用 1.5.0 原代码在 iOS 27.2 [复现首页问题](https://github.com/infinityf4p/TiebaPure-iOS/actions/runs/52469393832)，再用两种 iPhone [核对修复结果](https://github.com/infinityf4p/TiebaPure-iOS/actions/runs/52468380991)。
-- Duo 适配来自 [#93](https://github.com/infinityf4p/TiebaPure-iOS/issues/93) 的反馈。测试覆盖内外屏切换、双向横屏、半开和连续开合。另用 iPad mini 转屏验证编辑时的光标、表情和图片草稿，用 iPhone SE 验证大字号及减弱动态效果。
+- Duo 适配来自 [#93](https://github.com/infinityf4p/TiebaPure-iOS/issues/93) 的反馈。[iOS 27.1 上的 17 项检查全部通过](https://github.com/infinityf4p/TiebaPure-iOS/actions/runs/52604389633)，覆盖内外屏切换、双向横屏、半开、连续开合、视频暂停和返回前台。另用 iPad mini 转屏验证编辑时的光标、表情和图片草稿，用 iPhone 13 mini 和 iPhone SE 验证小屏大字号，并在 SE 上开启减弱动态效果。
 - 界面回归使用模拟数据，公开帖子以访客身份读取。没有在 Duo 真机、iOS 16.6.1 或巨魔环境运行。
