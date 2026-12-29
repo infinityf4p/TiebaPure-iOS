@@ -1624,7 +1624,45 @@ final class TiebaPureUITests: XCTestCase {
         let riskAlert = app.alerts["实验性发布功能"]
         XCTAssertTrue(riskAlert.waitForExistence(timeout: 8))
         riskAlert.buttons["了解并继续"].tap()
+        XCTAssertTrue(riskAlert.waitForNonExistence(timeout: 8))
         return newThreadButton
+    }
+
+    func testComposerPaddingTransfersFocusBetweenTitleAndBody() throws {
+        let app = launchApp(
+            account: "loggedIn",
+            additionalArguments: ["UITEST_RESET_CONTENT_SUBMISSION"]
+        )
+        beginNewThreadInFollowedForum(app)
+        let title = app.textFields["帖子标题"]
+        let body = app.textViews["正文内容"]
+        let appFrame = app.frame
+        func tap(x: CGFloat, y: CGFloat) {
+            app.coordinate(withNormalizedOffset: .zero).withOffset(
+                CGVector(dx: x - appFrame.minX, dy: y - appFrame.minY)
+            ).tap()
+        }
+        func tapTitleEdge(_ direction: CGFloat) throws {
+            let frame = try XCTUnwrap(waitForStableFrame(of: title, consecutiveSamples: 3))
+            // The painted title is at least 44 points tall. Tap within that
+            // area, outside the single line of text at the default font size.
+            tap(x: frame.midX, y: frame.midY + direction * 18)
+        }
+        try tapTitleEdge(-1)
+        title.typeText("标题")
+        XCTAssertEqual(title.value as? String, "标题")
+        let frame = try XCTUnwrap(waitForStableFrame(of: body, consecutiveSamples: 3))
+        // Keep this tap in the first visible line on short portrait screens.
+        tap(x: frame.minX - 4, y: min(frame.midY, frame.minY + 22))
+        body.typeText("正文")
+        XCTAssertEqual(body.value as? String, "正文")
+        try tapTitleEdge(1)
+        title.typeText("新")
+        XCTAssertEqual(body.value as? String, "正文")
+        let updated = try XCTUnwrap(title.value as? String)
+        XCTAssertEqual(updated.count, 3)
+        XCTAssertEqual(updated.replacingOccurrences(of: "新", with: ""), "标题")
+        attachScreenshot(named: "fixture-composer-padded-edges")
     }
 
     func testComposerKeepsChineseTextAcrossRapidTypingAndClearing() {
@@ -1636,7 +1674,8 @@ final class TiebaPureUITests: XCTestCase {
         let title = app.textFields["帖子标题"]
         let body = app.textViews["正文内容"]
         for (field, finalText) in [(title, "标题仍可编辑"), (body, "正文仍可编辑")] {
-            XCTAssertTrue(field.waitForExistence(timeout: 8))
+            XCTAssertNotNil(waitForStableFrame(of: field, consecutiveSamples: 3))
+            XCTAssertTrue(waitForHittable(field, expected: true, timeout: 8))
             field.tap()
             // An empty editor and a shortening selection both exercise the
             // update order. Send each burst without waiting between keys.
@@ -5551,11 +5590,21 @@ final class TiebaPureUITests: XCTestCase {
             }
             return nil
         }
-        func pauseControl() -> XCUICoordinate? {
-            guard let root = try? app.snapshot(), let frame = pauseFrame(in: root) else { return nil }
-            return app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(
-                dx: frame.midX - root.frame.minX, dy: frame.midY - root.frame.minY
-            ))
+        func pauseControl(afterReveal: Bool = false) -> XCUICoordinate? {
+            // The first snapshot after showing the controls can precede
+            // AVKit's accessibility update. Wait for Pause before tapping
+            // the video again, which would otherwise hide the controls.
+            let deadline = Date().addingTimeInterval(afterReveal ? 2.5 : 0)
+            repeat {
+                if let root = try? app.snapshot(), let frame = pauseFrame(in: root) {
+                    return app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(
+                        dx: frame.midX - root.frame.minX, dy: frame.midY - root.frame.minY
+                    ))
+                }
+                if Date() >= deadline { break }
+                RunLoop.current.run(until: Date().addingTimeInterval(0.12))
+            } while Date() < deadline
+            return nil
         }
         let play = playerButton(["Play", "播放"], in: app)
         var paused = false
@@ -5563,7 +5612,7 @@ final class TiebaPureUITests: XCTestCase {
             var control = pauseControl()
             if control == nil {
                 player.coordinate(withNormalizedOffset: CGVector(dx: 0.52, dy: 0.32)).tap()
-                control = pauseControl()
+                control = pauseControl(afterReveal: true)
             }
             guard let control else { continue }
             control.tap()
@@ -7038,23 +7087,22 @@ final class TiebaPureUITests: XCTestCase {
         tolerance: CGFloat = 0.5,
         matching matches: (CGRect) -> Bool = { _ in true }
     ) -> CGRect? {
-        // A frame read may take 0.5–0.75 seconds on a busy GitHub runner because
-        // it requires an accessibility snapshot. Keep the requested timeout as
-        // a lower bound, while scaling the sampling budget with the unchanged
-        // consecutive-sample requirement.
-        let effectiveTimeout = max(
-            timeout,
-            TimeInterval(max(consecutiveSamples, 1)) * 2
-        )
+        // On a loaded simulator just two AX snapshots can take over 20 s.
+        // Allow one bounded sampling window, without relaxing the number of
+        // consecutive matching frames or the caller's geometry checks.
+        let effectiveTimeout = max(timeout, TimeInterval(max(consecutiveSamples, 1)) * 2)
         guard element.waitForExistence(timeout: effectiveTimeout) else {
             return nil
         }
 
         let deadline = Date().addingTimeInterval(effectiveTimeout)
+        let snapshotDeadline = deadline.addingTimeInterval(60)
         var previousFrame: CGRect?
         var stableSamples = 0
+        var samples = 0
 
-        while Date() < deadline {
+        while Date() < deadline || (samples < consecutiveSamples && Date() < snapshotDeadline) {
+            samples += 1
             // Reading `exists` and `frame` separately forces two accessibility
             // snapshots per sample. A non-renderable frame is sufficient to
             // detect a temporarily missing/replaced element with one snapshot.

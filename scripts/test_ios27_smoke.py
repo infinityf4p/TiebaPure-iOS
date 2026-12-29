@@ -321,10 +321,15 @@ class SimulatorTests(unittest.TestCase):
         self.assertTrue(declared)
         self.assertEqual(declared - selected, set())
 
-    def test_manual_selection_uses_existing_fixtures(self):
+    def test_standard_and_manual_selections_use_existing_fixtures(self):
+        # xcodebuild can succeed even when a renamed -only-testing selector
+        # silently matches nothing. Check both CI paths before booting a device.
         root = Path(__file__).resolve().parents[1]
+        workflow = (root / ".github/workflows/ci.yml").read_text()
+        standard = re.findall(r"-only-testing:(TiebaPureUITests/\w+/\w+)", workflow)
+        self.assertTrue(standard)
         duo = [case for batch in ci.duo_batches() for case in batch]
-        for selection in (duo, ci.phone_cases()):
+        for selection in (standard, duo, ci.phone_cases()):
             self.assertEqual(len(selection), len(set(selection)))
             for name in selection:
                 target, suite, *tests = name.split("/")

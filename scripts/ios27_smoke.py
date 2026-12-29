@@ -370,6 +370,7 @@ def phone_cases():
         ui + "testHomeTabReselectRetriesTheVisibleHotCategory",
         ui + "testLandscapeReplyRemainsVisibleAboveKeyboard",
         ui + "testComposerKeepsChineseTextAcrossRapidTypingAndClearing",
+        ui + "testComposerPaddingTransfersFocusBetweenTitleAndBody",
         ui + "testReplyActionsFitAboveKeyboardAtLargestTextSize",
         ui + "testForumInputCanDismissTheKeyboardWithoutEnteringTheForum",
         ui + "testScrollingThreadRecordsAndRestoresReadingPosition",

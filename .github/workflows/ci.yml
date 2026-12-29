@@ -33,7 +33,9 @@ jobs:
   ci-ok:
     if: github.event_name != 'workflow_dispatch' || inputs.check == 'standard'
     runs-on: macos-26
-    timeout-minutes: 60
+    # Allow room for the UI checks, the iPad boot and the Release build on
+    # slow runners. This job already took over 58 minutes with 21 phone tests.
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -84,6 +86,8 @@ jobs:
           test -n "$udid"
           echo "SIMULATOR_UDID=$udid" >> "$GITHUB_ENV"
 
+      # Relaunching XCTest for retries repeats the entire selection. Keep
+      # the runner alive and let each test launch its own fresh app.
       - name: Fixture UI smoke tests
         run: |
           xcodebuild -project TiebaPure.xcodeproj -scheme TiebaPure \
@@ -110,11 +114,12 @@ jobs:
             -only-testing:TiebaPureUITests/TiebaPureUITests/testFullScreenImageOffersDownloadAndTapReturnsToSource \
             -only-testing:TiebaPureUITests/TiebaPureUITests/testLandscapeReplyRemainsVisibleAboveKeyboard \
             -only-testing:TiebaPureUITests/TiebaPureUITests/testComposerKeepsChineseTextAcrossRapidTypingAndClearing \
+            -only-testing:TiebaPureUITests/TiebaPureUITests/testComposerPaddingTransfersFocusBetweenTitleAndBody \
             -only-testing:TiebaPureUITests/TiebaPureUITests/testReplyActionsFitAboveKeyboardAtLargestTextSize \
             -only-testing:TiebaPureUITests/TiebaPureUITests/testLoggedInUserCanAcknowledgeComposeRiskSaveDraftAndPublishThread \
             -only-testing:TiebaPureUITests/TiebaPureUITests/testLoggedInUserCanReplyToFloorAndReturnsToUpdatedSubpostList \
             -retry-tests-on-failure -test-iterations 2 \
-            -test-repetition-relaunch-enabled YES
+            -test-repetition-relaunch-enabled NO
 
       - name: Reset simulator for iPad layout test
         run: |

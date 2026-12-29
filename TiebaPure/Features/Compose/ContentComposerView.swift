@@ -315,6 +315,15 @@ struct ContentComposerView: View {
         }
     }
 
+    // The text controls only receive touches inside their native bounds.
+    // Focus from the surrounding padding without intercepting caret gestures.
+    private func inputBackground(for field: ContentComposerField) -> some View {
+        Color(uiColor: .secondarySystemGroupedBackground)
+            .contentShape(Rectangle())
+            .onTapGesture { focusedField = field }
+            .accessibilityHidden(true)
+    }
+
     private func titleSection(compact: Bool) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             if !compact { titleHeading }
@@ -329,11 +338,12 @@ struct ContentComposerView: View {
                 .padding(.horizontal, 12)
                 .padding(.vertical, 11)
                 .frame(minHeight: 44)
-                .background(Color(uiColor: .secondarySystemGroupedBackground))
+                .background { inputBackground(for: .title) }
                 .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
                 .overlay {
                     RoundedRectangle(cornerRadius: 8, style: .continuous)
                         .stroke(Color(uiColor: .separator), lineWidth: 0.5)
+                        .allowsHitTesting(false)
                 }
                 .accessibilityLabel("帖子标题")
             if compact { titleHeading }
@@ -374,11 +384,12 @@ struct ContentComposerView: View {
                     .frame(height: height)
                     .accessibilityLabel("正文内容")
             }
-            .background(Color(uiColor: .secondarySystemGroupedBackground))
+            .background { inputBackground(for: .body) }
             .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
             .overlay {
                 RoundedRectangle(cornerRadius: 8, style: .continuous)
                     .stroke(Color(uiColor: .separator), lineWidth: 0.5)
+                    .allowsHitTesting(false)
             }
             if compact { bodyHeading }
         }
