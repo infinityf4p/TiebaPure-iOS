@@ -193,6 +193,29 @@ class SimulatorTests(unittest.TestCase):
                 ci.new_device(ci.PHONE, ci.RUNTIME)
             self.assertEqual(sim.call_count, 2)
 
+    def test_upload_is_requested_only_after_the_first_complete_capture(self):
+        with tempfile.TemporaryDirectory() as tmp, redirect_stdout(StringIO()):
+            root = Path(tmp)
+            output = root / "outputs"
+            driver = ci.DuoDriver("device", "controller", root)
+            state = {"hingeAngle": 0, "activeScreen": "cover", "sizePoints": [466, 678],
+                     "orientation": "portrait", "displayId": 1}
+            with patch.dict(ci.os.environ, {"GITHUB_OUTPUT": str(output)}), \
+                    patch.object(ci, "RESULTS", root), patch.object(driver, "move", return_value=state), \
+                    patch.object(ci.time, "sleep"), patch.object(ci, "sim") as capture:
+                driver.snapshot("prepareCover", "prepare")
+                capture.assert_not_called()
+                capture.side_effect = lambda *args: args[-1].write_bytes(b"")
+                with self.assertRaisesRegex(RuntimeError, "blank screenshot"):
+                    driver.snapshot("cover", "blank")
+                self.assertFalse(output.exists())
+
+                capture.side_effect = lambda *args: args[-1].write_bytes(b"x" * 20001)
+                for name in ("reader-cover", "reader-return"):
+                    self.assertEqual(driver.snapshot("cover", name), "ok 466 678")
+                    self.assertIn(name, (root / "poses.json").read_text())
+                    self.assertEqual(output.read_text(), "has-fixtures=true\n")
+
     def test_only_an_unstarted_suite_can_move_to_a_new_host_once(self):
         with tempfile.TemporaryDirectory() as tmp, patch.object(ci, "exercise") as exercise:
             output = Path(tmp) / "outputs"

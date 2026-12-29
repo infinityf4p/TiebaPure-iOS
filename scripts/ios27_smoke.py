@@ -27,6 +27,11 @@ def require(ok, message):
         raise RuntimeError(message)
 
 
+def mark_output(name):
+    with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
+        print(f"{name}=true", file=output)
+
+
 def read(*command, timeout=90, **kwargs):
     return subprocess.check_output(command, text=True, timeout=timeout, **kwargs).strip()
 
@@ -158,6 +163,10 @@ class DuoDriver:
         print("Duo pose", label, record)
         self.records.append(dict(name=label, **record))
         (RESULTS / "poses.json").write_text(json.dumps(self.records, indent=2) + "\n")
+        # A runner with a stalled simulator can also stall a hashFiles scan.
+        # Signal the first complete capture, even if a later assertion fails.
+        if len(self.records) == 1:
+            mark_output("has-fixtures")
         width, height = record["sizePoints"]
         return f"ok {width} {height}"
 
@@ -407,8 +416,7 @@ def run_checks(model, runtime, folder):
         # successfully, including the individual XCResult and pose checks.
         print(f"::warning::{exc}. Running the Duo suite on a new host.")
         summarize(model, runtime, "模拟器启动失败。全部用例交给 `duo-fresh-host` 运行。")
-        with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
-            print("needs-fresh-host=true", file=output)
+        mark_output("needs-fresh-host")
     except Exception:
         summarize(model, runtime, "检查未通过。请查看运行日志中的首条错误。")
         raise

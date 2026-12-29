@@ -222,7 +222,7 @@ jobs:
         id: smoke
         run: python3 -u scripts/ios27_smoke.py duo
       - name: Collect fixture screenshots
-        if: ${{ !cancelled() && hashFiles('artifacts/duo/poses.json') != '' }}
+        if: ${{ !cancelled() && steps.smoke.outputs.has-fixtures == 'true' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: duo-fixtures
