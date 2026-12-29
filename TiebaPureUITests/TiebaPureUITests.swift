@@ -2315,6 +2315,30 @@ final class TiebaPureUITests: XCTestCase {
         )
     }
 
+    func testForumInputCanDismissTheKeyboardWithoutEnteringTheForum() {
+        let app = launchApp(disableAnimations: false)
+        rootTab("进吧", in: app).tap()
+        let field = app.textFields["输入吧名"]
+        XCTAssertTrue(field.waitForExistence(timeout: 8))
+        field.tap()
+        field.typeText("test")
+        let dismiss = app.buttons["forum-input-dismiss-keyboard"]
+        XCTAssertTrue(dismiss.waitForExistence(timeout: 6))
+        assertMinimumTapTarget(dismiss)
+        XCTAssertLessThanOrEqual(field.frame.maxX, dismiss.frame.minX + 1)
+        XCTAssertLessThanOrEqual(dismiss.frame.maxX, app.buttons["进入贴吧"].frame.minX + 1)
+        dismiss.tap()
+        XCTAssertTrue(app.keyboards.firstMatch.waitForNonExistence(timeout: 6))
+        XCTAssertTrue(dismiss.waitForNonExistence(timeout: 6))
+        XCTAssertEqual(field.value as? String, "test")
+        rootTab("我的", in: app).tap()
+        XCTAssertTrue(app.buttons["登录百度账号"].waitForExistence(timeout: 8))
+        rootTab("进吧", in: app).tap()
+        XCTAssertTrue(field.waitForExistence(timeout: 8))
+        XCTAssertEqual(field.value as? String, "test")
+        XCTAssertFalse(dismiss.exists)
+    }
+
     func testForumHubAndMeKeepLoginOutOfHome() {
         let app = launchApp()
 
@@ -3057,6 +3081,24 @@ final class TiebaPureUITests: XCTestCase {
         XCTAssertTrue(waitForLabelContaining("已定位搜索命中回复", in: app, maxSwipes: 10))
     }
 
+    func testSingleSearchResultStartsDirectlyUnderTheFilters() {
+        let app = launchApp()
+        let field = openGlobalSearch(in: app)
+        field.typeText("pixel\n")
+        assertFirstSearchRowFollowsControls(in: app)
+    }
+
+    private func assertFirstSearchRowFollowsControls(in app: XCUIApplication) {
+        let controls = app.descendants(matching: .any)["search-result-controls"]
+        let results = app.scrollViews["search-results-scroll-view"]
+        let first = results.descendants(matching: .any).matching(identifier: "thread-row").firstMatch
+        XCTAssertTrue(controls.waitForExistence(timeout: 8))
+        guard let frame = waitForStableFrame(of: first) else { return XCTFail("首条搜索结果没有出现") }
+        let gap = frame.minY - controls.frame.maxY
+        XCTAssertGreaterThanOrEqual(gap, -1, "首条结果不能盖住筛选栏")
+        XCTAssertLessThan(gap, 24, "少量结果也应从顶部开始排列")
+    }
+
     func testSearchBackButtonDismissesFocusedSearchInOneStepAndHistoryPersists() {
         let app = launchApp()
         let searchField = openGlobalSearch(in: app)
@@ -3614,11 +3656,14 @@ final class TiebaPureUITests: XCTestCase {
             app.frame.minY,
             "像素比较前图片顶部必须完整回到可见区域"
         )
-        XCTAssertLessThanOrEqual(
-            finalFrame.maxY,
-            app.tabBars.firstMatch.frame.minY,
-            "像素比较前图片底部不得被标签栏遮挡"
-        )
+        XCTAssertTrue(app.frame.insetBy(dx: -1, dy: -1).contains(finalFrame))
+        // The native tabs may be above the feed or on either vertical edge.
+        // Never let the sampled pixels include a tab, wherever it is hosted.
+        for name in ["首页", "进吧", "我的"] {
+            let tab = rootTab(name, in: app)
+            XCTAssertTrue(tab.exists)
+            XCTAssertFalse(tab.frame.intersects(finalFrame), "图片被“\(name)”标签遮挡")
+        }
         XCTAssertEqual(media.frame.width, initialFrame.width, accuracy: 1)
         XCTAssertEqual(media.frame.height, initialFrame.height, accuracy: 1)
         assertScreenshotsVisuallyMatch(
@@ -7332,7 +7377,8 @@ extension TiebaPureUITests {
         )
     }
 
-    private func duo(_ app: XCUIApplication, _ pose: DuoPose, _ label: String) throws {
+    @discardableResult
+    private func duo(_ app: XCUIApplication, _ pose: DuoPose, _ label: String) throws -> CGRect {
         let directory = FileManager.default.temporaryDirectory
         let request = directory.appendingPathComponent("tiebapure-duo-" + label + ".pose")
         let response = request.appendingPathExtension("done")
@@ -7345,14 +7391,20 @@ extension TiebaPureUITests {
         let timeLimit = Date().addingTimeInterval(130)
         while Date() < timeLimit {
             if let status = try? String(contentsOf: response, encoding: .utf8) {
-                XCTAssertEqual(status, "ok", label)
+                // On the inner display XCTest can keep reporting a portrait
+                // app frame while individual controls use landscape coordinates.
+                let fields = status.split(separator: " ")
+                guard fields.count == 3, fields.first == "ok",
+                      let width = Double(fields[1]), let height = Double(fields[2]),
+                      width > 0, height > 0 else {
+                    return try XCTUnwrap(nil, "Invalid pose response for \(label)")
+                }
                 XCTAssertTrue(app.wait(for: .runningForeground, timeout: 10), label)
-                print("Duo layout", label, app.frame)
-                return
+                return CGRect(x: 0, y: 0, width: width, height: height)
             }
             Thread.sleep(forTimeInterval: 0.2)
         }
-        XCTFail("No simulator response for \(label)")
+        return try XCTUnwrap(nil, "No simulator response for \(label)")
     }
 
     func testDuoReaderReflowsWithoutLosingTheSelectedThread() throws {
@@ -7365,7 +7417,7 @@ extension TiebaPureUITests {
         for (pose, label) in [(DuoPose.stay, "reader-cover"), (.wide, "reader-wide"),
                               (.tall, "reader-tall"), (.half, "reader-half"),
                               (.cover, "reader-return"), (.cycle, "reader-repeated")] {
-            try duo(app, pose, label)
+            let screen = try duo(app, pose, label)
             XCTAssertTrue(reader.waitForExistence(timeout: 12), label)
             XCTAssertTrue(app.buttons["更多"].firstMatch.isHittable, label)
             if pose == .wide {
@@ -7375,10 +7427,13 @@ extension TiebaPureUITests {
                 let title = app.descendants(matching: .any)["thread-main-title"].firstMatch
                 let edge = list.frame.maxX
                 let frame = try XCTUnwrap(waitForStableFrame(
-                    of: title, matching: { $0.minX >= edge - 1 && $0.width > 0 }
+                    of: title, timeout: 22, consecutiveSamples: 3,
+                    matching: { $0.minX >= edge - 1 && $0.width > 0 }
                 ))
-                XCTAssertLessThan(edge, app.frame.midX)
-                XCTAssertLessThanOrEqual(frame.maxX, app.frame.maxX + 1)
+                XCTAssertLessThan(edge, screen.midX)
+                XCTAssertLessThanOrEqual(frame.maxX, screen.maxX + 1)
+                XCTAssertTrue(list.isSelected)
+                XCTAssertTrue(app.buttons["reader-close-detail"].isHittable)
             }
         }
     }
@@ -7395,11 +7450,11 @@ extension TiebaPureUITests {
         XCTAssertEqual(field.value as? String, "pixel")
         field.tap()
         field.typeText("\n")
-        XCTAssertTrue(threadRows(in: app).firstMatch.waitForExistence(timeout: 10))
+        assertFirstSearchRowFollowsControls(in: app)
         try duo(app, .tall, "search-results")
         try duo(app, .cover, "search-return")
         XCTAssertEqual(field.value as? String, "pixel")
-        XCTAssertTrue(threadRows(in: app).firstMatch.waitForExistence(timeout: 10))
+        assertFirstSearchRowFollowsControls(in: app)
     }
 
     func testDuoUnsentReplySurvivesResizing() throws {
@@ -7440,10 +7495,23 @@ extension TiebaPureUITests {
         field.typeText("test")
         try duo(app, .wide, "tabs-forums")
         XCTAssertEqual(field.value as? String, "test")
-        rootTab("我的", in: app).tap()
+        let dismiss = app.buttons["forum-input-dismiss-keyboard"]
+        if app.keyboards.firstMatch.exists || dismiss.exists {
+            XCTAssertTrue(dismiss.isHittable)
+            dismiss.tap()
+        }
+        XCTAssertTrue(app.keyboards.firstMatch.waitForNonExistence(timeout: 6))
+        XCTAssertEqual(field.value as? String, "test")
+        try duo(app, .stay, "tabs-ready")
+        let me = rootTab("我的", in: app)
+        XCTAssertTrue(waitForHittable(me, expected: true, timeout: 8))
+        me.tap()
+        XCTAssertTrue(app.buttons["登录百度账号"].waitForExistence(timeout: 10))
         try duo(app, .tall, "tabs-me")
         try duo(app, .side, "tabs-side")
-        rootTab("首页", in: app).tap()
+        let home = rootTab("首页", in: app)
+        XCTAssertTrue(home.isHittable)
+        home.tap()
         try duo(app, .cover, "tabs-return")
         XCTAssertTrue(app.buttons["home-search-button"].isHittable)
     }
@@ -7456,15 +7524,32 @@ extension TiebaPureUITests {
         let play = playerButton(["Play", "播放"], in: app)
         for (pose, label) in [(DuoPose.cover, "movie-cover"), (.wide, "movie-wide"),
                               (.tall, "movie-tall"), (.cover, "movie-return")] {
-            try duo(app, pose, label)
+            let screen = try duo(app, pose, label)
             XCTAssertTrue(player.waitForExistence(timeout: 8))
             XCTAssertTrue(waitForHittable(play, expected: true, timeout: 5), label)
-            XCTAssertTrue(app.frame.contains(play.frame))
+            XCTAssertTrue(screen.contains(play.frame))
         }
         let close = playerButton(["Close", "关闭", "完成"], in: app)
         XCTAssertTrue(close.isHittable)
         close.tap()
         XCTAssertTrue(player.waitForNonExistence(timeout: 8))
+    }
+
+    func testDuoExpandsTheVisiblePreviewOnlyWhenItNeedsMorePixels() throws {
+        try requireDuoDriver()
+        let app = launchApp(additionalArguments: ["UITEST_IMAGE_VIEWER", "UITEST_IMAGE_VIEWER_VIEWPORT_PREVIEW"],
+                            disableAnimations: false)
+        let button = app.buttons["view-original-image"]
+        try duo(app, .cover, "resolution-cover")
+        XCTAssertTrue(button.waitForExistence(timeout: 8))
+        XCTAssertTrue(button.label.contains("查看原图"))
+        try duo(app, .wide, "resolution-open")
+        let loaded = XCTNSPredicateExpectation(
+            predicate: NSPredicate(format: "label == %@", "原图已加载"), object: button
+        )
+        XCTAssertEqual(XCTWaiter.wait(for: [loaded], timeout: 8), .completed)
+        try duo(app, .cover, "resolution-return")
+        XCTAssertEqual(button.label, "原图已加载")
     }
 
     func testDuoImageZoomAndPagingThroughFold() throws {
@@ -7495,12 +7580,28 @@ extension TiebaPureUITests {
                             disableAnimations: false)
         try duo(app, .cover, "large-cover")
         try duo(app, .wide, "large-wide")
+        XCTAssertFalse(app.descendants(matching: .any)["split-detail-placeholder"].exists)
         try duo(app, .cover, "large-return")
-        guard openAccountLoginFixture(in: app) != nil else { return }
+        rootTab("我的", in: app).tap()
+        let login = app.buttons["登录百度账号"]
+        XCTAssertTrue(login.waitForExistence(timeout: 8))
+        login.tap()
+        let account = app.segmentedControls.buttons["账号登录"]
+        XCTAssertTrue(account.waitForExistence(timeout: 8))
+        XCTAssertTrue(account.isSelected)
+        let skip = app.links["跳过设置密码"]
+        XCTAssertTrue(skip.waitForExistence(timeout: 22))
+        try duo(app, .stay, "large-account")
+        if !skip.isHittable {
+            app.webViews.firstMatch.swipeUp()
+            try duo(app, .stay, "large-account-scrolled")
+        }
+        XCTAssertTrue(app.segmentedControls.buttons["扫码登录"].isHittable)
         app.segmentedControls.buttons["扫码登录"].tap()
         let qr = app.buttons["模拟扫码确认"]
         XCTAssertTrue(qr.waitForExistence(timeout: 12))
         try duo(app, .stay, "large-qr")
+        assertScanTargetIsVisible(qr, in: app)
         try duo(app, .wide, "large-qr-wide")
         assertScanTargetIsVisible(qr, in: app)
         try duo(app, .cover, "large-qr-return")

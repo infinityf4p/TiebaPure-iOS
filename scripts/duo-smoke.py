@@ -88,6 +88,8 @@ class DuoDriver:
         print("Duo pose", label, record)
         self.records.append(dict(name=label, **record))
         (RESULTS / "poses.json").write_text(json.dumps(self.records, indent=2) + "\n")
+        width, height = record["sizePoints"]
+        return f"ok {width} {height}"
 
     def run(self, command):
         self.move("cover")
@@ -103,9 +105,8 @@ class DuoDriver:
                         continue
                     processed.add(request)
                     label = request.stem[len("tiebapure-duo-"):]
-                    status = "ok"
                     try:
-                        self.snapshot(request.read_text(), label)
+                        status = self.snapshot(request.read_text(), label)
                     except Exception as exc:
                         print("Duo request failed", label, repr(exc), file=sys.stderr)
                         if isinstance(exc, subprocess.CalledProcessError):
@@ -145,6 +146,7 @@ def exercise(device, folder):
         ui + "testDuoUnsentReplySurvivesResizing",
         ui + "testDuoDarkTabsAndForumInput",
         ui + "testDuoMovieKeepsPauseAndCloseAvailable",
+        ui + "testDuoExpandsTheVisiblePreviewOnlyWhenItNeedsMorePixels",
         ui + "testDuoImageZoomAndPagingThroughFold",
         ui + "testDuoAccessibleReaderAndLogin",
     ]

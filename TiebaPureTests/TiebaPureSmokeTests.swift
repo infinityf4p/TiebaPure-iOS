@@ -23,7 +23,12 @@ final class TiebaPureSmokeTests: XCTestCase {
         environment.readerSingleColumn = true
         XCTAssertEqual(environment.readerLayoutClass, .compact)
         environment.readerSingleColumn = false
+        environment.dynamicTypeSize = .xxxLarge
         XCTAssertEqual(environment.readerLayoutClass, .regular)
+        environment.dynamicTypeSize = .accessibility1
+        XCTAssertEqual(environment.readerLayoutClass, .compact)
+        environment.dynamicTypeSize = .accessibility5
+        XCTAssertEqual(environment.readerLayoutClass, .compact)
         environment.horizontalSizeClass = .compact
         XCTAssertEqual(environment.readerLayoutClass, .compact)
     }

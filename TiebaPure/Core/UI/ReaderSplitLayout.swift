@@ -72,7 +72,8 @@ extension EnvironmentValues {
 
     // Navigation, search and selection transfer must agree on the same layout.
     var readerLayoutClass: UserInterfaceSizeClass? {
-        readerSingleColumn ? .compact : horizontalSizeClass
+        // At accessibility sizes a 320 pt list truncates even short titles.
+        readerSingleColumn || dynamicTypeSize.isAccessibilitySize ? .compact : horizontalSizeClass
     }
 
     var readerSplitOpenThread: ReaderSplitOpenThreadAction? {

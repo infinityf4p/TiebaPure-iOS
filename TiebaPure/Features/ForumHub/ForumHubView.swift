@@ -14,6 +14,7 @@ struct ForumHubView: View {
     @State private var didLoadFollowed = false
     @State private var followedError: String?
     @State private var forumInput = ""
+    @FocusState private var forumInputFocused: Bool
     @State private var navigationPath: [ForumHubNavigationRoute] = []
     @State private var splitDetailPath: [ReaderSplitThreadRoute] = []
     @State private var requestGeneration = 0
@@ -49,10 +50,27 @@ struct ForumHubView: View {
             Section("打开贴吧") {
                 HStack(spacing: TiebaPureTheme.Spacing.sm) {
                     TextField("输入吧名", text: $forumInput)
+                        .focused($forumInputFocused)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
                         .submitLabel(.go)
                         .onSubmit { openForum(named: forumInput) }
+
+                    // On a short display the keyboard can cover the whole tab bar.
+                    // Keep an exit within reach without submitting or clearing input.
+                    if forumInputFocused {
+                        Button {
+                            forumInputFocused = false
+                        } label: {
+                            Image(systemName: "keyboard.chevron.compact.down")
+                                .frame(minWidth: 44, minHeight: 44)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .foregroundStyle(.secondary)
+                        .accessibilityLabel("收起键盘")
+                        .accessibilityIdentifier("forum-input-dismiss-keyboard")
+                    }
 
                     Button {
                         openForum(named: forumInput)
@@ -431,6 +449,7 @@ struct ForumHubView: View {
 
     private func openForum(_ forum: Forum) {
         guard ForumHubTapPolicy.destination(for: .rowBackground) == .forum else { return }
+        forumInputFocused = false
         recentStore.save(forum)
         navigationPath.append(.forum(ForumHubRoutePolicy.route(for: forum)))
     }

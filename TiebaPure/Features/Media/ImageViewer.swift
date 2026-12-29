@@ -4541,14 +4541,12 @@ struct ImageViewerUITestHost: View {
     )
 
     private var fixtureImage: ImageContent {
-        let usesLowResolutionPreview = ProcessInfo.processInfo.arguments.contains(
-            "UITEST_IMAGE_VIEWER_LOW_RESOLUTION_PREVIEW"
-        )
+        let arguments = ProcessInfo.processInfo.arguments
+        let base = arguments.contains("UITEST_IMAGE_VIEWER_VIEWPORT_PREVIEW") ? "viewer-viewport" : "viewer"
+        let preview = arguments.contains("UITEST_IMAGE_VIEWER_LOW_RESOLUTION_PREVIEW") ? "viewer-lowres" : base
         return ImageContent(
-            thumbnailURL: URL(string: usesLowResolutionPreview
-                ? "https://fixture-success.invalid/viewer-lowres-thumbnail.png"
-                : "https://fixture-success.invalid/viewer-thumbnail.png"),
-            originalURL: URL(string: "https://fixture-success.invalid/viewer-original.png"),
+            thumbnailURL: URL(string: "https://fixture-success.invalid/\(preview)-thumbnail.png"),
+            originalURL: URL(string: "https://fixture-success.invalid/\(base)-original.png"),
             width: 120,
             height: 480,
             showOriginalButton: true
