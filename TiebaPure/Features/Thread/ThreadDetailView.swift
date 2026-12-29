@@ -310,7 +310,7 @@ struct ThreadDetailView: View {
                     let presentationGeneration = contentNavigationGeneration
                     ContentComposerPresentation(
                         account: account,
-                        target: route.target,
+                        route: route,
                         onDismiss: { composerRoute = nil },
                         onSent: { receipt in
                             guard self.account?.sessionIdentity == account.sessionIdentity,
@@ -2962,7 +2962,7 @@ private struct SubpostListSheet: View {
                         let presentationGeneration = submissionReloadGeneration
                         ContentComposerPresentation(
                             account: account,
-                            target: route.target,
+                            route: route,
                             onDismiss: { composerRoute = nil },
                             onSent: { receipt in
                                 guard self.account?.sessionIdentity == account.sessionIdentity,

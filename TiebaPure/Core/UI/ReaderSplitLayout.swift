@@ -51,11 +51,20 @@ private struct ReaderSplitListColumnKey: EnvironmentKey {
     static let defaultValue = false
 }
 
+private struct ReaderSelectedThreadKey: EnvironmentKey {
+    static let defaultValue: Int64? = nil
+}
+
 private struct ReaderSingleColumnKey: EnvironmentKey {
     static let defaultValue = false
 }
 
 extension EnvironmentValues {
+    var readerSelectedThreadID: Int64? {
+        get { self[ReaderSelectedThreadKey.self] }
+        set { self[ReaderSelectedThreadKey.self] = newValue }
+    }
+
     var readerSingleColumn: Bool {
         get { self[ReaderSingleColumnKey.self] }
         set { self[ReaderSingleColumnKey.self] = newValue }
@@ -77,15 +86,29 @@ extension EnvironmentValues {
     }
 }
 
+enum ReaderNavigationPolicy {
+    // With a preferred compact column, one split view owns both layouts.
+    // On iOS 16 the compact stack still needs an explicit route transfer.
+    static var usesStableColumns: Bool {
+        if #available(iOS 17.0, *) { return true }
+        return false
+    }
+}
+
 enum ReaderSplitColumnWidthPolicy {
-    private static let minimumListWidth: CGFloat = 320
+    static let minimumListWidth: CGFloat = 320
     private static let maximumListWidth: CGFloat = 560
     private static let minimumDetailWidth: CGFloat = 440
     private static let listFraction: CGFloat = 0.4
 
-    static func supportsPhoneSplit(in size: CGSize) -> Bool {
-        size.width > size.height && size.height >= 500
+    static func supportsSplit(in size: CGSize) -> Bool {
+        size.width.isFinite && size.height.isFinite && size.height >= 500
             && size.width >= minimumListWidth + minimumDetailWidth
+    }
+
+    static func maximumWidth(containerWidth: CGFloat) -> CGFloat {
+        guard containerWidth.isFinite else { return minimumListWidth }
+        return max(minimumListWidth, min(maximumListWidth, containerWidth - minimumDetailWidth))
     }
 
     static func preferredWidth(containerWidth: CGFloat) -> CGFloat {
@@ -112,144 +135,155 @@ struct ReaderSplitDetailPlaceholder: View {
     }
 }
 
-/// Two-column reader layout for regular-width screens. The leading column
-/// hosts the tab's existing navigation stack; thread opens from lists inside
-/// it land in a shared detail column. Compact width keeps the plain stack so
-/// iPhone and narrow iPad Split View behavior is unchanged.
-struct ReaderSplitLayout<Route: Hashable, ListColumn: View, DetailRoot: View>: View {
+/// The sidebar hosts the tab's list and its nested navigation. Keep the
+/// selected thread and search in the same detail hierarchy through each
+/// resize so the system can move the live view between displays.
+struct ReaderSplitLayout<Route: Hashable, ListColumn: View>: View {
     @Environment(\.readerLayoutClass) private var readerLayoutClass
 
     let account: Account?
-    @Binding var navigationPath: [Route]
-    @Binding var detailPath: [ReaderSplitThreadRoute]
-    var openThreadInDetail: ((ReaderSplitThreadRoute) -> Void)?
-    var openThreadInCompact: ((ReaderSplitThreadRoute) -> Void)?
-    let listColumn: () -> ListColumn
-    let detailRoot: (ReaderSplitDetailPlaceholder) -> DetailRoot
+    @Binding private var navigationPath: [Route]
+    @Binding private var detailPath: [ReaderSplitThreadRoute]
+    @Binding private var showsSearch: Bool
+    private let openThreadInDetail: (ReaderSplitThreadRoute) -> Void
+    private let openThreadInCompact: (ReaderSplitThreadRoute) -> Void
+    private let listColumn: () -> ListColumn
 
     init(
         account: Account?,
         navigationPath: Binding<[Route]>,
         detailPath: Binding<[ReaderSplitThreadRoute]>,
-        openThreadInDetail: ((ReaderSplitThreadRoute) -> Void)? = nil,
-        openThreadInCompact: ((ReaderSplitThreadRoute) -> Void)? = nil,
-        @ViewBuilder listColumn: @escaping () -> ListColumn,
-        detailRoot: @escaping (ReaderSplitDetailPlaceholder) -> DetailRoot
+        showsSearch: Binding<Bool> = .constant(false),
+        openThreadInDetail: @escaping (ReaderSplitThreadRoute) -> Void,
+        openThreadInCompact: @escaping (ReaderSplitThreadRoute) -> Void,
+        @ViewBuilder listColumn: @escaping () -> ListColumn
     ) {
         self.account = account
         _navigationPath = navigationPath
         _detailPath = detailPath
+        _showsSearch = showsSearch
         self.openThreadInDetail = openThreadInDetail
         self.openThreadInCompact = openThreadInCompact
         self.listColumn = listColumn
-        self.detailRoot = detailRoot
     }
 
-    var body: some View {
-        if readerLayoutClass == .regular {
-            GeometryReader { geometry in
-                let leadingColumnWidth = ReaderSplitColumnWidthPolicy.preferredWidth(
-                    containerWidth: geometry.size.width
-                )
+    private var isSplit: Bool { readerLayoutClass == .regular }
 
-                splitNavigation(leadingColumnWidth: leadingColumnWidth)
+    var body: some View {
+        if #available(iOS 17.0, *) {
+            GeometryReader { geometry in
+                adaptiveNavigation(width: geometry.size.width)
+            }
+        } else if isSplit {
+            GeometryReader { geometry in
+                legacySplitNavigation(width: geometry.size.width)
             }
         } else {
-            compactNavigation
+            listStack
+                .environment(\.readerSplitOpenThread, ReaderSplitOpenThreadAction(open: openThreadInCompact))
         }
     }
 
-    private func splitNavigation(leadingColumnWidth: CGFloat) -> some View {
+    @available(iOS 17.0, *)
+    private var preferredColumn: Binding<NavigationSplitViewColumn> {
+        Binding(
+            get: { detailPath.isEmpty && !showsSearch ? .sidebar : .detail },
+            set: { column in
+                guard column == .sidebar, !isSplit else { return }
+                showsSearch = false
+                detailPath = []
+            }
+        )
+    }
+
+    @available(iOS 17.0, *)
+    private func adaptiveNavigation(width: CGFloat) -> some View {
+        let minimum = ReaderSplitColumnWidthPolicy.minimumListWidth
+        let preferred = ReaderSplitColumnWidthPolicy.preferredWidth(containerWidth: width)
+        return NavigationSplitView(columnVisibility: .constant(.doubleColumn), preferredCompactColumn: preferredColumn) {
+            sidebar
+                .toolbar(removing: .sidebarToggle)
+                .navigationSplitViewColumnWidth(
+                    min: minimum,
+                    ideal: max(minimum, preferred),
+                    max: ReaderSplitColumnWidthPolicy.maximumWidth(containerWidth: width)
+                )
+        } detail: {
+            NavigationStack {
+                adaptiveDetail
+                    .toolbar {
+                        if isSplit && (showsSearch || !detailPath.isEmpty) {
+                            ToolbarItem(placement: .topBarLeading) {
+                                Button {
+                                    if showsSearch { showsSearch = false } else { detailPath = [] }
+                                } label: {
+                                    Label("关闭详情", systemImage: "xmark")
+                                }
+                                .accessibilityIdentifier("reader-close-detail")
+                            }
+                        }
+                    }
+            }
+        }
+        .navigationSplitViewStyle(.balanced)
+        // A tall inner display can be regular yet too narrow for two columns.
+        // Leave the enclosing tab bar and the other tabs' traits untouched.
+        .environment(\.horizontalSizeClass, readerLayoutClass)
+    }
+
+    @ViewBuilder
+    private var adaptiveDetail: some View {
+        if let route = detailPath.last {
+            threadDestination(route)
+                .navigationDestination(isPresented: $showsSearch) { globalSearch }
+        } else if showsSearch {
+            globalSearch
+        } else {
+            ReaderSplitDetailPlaceholder()
+        }
+    }
+
+    private var globalSearch: some View {
+        SearchResultsView(account: account, scope: .global, initialKeyword: "")
+    }
+
+    private func threadDestination(_ route: ReaderSplitThreadRoute) -> some View {
+        ThreadDetailView(
+            account: account,
+            threadID: route.threadID,
+            forumID: route.forumID,
+            initialPostID: route.initialPostID,
+            initialDestination: route.initialDestination,
+            ownThreadDeletionTarget: route.ownThreadDeletionTarget,
+            mainPostFallback: route.mainPostFallback
+        )
+        .id(route)
+    }
+
+    private func legacySplitNavigation(width: CGFloat) -> some View {
         NavigationSplitView(columnVisibility: .constant(.doubleColumn)) {
-            splitListNavigation(leadingColumnWidth: leadingColumnWidth)
+            sidebar
+                .navigationSplitViewColumnWidth(ReaderSplitColumnWidthPolicy.preferredWidth(containerWidth: width))
         } detail: {
             NavigationStack(path: $detailPath) {
-                detailRoot(ReaderSplitDetailPlaceholder())
-                    .navigationDestination(for: ReaderSplitThreadRoute.self) { route in
-                        ThreadDetailView(
-                            account: account,
-                            threadID: route.threadID,
-                            forumID: route.forumID,
-                            initialPostID: route.initialPostID,
-                            initialDestination: route.initialDestination,
-                            ownThreadDeletionTarget: route.ownThreadDeletionTarget,
-                            mainPostFallback: route.mainPostFallback
-                        )
-                        // Replacing the selection must never reuse the
-                        // previous thread's loaded state.
-                        .id(route)
-                    }
+                ReaderSplitDetailPlaceholder()
+                    .navigationDestination(isPresented: $showsSearch) { globalSearch }
+                    .navigationDestination(for: ReaderSplitThreadRoute.self, destination: threadDestination)
             }
         }
         .navigationSplitViewStyle(.balanced)
     }
 
-    @ViewBuilder
-    private func splitListNavigation(leadingColumnWidth: CGFloat) -> some View {
-        if #available(iOS 17.0, *) {
-            // A sidebar toggle could hide the list and strand the detail
-            // thread without a way back.
-            splitListStack
-                .toolbar(removing: .sidebarToggle)
-                .navigationSplitViewColumnWidth(leadingColumnWidth)
-                .environment(\.isReaderSplitListColumn, true)
-                .environment(
-                    \.readerSplitOpenThread,
-                    ReaderSplitOpenThreadAction(open: resolvedOpenThread)
-                )
-        } else {
-            splitListStack
-                .navigationSplitViewColumnWidth(leadingColumnWidth)
-                .environment(\.isReaderSplitListColumn, true)
-                .environment(
-                    \.readerSplitOpenThread,
-                    ReaderSplitOpenThreadAction(open: resolvedOpenThread)
-                )
-        }
+    private var sidebar: some View {
+        listStack
+            .environment(\.isReaderSplitListColumn, isSplit)
+            .environment(\.readerSelectedThreadID, isSplit && !showsSearch ? detailPath.last?.threadID : nil)
+            .environment(\.readerSplitOpenThread, ReaderSplitOpenThreadAction(open: openThreadInDetail))
     }
 
-    private var splitListStack: some View {
+    private var listStack: some View {
         NavigationStack(path: $navigationPath) {
             listColumn()
         }
-    }
-
-    private var compactNavigation: some View {
-        NavigationStack(path: $navigationPath) {
-            listColumn()
-        }
-        // A compact handler lets the parent keep ownership of a thread opened
-        // by a nested list. The same selection remains transferable when the
-        // horizontal size class changes between compact and regular.
-        .environment(\.readerSplitOpenThread, compactOpenThreadAction)
-    }
-
-    private var resolvedOpenThread: (ReaderSplitThreadRoute) -> Void {
-        openThreadInDetail ?? { route in detailPath = [route] }
-    }
-
-    private var compactOpenThreadAction: ReaderSplitOpenThreadAction? {
-        openThreadInCompact.map { ReaderSplitOpenThreadAction(open: $0) }
-    }
-}
-
-extension ReaderSplitLayout where DetailRoot == ReaderSplitDetailPlaceholder {
-    init(
-        account: Account?,
-        navigationPath: Binding<[Route]>,
-        detailPath: Binding<[ReaderSplitThreadRoute]>,
-        openThreadInDetail: ((ReaderSplitThreadRoute) -> Void)? = nil,
-        openThreadInCompact: ((ReaderSplitThreadRoute) -> Void)? = nil,
-        @ViewBuilder listColumn: @escaping () -> ListColumn
-    ) {
-        self.init(
-            account: account,
-            navigationPath: navigationPath,
-            detailPath: detailPath,
-            openThreadInDetail: openThreadInDetail,
-            openThreadInCompact: openThreadInCompact,
-            listColumn: listColumn,
-            detailRoot: { $0 }
-        )
     }
 }

@@ -5,6 +5,12 @@ on:
     branches: [main]
   pull_request:
   workflow_dispatch:
+    inputs:
+      duo:
+        description: Run only the iPhone Duo simulator checks
+        type: boolean
+        required: false
+        default: false
 
 permissions:
   contents: read
@@ -21,6 +27,7 @@ jobs:
   # Keep one stable check name for branch protection. This follows the common
   # open-source client pattern: tests, a small UI smoke set, and a release build.
   ci-ok:
+    if: github.event_name != 'workflow_dispatch' || !inputs.duo
     runs-on: macos-26
     timeout-minutes: 60
     steps:
@@ -136,3 +143,26 @@ jobs:
           test -f "$APP/SwiftProtobuf-Apache-2.0.txt"
           grep -Fq 'Apache License' "$APP/SwiftProtobuf-Apache-2.0.txt"
           test "$(/usr/libexec/PlistBuddy -c 'Print :CADisableMinimumFrameDurationOnPhone' "$APP/Info.plist")" = true
+
+  duo:
+    if: github.event_name == 'workflow_dispatch' && inputs.duo
+    runs-on: xcode-27
+    timeout-minutes: 95
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_27.3.app/Contents/Developer
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          persist-credentials: false
+      - name: Check both displays with local fixtures
+        run: python3 -u scripts/duo-smoke.py
+      - name: Collect fixture screenshots
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: duo-fixtures
+          path: |
+            artifacts/duo/*.png
+            artifacts/duo/*.json
+          if-no-files-found: error
+          retention-days: 3

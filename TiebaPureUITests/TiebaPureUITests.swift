@@ -6569,7 +6569,10 @@ final class TiebaPureUITests: XCTestCase {
         guard UIDevice.current.userInterfaceIdiom == .pad else {
             throw XCTSkip("仅在 iPad 设备矩阵中运行。")
         }
+        addTeardownBlock { XCUIDevice.shared.orientation = .portrait }
+        XCUIDevice.shared.orientation = .landscapeLeft
         let app = launchApp()
+        XCTAssertNotNil(waitForStableFrame(of: app, matching: { $0.width > $0.height && $0.width >= 760 }))
         // The top tab strip can appear while the split view is still being installed.
         XCTAssertTrue(threadRows(in: app).firstMatch.waitForExistence(timeout: 8))
         let forums = rootTab("进吧", in: app)
@@ -7314,3 +7317,194 @@ extension XCTestCase {
         XCTAssertTrue(profileName.waitForExistence(timeout: 5), "用户主页昵称应为 \(name)", file: file, line: line)
     }
 }
+
+#if targetEnvironment(simulator)
+// The fixture runner and the host exchange only fixed pose names. No testing
+// hooks, files or simulated input are included in the application itself.
+extension TiebaPureUITests {
+    private enum DuoPose: String { case stay, cover, wide, tall, half, side, flipped, cycle }
+
+    private func requireDuoDriver() throws {
+        let env = ProcessInfo.processInfo.environment
+        try XCTSkipUnless(
+            env["TIEBAPURE_DUO"] == "1" || env["SIMULATOR_DEVICE_NAME"] == "TiebaPure Duo CI",
+            "Run with the manual iPhone Duo workflow."
+        )
+    }
+
+    private func duo(_ app: XCUIApplication, _ pose: DuoPose, _ label: String) throws {
+        let directory = FileManager.default.temporaryDirectory
+        let request = directory.appendingPathComponent("tiebapure-duo-" + label + ".pose")
+        let response = request.appendingPathExtension("done")
+        try? FileManager.default.removeItem(at: response)
+        defer {
+            try? FileManager.default.removeItem(at: request)
+            try? FileManager.default.removeItem(at: response)
+        }
+        try pose.rawValue.write(to: request, atomically: true, encoding: .utf8)
+        let timeLimit = Date().addingTimeInterval(130)
+        while Date() < timeLimit {
+            if let status = try? String(contentsOf: response, encoding: .utf8) {
+                XCTAssertEqual(status, "ok", label)
+                XCTAssertTrue(app.wait(for: .runningForeground, timeout: 10), label)
+                print("Duo layout", label, app.frame)
+                return
+            }
+            Thread.sleep(forTimeInterval: 0.2)
+        }
+        XCTFail("No simulator response for \(label)")
+    }
+
+    func testDuoReaderReflowsWithoutLosingTheSelectedThread() throws {
+        try requireDuoDriver()
+        let app = launchApp(disableAnimations: false)
+        try duo(app, .cover, "reader-home")
+        openFirstThread(in: app)
+        let reader = app.scrollViews["thread-detail-scroll-view"]
+        let list = app.descendants(matching: .any).matching(identifier: "thread-open-area").firstMatch
+        for (pose, label) in [(DuoPose.stay, "reader-cover"), (.wide, "reader-wide"),
+                              (.tall, "reader-tall"), (.half, "reader-half"),
+                              (.cover, "reader-return"), (.cycle, "reader-repeated")] {
+            try duo(app, pose, label)
+            XCTAssertTrue(reader.waitForExistence(timeout: 12), label)
+            XCTAssertTrue(app.buttons["更多"].firstMatch.isHittable, label)
+            if pose == .wide {
+                XCTAssertTrue(list.waitForExistence(timeout: 8))
+                // Scroll containers can span a split view's entire accessibility
+                // frame. Compare the visible title in each column instead.
+                let title = app.descendants(matching: .any)["thread-main-title"].firstMatch
+                let edge = list.frame.maxX
+                let frame = try XCTUnwrap(waitForStableFrame(
+                    of: title, matching: { $0.minX >= edge - 1 && $0.width > 0 }
+                ))
+                XCTAssertLessThan(edge, app.frame.midX)
+                XCTAssertLessThanOrEqual(frame.maxX, app.frame.maxX + 1)
+            }
+        }
+    }
+
+    func testDuoSearchSurvivesTypingAndSubmission() throws {
+        try requireDuoDriver()
+        let app = launchApp(disableAnimations: false)
+        try duo(app, .cover, "search-home")
+        let field = openGlobalSearch(in: app)
+        field.typeText("pixel")
+        try duo(app, .stay, "search-typing")
+        try duo(app, .wide, "search-wide")
+        XCTAssertTrue(field.waitForExistence(timeout: 10))
+        XCTAssertEqual(field.value as? String, "pixel")
+        field.tap()
+        field.typeText("\n")
+        XCTAssertTrue(threadRows(in: app).firstMatch.waitForExistence(timeout: 10))
+        try duo(app, .tall, "search-results")
+        try duo(app, .cover, "search-return")
+        XCTAssertEqual(field.value as? String, "pixel")
+        XCTAssertTrue(threadRows(in: app).firstMatch.waitForExistence(timeout: 10))
+    }
+
+    func testDuoUnsentReplySurvivesResizing() throws {
+        try requireDuoDriver()
+        let app = launchApp(account: "loggedIn",
+                            additionalArguments: ["UITEST_RESET_CONTENT_SUBMISSION"],
+                            disableAnimations: false)
+        try duo(app, .cover, "reply-home")
+        openFirstThread(in: app)
+        let action = app.buttons["thread-compose-reply-button"]
+        XCTAssertTrue(action.waitForExistence(timeout: 10))
+        action.tap()
+        let confirm = app.alerts["实验性发布功能"].buttons["了解并继续"]
+        XCTAssertTrue(confirm.waitForExistence(timeout: 10))
+        confirm.tap()
+        let editor = app.textViews["正文内容"]
+        XCTAssertTrue(editor.waitForExistence(timeout: 10))
+        editor.tap()
+        editor.typeText("unsent")
+        XCTAssertEqual(editor.value as? String, "unsent")
+        for (pose, label) in [(DuoPose.stay, "reply-typing"), (.wide, "reply-wide"),
+                              (.tall, "reply-tall"), (.cover, "reply-return")] {
+            try duo(app, pose, label)
+            XCTAssertTrue(editor.waitForExistence(timeout: 8))
+            XCTAssertEqual(editor.value as? String, "unsent")
+        }
+    }
+
+    func testDuoDarkTabsAndForumInput() throws {
+        try requireDuoDriver()
+        let app = launchApp(additionalArguments: ["-dev.infinityf4p.tiebapure.appearance", "dark"],
+                            resetAppearance: false, disableAnimations: false)
+        try duo(app, .cover, "tabs-cover")
+        rootTab("进吧", in: app).tap()
+        let field = app.textFields["输入吧名"]
+        XCTAssertTrue(field.waitForExistence(timeout: 8))
+        field.tap()
+        field.typeText("test")
+        try duo(app, .wide, "tabs-forums")
+        XCTAssertEqual(field.value as? String, "test")
+        rootTab("我的", in: app).tap()
+        try duo(app, .tall, "tabs-me")
+        try duo(app, .side, "tabs-side")
+        rootTab("首页", in: app).tap()
+        try duo(app, .cover, "tabs-return")
+        XCTAssertTrue(app.buttons["home-search-button"].isHittable)
+    }
+
+    func testDuoMovieKeepsPauseAndCloseAvailable() throws {
+        try requireDuoDriver()
+        let app = try startFixtureMovie("wide")
+        pauseFixture(app)
+        let player = app.descendants(matching: .any)["full-screen-video-player"]
+        let play = playerButton(["Play", "播放"], in: app)
+        for (pose, label) in [(DuoPose.cover, "movie-cover"), (.wide, "movie-wide"),
+                              (.tall, "movie-tall"), (.cover, "movie-return")] {
+            try duo(app, pose, label)
+            XCTAssertTrue(player.waitForExistence(timeout: 8))
+            XCTAssertTrue(waitForHittable(play, expected: true, timeout: 5), label)
+            XCTAssertTrue(app.frame.contains(play.frame))
+        }
+        let close = playerButton(["Close", "关闭", "完成"], in: app)
+        XCTAssertTrue(close.isHittable)
+        close.tap()
+        XCTAssertTrue(player.waitForNonExistence(timeout: 8))
+    }
+
+    func testDuoImageZoomAndPagingThroughFold() throws {
+        try requireDuoDriver()
+        let app = launchApp(additionalArguments: ["UITEST_IMAGE_VIEWER", "UITEST_IMAGE_VIEWER_MULTIPLE"],
+                            disableAnimations: false)
+        try duo(app, .cover, "image-cover")
+        let page = app.images["full-screen-image-zoom-surface-0"]
+        XCTAssertTrue(page.waitForExistence(timeout: 8))
+        page.doubleTap()
+        try duo(app, .stay, "image-zoom")
+        try duo(app, .wide, "image-wide")
+        XCTAssertTrue(page.isHittable)
+        page.swipeLeft()
+        let next = app.images["full-screen-image-zoom-surface-1"]
+        XCTAssertTrue(next.waitForExistence(timeout: 8))
+        try duo(app, .tall, "image-second")
+        try duo(app, .cover, "image-closed")
+        XCTAssertEqual(app.staticTexts["image-page-indicator"].label, "第2张，共2张")
+        next.tap()
+        XCTAssertTrue(app.staticTexts["图片来源页"].waitForExistence(timeout: 8))
+    }
+
+    func testDuoAccessibleReaderAndLogin() throws {
+        try requireDuoDriver()
+        let app = launchApp(additionalArguments: ["UITEST_LOGIN_REDIRECT_FIXTURE",
+                            "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"],
+                            disableAnimations: false)
+        try duo(app, .cover, "large-cover")
+        try duo(app, .wide, "large-wide")
+        try duo(app, .cover, "large-return")
+        guard openAccountLoginFixture(in: app) != nil else { return }
+        app.segmentedControls.buttons["扫码登录"].tap()
+        let qr = app.buttons["模拟扫码确认"]
+        XCTAssertTrue(qr.waitForExistence(timeout: 12))
+        try duo(app, .stay, "large-qr")
+        try duo(app, .wide, "large-qr-wide")
+        assertScanTargetIsVisible(qr, in: app)
+        try duo(app, .cover, "large-qr-return")
+        assertScanTargetIsVisible(qr, in: app)
+    }
+}
+#endif

@@ -41,20 +41,14 @@ struct HomeView: View {
             account: account,
             navigationPath: $navigationPath,
             detailPath: $splitDetailPath,
+            showsSearch: $showsSplitSearch,
             openThreadInDetail: { openThreadInSplitDetail($0) },
             openThreadInCompact: { openThreadInCompactStack($0) },
-            listColumn: { feedColumn },
-            detailRoot: { placeholder in
-                // Regular width routes global search into the detail column so
-                // the feed list stays visible and drivable next to it.
-                placeholder
-                    .navigationDestination(isPresented: $showsSplitSearch) {
-                        SearchResultsView(account: account, scope: .global, initialKeyword: "")
-                    }
-            }
+            listColumn: { feedColumn }
         )
         .toolbar(.visible, for: .tabBar)
         .onChange(of: readerLayoutClass) { sizeClass in
+            guard !ReaderNavigationPolicy.usesStableColumns else { return }
             foldNavigationForSizeClassChange(to: sizeClass)
         }
         .onChange(of: refreshToken) { _ in
@@ -335,7 +329,7 @@ struct HomeView: View {
     }
 
     private var usesSplitDetailLayout: Bool {
-        readerLayoutClass == .regular
+        ReaderNavigationPolicy.usesStableColumns || readerLayoutClass == .regular
     }
 
     private func removeNavigationRouteIfCurrent(_ route: HomeNavigationRoute) {

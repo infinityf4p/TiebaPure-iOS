@@ -39,6 +39,7 @@ struct ForumHubView: View {
         )
         .toolbar(.visible, for: .tabBar)
         .onChange(of: readerLayoutClass) { sizeClass in
+            guard !ReaderNavigationPolicy.usesStableColumns else { return }
             bridgeDetailForSizeClassChange(to: sizeClass)
         }
     }
@@ -394,7 +395,7 @@ struct ForumHubView: View {
     }
 
     private func openThreadFromForum(_ route: ReaderSplitThreadRoute) {
-        if readerLayoutClass == .regular {
+        if ReaderNavigationPolicy.usesStableColumns || readerLayoutClass == .regular {
             splitDetailPath = [route]
         } else {
             navigationPath.append(.thread(route))

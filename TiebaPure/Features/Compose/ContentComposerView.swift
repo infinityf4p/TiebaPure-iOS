@@ -4,6 +4,26 @@ import SwiftUI
 import UIKit
 import UniformTypeIdentifiers
 
+/// Separate from the sheet's presentation so typing never rebuilds its host.
+/// Each route gets a fresh editor, including temporary and recovered drafts.
+@MainActor
+final class ContentComposerEditor: ObservableObject {
+    @Published var title = ""
+    @Published var bodyText = ""
+    @Published var attachments: [ContentSubmissionImage] = []
+    @Published fileprivate var savedSnapshot = ContentComposerSnapshot(title: "", body: "", images: [])
+    @Published fileprivate var submissionState: ContentComposerSubmissionState = .idle
+    @Published fileprivate var isSavingDraft = false
+    @Published fileprivate var draftStatusMessage: String?
+
+    func restore(_ draft: ContentDraft?, kind: ContentSubmissionKind) {
+        title = draft?.title ?? ""
+        bodyText = draft?.body ?? ""
+        attachments = Array((draft?.images ?? []).prefix(ContentComposerPolicy.maximumImages(for: kind)))
+        savedSnapshot = ContentComposerSnapshot(title: title, body: bodyText, images: attachments)
+    }
+}
+
 struct ContentComposerView: View {
     typealias SaveDraftAction = @MainActor (ContentSubmissionRequest) async throws -> Void
     typealias SendAction = @MainActor (ContentSubmissionRequest) async throws -> ContentSubmissionReceipt
@@ -15,17 +35,11 @@ struct ContentComposerView: View {
     private let onSend: SendAction
     private let onSent: (ContentSubmissionReceipt) -> Void
 
-    @State private var title: String
-    @State private var bodyText: String
-    @State private var attachments: [ContentSubmissionImage]
-    @State private var savedSnapshot: ContentComposerSnapshot
+    @ObservedObject private var editor: ContentComposerEditor
     @State private var photoSelection: [PhotosPickerItem] = []
     @State private var photoLoadingTask: Task<Void, Never>?
     @State private var photoLoadProgress: (completed: Int, total: Int)?
     @State private var attachmentErrorMessage: String?
-    @State private var submissionState: ContentComposerSubmissionState = .idle
-    @State private var isSavingDraft = false
-    @State private var draftStatusMessage: String?
     @State private var showsEmoticons = false
     @State private var showsUnsavedChangesConfirmation = false
     @StateObject private var dismissalGate = ContentComposerDismissalGate()
@@ -36,9 +50,7 @@ struct ContentComposerView: View {
 
     init(
         target: ContentSubmissionTarget,
-        initialTitle: String = "",
-        initialBody: String = "",
-        initialImages: [ContentSubmissionImage] = [],
+        editor: ContentComposerEditor,
         onCancel: @escaping () -> Void,
         onSaveDraft: SaveDraftAction?,
         onSend: @escaping SendAction,
@@ -49,17 +61,7 @@ struct ContentComposerView: View {
         self.onSaveDraft = onSaveDraft
         self.onSend = onSend
         self.onSent = onSent
-        let initialAttachments = Array(initialImages.prefix(
-            ContentComposerPolicy.maximumImages(for: target.kind)
-        ))
-        _title = State(initialValue: initialTitle)
-        _bodyText = State(initialValue: initialBody)
-        _attachments = State(initialValue: initialAttachments)
-        _savedSnapshot = State(initialValue: ContentComposerSnapshot(
-            title: initialTitle,
-            body: initialBody,
-            images: initialAttachments
-        ))
+        self.editor = editor
     }
 
     private var emoticonAnimation: Animation? {
@@ -87,7 +89,7 @@ struct ContentComposerView: View {
 
                     bodySection
 
-                    if attachments.isEmpty == false || photoLoadProgress != nil {
+                    if editor.attachments.isEmpty == false || photoLoadProgress != nil {
                         attachmentSection
                     }
 
@@ -165,12 +167,12 @@ struct ContentComposerView: View {
                     .font(.headline)
                 Spacer(minLength: 12)
                 characterCounter(
-                    title.count,
+                    editor.title.count,
                     limit: ContentSubmissionPolicy.maximumTitleCharacters
                 )
             }
 
-            TextField("请输入帖子标题", text: $title, axis: .vertical)
+            TextField("请输入帖子标题", text: $editor.title, axis: .vertical)
                 .textFieldStyle(.plain)
                 .font(.body)
                 .lineLimit(1...3)
@@ -197,13 +199,13 @@ struct ContentComposerView: View {
                     .font(.headline)
                 Spacer(minLength: 12)
                 characterCounter(
-                    bodyText.count,
+                    editor.bodyText.count,
                     limit: ContentSubmissionPolicy.maximumBodyCharacters
                 )
             }
 
             ZStack(alignment: .topLeading) {
-                if bodyText.isEmpty {
+                if editor.bodyText.isEmpty {
                     Text(target.kind == .newThread ? "请输入帖子正文" : "请输入回复内容")
                         .foregroundStyle(.tertiary)
                         .padding(.horizontal, 16)
@@ -211,7 +213,7 @@ struct ContentComposerView: View {
                         .allowsHitTesting(false)
                 }
 
-                TextEditor(text: $bodyText)
+                TextEditor(text: $editor.bodyText)
                     .font(.body)
                     .focused($focusedField, equals: .body)
                     .scrollContentBackground(.hidden)
@@ -235,14 +237,14 @@ struct ContentComposerView: View {
                 Text("图片")
                     .font(.headline)
                 Spacer(minLength: 12)
-                Text("\(attachments.count)/\(ContentSubmissionPolicy.maximumImages)")
+                Text("\(editor.attachments.count)/\(ContentSubmissionPolicy.maximumImages)")
                     .font(.caption.monospacedDigit())
                     .foregroundStyle(.secondary)
             }
 
             ScrollView(.horizontal) {
                 LazyHStack(spacing: 12) {
-                    ForEach(attachments) { attachment in
+                    ForEach(editor.attachments) { attachment in
                         ContentComposerAttachmentView(attachment: attachment) {
                             removeAttachment(id: attachment.id)
                         }
@@ -293,9 +295,9 @@ struct ContentComposerView: View {
                 ) {
                     ForEach(ContentComposerEmoticonCatalog.entries) { entry in
                         ContentComposerEmoticonButton(entry: entry) {
-                            bodyText = ContentComposerPolicy.appendingEmoticon(
+                            editor.bodyText = ContentComposerPolicy.appendingEmoticon(
                                 entry.token,
-                                to: bodyText
+                                to: editor.bodyText
                             )
                         }
                     }
@@ -318,15 +320,15 @@ struct ContentComposerView: View {
                 )
             }
 
-            if let draftStatusMessage {
+            if let statusMessage = editor.draftStatusMessage {
                 ContentComposerStatusView(
-                    message: draftStatusMessage,
+                    message: statusMessage,
                     systemImage: "doc.badge.checkmark",
                     tint: .secondary
                 )
             }
 
-            switch submissionState {
+            switch editor.submissionState {
             case .idle, .submitting:
                 EmptyView()
             case .sent:
@@ -357,7 +359,7 @@ struct ContentComposerView: View {
 
         ToolbarItem(placement: .confirmationAction) {
             Button(action: submit) {
-                if submissionState == .submitting {
+                if editor.submissionState == .submitting {
                     ProgressView()
                         .controlSize(.small)
                         .frame(minWidth: 44, minHeight: 44)
@@ -405,7 +407,7 @@ struct ContentComposerView: View {
     @ViewBuilder
     private var mediaButton: some View {
         let remaining = ContentComposerPolicy.remainingImageSlots(
-            currentCount: attachments.count,
+            currentCount: editor.attachments.count,
             kind: target.kind
         )
         if target.kind == .newThread {
@@ -467,7 +469,7 @@ struct ContentComposerView: View {
 
     private var saveDraftButton: some View {
         Button(action: saveDraft) {
-            if isSavingDraft {
+            if editor.isSavingDraft {
                 ProgressView()
                     .controlSize(.small)
                     .frame(minWidth: 88, minHeight: 44)
@@ -485,39 +487,39 @@ struct ContentComposerView: View {
     private var currentRequest: ContentSubmissionRequest {
         ContentSubmissionRequest(
             target: target,
-            title: title,
-            body: bodyText,
-            images: attachments
+            title: editor.title,
+            body: editor.bodyText,
+            images: editor.attachments
         )
     }
 
     private var currentSnapshot: ContentComposerSnapshot {
-        ContentComposerSnapshot(title: title, body: bodyText, images: attachments)
+        ContentComposerSnapshot(title: editor.title, body: editor.bodyText, images: editor.attachments)
     }
 
     private var hasUnsavedChanges: Bool {
-        currentSnapshot != savedSnapshot
+        currentSnapshot != editor.savedSnapshot
     }
 
     private var isBusy: Bool {
-        submissionState == .submitting || isSavingDraft
+        editor.submissionState == .submitting || editor.isSavingDraft
     }
 
     private var allowsDismissal: Bool {
-        isBusy == false && (hasUnsavedChanges == false || submissionState.didSucceed)
+        isBusy == false && (hasUnsavedChanges == false || editor.submissionState.didSucceed)
     }
 
     private var canSubmit: Bool {
         guard isBusy == false,
               photoLoadProgress == nil,
-              submissionState.didSucceed == false else {
+              editor.submissionState.didSucceed == false else {
             return false
         }
         return ContentComposerPolicy.validationMessage(for: currentRequest) == nil
     }
 
     private var sendDisabledReason: String {
-        if submissionState.didSucceed {
+        if editor.submissionState.didSucceed {
             return "内容已发送"
         }
         if photoLoadProgress != nil {
@@ -534,28 +536,28 @@ struct ContentComposerView: View {
     }
 
     private func submit() {
-        guard isBusy == false, submissionState.didSucceed == false else { return }
+        guard isBusy == false, editor.submissionState.didSucceed == false else { return }
         let request = currentRequest
         if let message = ContentComposerPolicy.validationMessage(for: request) {
-            submissionState = .failed(message)
+            editor.submissionState = .failed(message)
             return
         }
 
         focusedField = nil
-        draftStatusMessage = nil
-        submissionState = .submitting
+        editor.draftStatusMessage = nil
+        editor.submissionState = .submitting
         Task {
             do {
                 let receipt = try await onSend(request)
                 // A successful write is irreversible. Consume its receipt even
                 // if SwiftUI cancelled the view-owned caller while it awaited.
-                submissionState = .sent(receipt)
+                editor.submissionState = .sent(receipt)
                 dismissalGate.allowProgrammaticDismissal()
                 onSent(receipt)
             } catch is CancellationError {
-                submissionState = .idle
+                editor.submissionState = .idle
             } catch {
-                submissionState = .failed(error.localizedDescription)
+                editor.submissionState = .failed(error.localizedDescription)
             }
         }
     }
@@ -577,27 +579,27 @@ struct ContentComposerView: View {
     private func persistDraft(thenClose: Bool) {
         guard let onSaveDraft, isBusy == false, photoLoadProgress == nil else { return }
         let request = currentRequest
-        isSavingDraft = true
-        draftStatusMessage = nil
+        editor.isSavingDraft = true
+        editor.draftStatusMessage = nil
         Task {
             var didSave = false
             do {
                 try await onSaveDraft(request)
                 // Once persistence reports success, consume it even if the
                 // view-owned task was cancelled during the final disk write.
-                savedSnapshot = ContentComposerSnapshot(
+                editor.savedSnapshot = ContentComposerSnapshot(
                     title: request.title,
                     body: request.body,
                     images: request.images
                 )
-                draftStatusMessage = "草稿已保存"
+                editor.draftStatusMessage = "草稿已保存"
                 didSave = true
             } catch is CancellationError {
                 // The caller owns cancellation; do not turn it into an error banner.
             } catch {
-                draftStatusMessage = "草稿保存失败：\(error.localizedDescription)"
+                editor.draftStatusMessage = "草稿保存失败：\(error.localizedDescription)"
             }
-            isSavingDraft = false
+            editor.isSavingDraft = false
             if thenClose, didSave {
                 DispatchQueue.main.async {
                     closeProgrammatically()
@@ -616,7 +618,7 @@ struct ContentComposerView: View {
         photoLoadingTask?.cancel()
 
         let remaining = ContentComposerPolicy.remainingImageSlots(
-            currentCount: attachments.count,
+            currentCount: editor.attachments.count,
             kind: target.kind
         )
         let items = Array(selection.prefix(remaining))
@@ -649,29 +651,29 @@ struct ContentComposerView: View {
 
             guard Task.isCancelled == false else { return }
             let available = ContentComposerPolicy.remainingImageSlots(
-                currentCount: attachments.count,
+                currentCount: editor.attachments.count,
                 kind: target.kind
             )
-            attachments.append(contentsOf: prepared.prefix(available))
+            editor.attachments.append(contentsOf: prepared.prefix(available))
             attachmentErrorMessage = firstErrorMessage
             photoLoadProgress = nil
             photoLoadingTask = nil
-            if submissionState.didSucceed == false {
-                submissionState = .idle
+            if editor.submissionState.didSucceed == false {
+                editor.submissionState = .idle
             }
         }
     }
 
     private func removeAttachment(id: UUID) {
-        attachments.removeAll { $0.id == id }
+        editor.attachments.removeAll { $0.id == id }
         attachmentErrorMessage = nil
-        if submissionState.didSucceed == false {
-            submissionState = .idle
+        if editor.submissionState.didSucceed == false {
+            editor.submissionState = .idle
         }
     }
 }
 
-private struct ContentComposerSnapshot: Equatable {
+fileprivate struct ContentComposerSnapshot: Equatable {
     var title: String
     var body: String
     var images: [ContentSubmissionImage]
@@ -1047,7 +1049,7 @@ private enum ContentComposerField: Hashable {
     case body
 }
 
-private enum ContentComposerSubmissionState: Equatable {
+fileprivate enum ContentComposerSubmissionState: Equatable {
     case idle
     case submitting
     case sent(ContentSubmissionReceipt)

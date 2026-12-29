@@ -4,6 +4,48 @@ import XCTest
 @testable import TiebaPure
 
 final class ContentComposerPolicyTests: XCTestCase {
+    @MainActor
+    func testComposerRemountKeepsOnlyThisRoutesUnsentChanges() {
+        let forum = Forum(id: 42, name: "fixture", displayName: "测试吧", memberCount: 0, threadCount: 0)
+        let target = ContentSubmissionTarget.newThread(in: forum)
+        let attachment = ContentSubmissionImage(data: Data([7]), pixelWidth: 1, pixelHeight: 1)
+        let saved = ContentDraft(
+            accountID: "test", target: target, title: "原题", body: "原文",
+            images: [], updatedAt: Date(timeIntervalSince1970: 12)
+        )
+        let route = ContentComposerRoute(target: target)
+        route.restore(saved)
+        XCTAssertEqual(route.editor.title, saved.title)
+        route.editor.title = "改题"
+        route.editor.bodyText = "尚未发送"
+        route.editor.attachments = [attachment]
+        route.restore(saved)
+
+        XCTAssertEqual(route.editor.title, "改题")
+        XCTAssertEqual(route.editor.bodyText, "尚未发送")
+        XCTAssertEqual(route.editor.attachments, [attachment])
+        XCTAssertEqual(route.draft, saved)
+
+        let reopened = ContentComposerRoute(target: target)
+        reopened.restore(saved)
+        XCTAssertNotEqual(route, reopened)
+        XCTAssertEqual(reopened.editor.bodyText, saved.body)
+        XCTAssertTrue(reopened.editor.attachments.isEmpty)
+    }
+
+    @MainActor
+    func testTemporaryEditorNeverRestoresOrReplacesTheUnderlyingDraftOnRemount() {
+        let forum = Forum(id: 42, name: "fixture", displayName: "测试吧", memberCount: 0, threadCount: 0)
+        let route = ContentComposerRoute(target: .newThread(in: forum))
+        route.draftLoadState = .temporary
+        route.editor.bodyText = "仅本次"
+        route.restore(nil)
+        XCTAssertEqual(route.draftLoadState, .temporary)
+        XCTAssertFalse(route.draftLoadState.allowsDraftChanges)
+        XCTAssertEqual(route.editor.bodyText, "仅本次")
+        XCTAssertNil(route.draft)
+    }
+
     func testForumResolverUsesKnownIDAndRequiresForumName() {
         let known = Forum(
             id: 42,

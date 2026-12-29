@@ -5,10 +5,16 @@ import XCTest
 @testable import TiebaPure
 
 final class TiebaPureSmokeTests: XCTestCase {
-    func testPhoneReaderNeedsTwoUsableColumnsAndEnoughVerticalSpace() {
-        let supportsSplit = ReaderSplitColumnWidthPolicy.supportsPhoneSplit(in:)
+    func testReaderNeedsTwoUsableColumnsAndEnoughVerticalSpace() {
+        let supportsSplit = ReaderSplitColumnWidthPolicy.supportsSplit(in:)
         XCTAssertFalse(supportsSplit(CGSize(width: 932, height: 430)))
-        XCTAssertFalse(supportsSplit(CGSize(width: 820, height: 900)))
+        XCTAssertFalse(supportsSplit(CGSize(width: 669, height: 951)))
+        XCTAssertFalse(supportsSplit(CGSize(width: 466, height: 678)))
+        XCTAssertFalse(supportsSplit(CGSize(width: 951, height: 499)))
+        XCTAssertFalse(supportsSplit(CGSize(width: CGFloat.infinity, height: 678)))
+        XCTAssertTrue(supportsSplit(CGSize(width: 820, height: 900)))
+        XCTAssertTrue(supportsSplit(CGSize(width: 951, height: 669)))
+        XCTAssertTrue(supportsSplit(CGSize(width: 760, height: 500)))
         XCTAssertFalse(supportsSplit(CGSize(width: 740, height: 620)))
         XCTAssertTrue(supportsSplit(CGSize(width: 840, height: 630)))
 
@@ -20,6 +26,18 @@ final class TiebaPureSmokeTests: XCTestCase {
         XCTAssertEqual(environment.readerLayoutClass, .regular)
         environment.horizontalSizeClass = .compact
         XCTAssertEqual(environment.readerLayoutClass, .compact)
+    }
+
+    func testReaderColumnLimitsAlwaysLeaveSpaceForTheDetail() {
+        for width in stride(from: 760, through: 1_500, by: 5) {
+            let width = CGFloat(width)
+            let maximum = ReaderSplitColumnWidthPolicy.maximumWidth(containerWidth: width)
+            let preferred = ReaderSplitColumnWidthPolicy.preferredWidth(containerWidth: width)
+            XCTAssertGreaterThanOrEqual(preferred, ReaderSplitColumnWidthPolicy.minimumListWidth)
+            XCTAssertLessThanOrEqual(preferred, maximum)
+            XCTAssertLessThanOrEqual(maximum, 560)
+            XCTAssertGreaterThanOrEqual(width - maximum, 440)
+        }
     }
 
     func testReaderSplitColumnWidthUsesLandscapeSpaceWithoutStarvingDetail() {
@@ -1579,6 +1597,46 @@ final class TiebaPureSmokeTests: XCTestCase {
             FullScreenImageDecodePolicy.maximumPreviewDecodedPixelSize
         )
         XCTAssertEqual(TiebaImageDecodePolicy.maximumDecodedPixelSize, 4_096)
+    }
+
+    @MainActor
+    func testFullScreenPreviewTracksItsViewportWhenTheSamePageUnfolds() throws {
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 951, height: 669))
+        let viewport = UIScrollView(frame: CGRect(x: 0, y: 0, width: 466, height: 678))
+        window.addSubview(viewport)
+        let scale = viewport.traitCollection.displayScale
+        XCTAssertGreaterThan(scale, 0)
+        let cover = FullScreenImageDecodePolicy.previewTargetPixelSize(in: viewport)
+        XCTAssertEqual(cover, Int(ceil(678 * min(scale, 3))))
+        viewport.bounds.size = window.bounds.size
+        let opened = FullScreenImageDecodePolicy.previewTargetPixelSize(in: viewport)
+        XCTAssertEqual(opened, Int(ceil(951 * min(scale, 3))))
+
+        let preview = try XCTUnwrap(URL(string: "https://tiebapic.baidu.com/forum/pic/item/preview.jpg"))
+        let original = try XCTUnwrap(URL(string: "https://tiebapic.baidu.com/forum/pic/item/original.jpg"))
+        func upgrade(at target: Int, state: FullScreenOriginalImageLoadState = .available) -> Bool {
+            FullScreenImageResolutionUpgradePolicy.shouldUpgrade(
+                previewPixelSize: CGSize(width: CGFloat(cover) / 2, height: CGFloat(cover)),
+                targetPixelSize: target, pageIndex: 1, currentIndex: 1,
+                didFinishPresentation: true, previewURL: preview, originalURL: original,
+                originalState: state
+            )
+        }
+        XCTAssertFalse(upgrade(at: cover))
+        XCTAssertTrue(upgrade(at: opened))
+        XCTAssertFalse(upgrade(at: opened, state: .loading))
+        XCTAssertFalse(upgrade(at: opened, state: .failed))
+        XCTAssertFalse(upgrade(at: opened, state: .loaded))
+        viewport.bounds.size = CGSize(width: 678, height: 466)
+        XCTAssertEqual(FullScreenImageDecodePolicy.previewTargetPixelSize(in: viewport), cover)
+    }
+
+    func testFullScreenPreviewBoundsTheDecodeBeforeConvertingToInt() {
+        let target = FullScreenImageDecodePolicy.previewTargetPixelSize(for:displayScale:)
+        XCTAssertEqual(target(CGSize(width: CGFloat.greatestFiniteMagnitude, height: 480), 3), 3_072)
+        XCTAssertEqual(target(CGSize(width: 640, height: CGFloat.nan), 3), 1_024)
+        XCTAssertEqual(target(CGSize(width: 640, height: 480), .infinity), 1_024)
+        XCTAssertEqual(target(.zero, 3), 1_024)
     }
 
     func testFullScreenImageAutomaticallyUpgradesOnlyVisibleInsufficientPreview() throws {
