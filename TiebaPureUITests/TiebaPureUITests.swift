@@ -2020,6 +2020,12 @@ final class TiebaPureUITests: XCTestCase {
         XCTAssertFalse(app.buttons["超长昵称、深色模式和辅助功能字号"].exists)
     }
 
+    func testHomeTabReselectRetriesTheVisibleHotCategory() {
+        assertFailedHotCategoryRecovers { app in
+            rootTab("首页", in: app).tap()
+        }
+    }
+
     func testHotToolbarRefreshCanRecoverAFailedCategory() {
         assertFailedHotCategoryRecovers { app in
             app.buttons["home-refresh-button"].tap()
@@ -2119,6 +2125,38 @@ final class TiebaPureUITests: XCTestCase {
         XCTAssertTrue(topic.waitForExistence(timeout: 5))
         XCTAssertFalse(app.buttons["确定性主帖：回复筛选与媒体布局"].exists)
         XCTAssertTrue(app.buttons["超长昵称、深色模式和辅助功能字号"].exists)
+    }
+
+    func testHomeReselectAtTopRefreshesOnlyAfterReturningFromAnotherTab() {
+        let app = launchApp(scenario: "refreshUpdate", disableAnimations: false)
+        let first = app.buttons["确定性主帖：回复筛选与媒体布局"]
+        let updated = app.buttons["下拉刷新已更新"]
+        XCTAssertTrue(first.waitForExistence(timeout: 30))
+        rootTab("进吧", in: app).tap()
+        XCTAssertTrue(app.textFields["输入吧名"].waitForExistence(timeout: 10))
+        rootTab("首页", in: app).tap()
+        XCTAssertTrue(first.waitForExistence(timeout: 10))
+        XCTAssertFalse(updated.waitForExistence(timeout: 2))
+        rootTab("首页", in: app).tap()
+        XCTAssertTrue(updated.waitForExistence(timeout: 10))
+        XCTAssertTrue(updated.isHittable)
+    }
+
+    func testHomeTabAcceptsReselectionAcrossTheWholeButton() {
+        let app = launchApp(scenario: "refreshUpdate", disableAnimations: false)
+        let first = app.buttons["确定性主帖：回复筛选与媒体布局"]
+        let updated = app.buttons["下拉刷新已更新"]
+        XCTAssertTrue(first.waitForExistence(timeout: 25))
+        let home = rootTab("首页", in: app)
+        home.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.32)).tap()
+        XCTAssertTrue(updated.waitForExistence(timeout: 10))
+
+        let scroll = app.scrollViews["home-feed-scroll-view"]
+        scroll.swipeUp()
+        scroll.swipeUp()
+        XCTAssertFalse(updated.isHittable)
+        home.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.70)).tap()
+        XCTAssertTrue(waitForHittable(updated, expected: true, timeout: 8))
     }
 
     func testHomeTabReselectWithNormalAnimations() {

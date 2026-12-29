@@ -310,11 +310,11 @@ private struct MainTabView: View {
                 .allowsHitTesting(false)
                 .accessibilityHidden(true)
         }
-        .background(
-            TabSelectionObserver {
-                homeRefreshToken += 1
+        .background {
+            if #unavailable(iOS 27.0) {
+                TabSelectionObserver { homeRefreshToken += 1 }
             }
-        )
+        }
     }
 
     @available(iOS 18.0, *)
@@ -360,7 +360,11 @@ private struct MainTabView: View {
         Binding(
             get: { selectedTab },
             set: { newValue in
-                selectedTab = newValue
+                if #available(iOS 27.0, *), selectedTab == .home, newValue == .home {
+                    homeRefreshToken += 1
+                } else {
+                    selectedTab = newValue
+                }
             }
         )
     }
