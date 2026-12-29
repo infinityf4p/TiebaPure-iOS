@@ -1,4 +1,8 @@
 name: iOS CI
+run-name: >-
+  ${{ github.event_name == 'workflow_dispatch' &&
+      format('iOS · {0} · {1}', inputs.check, github.ref_name) ||
+      github.event.pull_request.title || github.event.head_commit.message || github.workflow }}
 
 on:
   push:
@@ -150,45 +154,14 @@ jobs:
     if: github.event_name == 'workflow_dispatch' && (inputs.check == 'iphone' || inputs.check == 'candidate')
     runs-on: xcode-27
     timeout-minutes: 65
-    strategy:
-      fail-fast: false
-      matrix:
-        runtime: ['27-0', '27-2']
     env:
       DEVELOPER_DIR: /Applications/Xcode_27.3.app/Contents/Developer
-      RUNTIME: com.apple.CoreSimulator.SimRuntime.iOS-${{ matrix.runtime }}
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
         with:
           persist-credentials: false
       - name: Test Home reselection and navigation on iPhone
-        run: |
-          set -euo pipefail
-          id="$(xcrun simctl create 'TiebaPure Phone CI' com.apple.CoreSimulator.SimDeviceType.iPhone-17 "$RUNTIME")"
-          trap 'xcrun simctl shutdown "$id" || true; xcrun simctl delete "$id"' EXIT
-          xcrun simctl bootstatus "$id" -b
-          xcodebuild -project TiebaPure.xcodeproj -scheme TiebaPure \
-            -configuration Debug \
-            -destination "platform=iOS Simulator,id=$id" \
-            -derivedDataPath "$DERIVED_DATA" -jobs 3 \
-            -parallel-testing-enabled NO -onlyUsePackageVersionsFromResolvedFile \
-            test \
-            -only-testing:TiebaPureTests/HomeNavigationTests \
-            -only-testing:TiebaPureUITests/TiebaPureUITests/testHomeReselectAtTopRefreshesOnlyAfterReturningFromAnotherTab \
-            -only-testing:TiebaPureUITests/TiebaPureUITests/testForegroundBackgroundKeepsFixtureContent \
-            -only-testing:TiebaPureUITests/TiebaPureUITests/testForegroundKeepsTheHotCategoryUntilManualRefresh \
-            -only-testing:TiebaPureUITests/TiebaPureUITests/testHomeTabReselectWithNormalAnimations \
-            -only-testing:TiebaPureUITests/TiebaPureUITests/testHomeTabReselectFromDetailOnlyReturnsToFeed \
-            -only-testing:TiebaPureUITests/TiebaPureUITests/testHomeTabReselectFromSearchOnlyReturnsToFeed \
-            -only-testing:TiebaPureUITests/TiebaPureUITests/testHomeTabReselectDuringInFlightRefreshReturnsToTop \
-            -only-testing:TiebaPureUITests/TiebaPureUITests/testHomeTabReselectAfterScrollingRefreshesContent \
-            -only-testing:TiebaPureUITests/TiebaPureUITests/testHomeTabReselectInterruptsPaginationAndRefreshesImmediately \
-            -only-testing:TiebaPureUITests/TiebaPureUITests/testHomeToolbarRefreshWorksAfterScrolling \
-            -only-testing:TiebaPureUITests/TiebaPureUITests/testHomeTabAcceptsReselectionAcrossTheWholeButton \
-            -only-testing:TiebaPureUITests/TiebaPureUITests/testHomeTabReselectRetriesTheVisibleHotCategory \
-            -only-testing:TiebaPureUITests/TiebaPureUITests/testForumInputCanDismissTheKeyboardWithoutEnteringTheForum \
-            -only-testing:TiebaPureUITests/TiebaPureUITests/testForumThreadUserProfileRightSwipeNeverSkipsThread \
-            -only-testing:TiebaPureUITests/TiebaPureUITests/testRepeatedUserProfileRightSwipesNeverSkipTheThread
+        run: python3 -u scripts/ios27_smoke.py iphone
 
   duo:
     if: github.event_name == 'workflow_dispatch' && (inputs.check == 'duo' || inputs.check == 'candidate')
@@ -201,9 +174,9 @@ jobs:
         with:
           persist-credentials: false
       - name: Check both displays with local fixtures
-        run: python3 -u scripts/duo-smoke.py
+        run: python3 -u scripts/ios27_smoke.py duo
       - name: Collect fixture screenshots
-        if: always()
+        if: ${{ !cancelled() && hashFiles('artifacts/duo/poses.json') != '' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: duo-fixtures

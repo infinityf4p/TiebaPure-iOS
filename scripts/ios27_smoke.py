@@ -1,4 +1,5 @@
-"""Exercise both displays on a fresh iPhone Duo. Only synthetic data is used."""
+"""Run iOS 27 regression checks on a disposable GitHub runner with synthetic fixtures."""
+import argparse
 import hashlib
 import json
 import os
@@ -10,7 +11,8 @@ import tempfile
 import time
 
 RESULTS = Path("artifacts/duo")
-DEVICE = "com.apple.CoreSimulator.SimDeviceType.iPhone-Duo"
+DUO = "com.apple.CoreSimulator.SimDeviceType.iPhone-Duo"
+PHONE = "com.apple.CoreSimulator.SimDeviceType.iPhone-17"
 RUNTIME = "com.apple.CoreSimulator.SimRuntime.iOS-27-2"
 # Simulator input only. This is never built into any app or test target.
 DUOCTL = "c6ff3e961a9858fb061907448e702d7d1617dc4a"
@@ -150,42 +152,64 @@ def dispose(device):
             print("Timed out during", command, device)
 
 
-def new_device(model, runtime, name):
-    # Match ci-simulator.sh. Do not reuse a failed data migration or rerun
-    # tests after an assertion. All of this happens before the test runner.
-    for attempt in range(3):
-        device = sim("create", name, model, runtime)
-        require(re.fullmatch(r"[A-F0-9-]{36}", device), "Bad simctl device ID")
-        print("Booting", runtime, name, attempt + 1)
+def runtime_for(state, model):
+    # iOS 27.2 ships a second runtime dedicated to the inner and cover displays.
+    available = [r for r in state["runtimes"] if r["isAvailable"] and
+                 (r["identifier"] == RUNTIME or r["identifier"].startswith(RUNTIME + "-"))]
+    compatible = [r["identifier"] for r in available
+                  if any(d["identifier"] == model for d in r.get("supportedDeviceTypes", []))]
+    if not compatible:
+        compatible = [r["identifier"] for r in available if not r.get("supportedDeviceTypes")]
+    if model == PHONE:
+        require(RUNTIME in compatible, "No regular iPhone runtime for " + RUNTIME)
+        return RUNTIME
+    require(compatible, "No iPhone Duo runtime for " + RUNTIME)
+    return sorted(compatible, reverse=True)[0]
+
+
+def new_device(model, runtime):
+    # A migration failure can be reported alongside a successful exit code.
+    # Only boot failures get a fresh device. Never repeat test assertions.
+    for attempt in range(2):
+        device = None
         try:
+            print(f"Boot {attempt + 1}: {runtime} {model} load={os.getloadavg()}")
+            device = sim("create", "TiebaPure CI", model, runtime, timeout=150)
+            require(re.fullmatch(r"[A-F0-9-]{36}", device), "Bad simctl device ID")
             media = Path.home() / "Library/Developer/CoreSimulator/Devices" / device / "data/Media"
             (media / "Photos/Videos").mkdir(parents=True, exist_ok=True)
-            sim("boot", device, timeout=100)
-            status = sim("bootstatus", device, "-b", timeout=330)
-            print(status[-380:])
-            if "Data Migration Failed" not in status:
-                sim("spawn", device, "launchctl", "print", "system", timeout=40)
+            status = sim("bootstatus", device, "-b", timeout=600)
+            print(status[-500:], "load", os.getloadavg())
+            if "data migration failed" not in status.lower():
                 return device
         except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as exc:
             print("Simulator boot error", str(exc)[:250])
-        dispose(device)
+        if device:
+            dispose(device)
     raise RuntimeError("Unable to start a fresh simulator for " + runtime)
 
 
-def exercise(runtime, folder):
-    derived = folder / "build"
-    xcode = ["xcodebuild", "-project", "TiebaPure.xcodeproj", "-scheme", "TiebaPure",
-             "-configuration", "Debug", "-derivedDataPath", str(derived), "-jobs", "3",
-             "-parallel-testing-enabled", "NO", "-onlyUsePackageVersionsFromResolvedFile"]
-    # Keep the device fresh. A long first build can put a headless Duo's
-    # displays to sleep before the first test gets a chance to run.
-    subprocess.run(xcode + ["-quiet", "-destination", "generic/platform=iOS Simulator",
-                            "build-for-testing", "ARCHS=arm64"], check=True)
-    app = derived / "Build/Products/Debug-iphonesimulator/TiebaPure.app"
-    print("Simulator SDK", read("plutil", "-extract", "DTSDKName", "raw", app / "Info.plist"))
+def verify_cases(report, cases):
+    # -only-testing can silently ignore a renamed test. A zero exit alone
+    # is insufficient, especially for Duo tests gated on a runner variable.
+    passed = set()
+    pending = list(report["testNodes"])
+    while pending:
+        node = pending.pop()
+        pending.extend(node.get("children", []))
+        if node.get("nodeType") == "Test Case":
+            require(node.get("result") == "Passed", "Not passed: " + node["name"])
+            passed.add(node["nodeIdentifier"].removesuffix("()"))
+    for case in cases:
+        name = case.split("/", 1)[1]
+        require(any(t == name or t.startswith(name + "/") for t in passed), "Missing test: " + case)
+    print("Verified", len(passed), "passing tests")
+
+
+def duo_cases():
     unit = "TiebaPureTests/TiebaPureSmokeTests/"
     ui = "TiebaPureUITests/TiebaPureUITests/"
-    cases = [
+    return [
         unit + "testReaderNeedsTwoUsableColumnsAndEnoughVerticalSpace",
         unit + "testGalleryPagesUseTheWholeWindowWithUnequalSideInsets",
         unit + "testFullScreenPreviewTracksItsViewportWhenTheSamePageUnfolds",
@@ -204,37 +228,75 @@ def exercise(runtime, folder):
         ui + "testDuoSubpostSheetReturnsToTheSameThread",
         ui + "testDuoMediaDismissalReturnsToTheScrolledThumbnail",
     ]
-    controller = fetch_controller(folder)
-    device = new_device(DEVICE, runtime, "TiebaPure Duo CI")
+
+
+def phone_cases():
+    ui = "TiebaPureUITests/TiebaPureUITests/"
+    return [
+        "TiebaPureTests/HomeNavigationTests",
+        ui + "testHomeReselectAtTopRefreshesOnlyAfterReturningFromAnotherTab",
+        ui + "testForegroundBackgroundKeepsFixtureContent",
+        ui + "testForegroundKeepsTheHotCategoryUntilManualRefresh",
+        ui + "testHomeTabReselectWithNormalAnimations",
+        ui + "testHomeTabReselectFromDetailOnlyReturnsToFeed",
+        ui + "testHomeTabReselectFromSearchOnlyReturnsToFeed",
+        ui + "testHomeTabReselectDuringInFlightRefreshReturnsToTop",
+        ui + "testHomeTabReselectAfterScrollingRefreshesContent",
+        ui + "testHomeTabReselectInterruptsPaginationAndRefreshesImmediately",
+        ui + "testHomeToolbarRefreshWorksAfterScrolling",
+        ui + "testHomeTabAcceptsReselectionAcrossTheWholeButton",
+        ui + "testHomeTabReselectRetriesTheVisibleHotCategory",
+        ui + "testForumInputCanDismissTheKeyboardWithoutEnteringTheForum",
+        ui + "testForumThreadUserProfileRightSwipeNeverSkipsThread",
+        ui + "testRepeatedUserProfileRightSwipesNeverSkipTheThread",
+    ]
+
+
+def exercise(model, runtime, folder):
+    derived = folder / "build"
+    xcode = ["xcodebuild", "-project", "TiebaPure.xcodeproj", "-scheme", "TiebaPure",
+             "-configuration", "Debug", "-derivedDataPath", str(derived), "-jobs", "3",
+             "-parallel-testing-enabled", "NO", "-onlyUsePackageVersionsFromResolvedFile"]
+    # Keep the device fresh. A long first build can put a headless Duo's
+    # displays to sleep before the first test gets a chance to run.
+    subprocess.run(xcode + ["-quiet", "-destination", "generic/platform=iOS Simulator",
+                            "build-for-testing", "ARCHS=arm64"], check=True, timeout=1200)
+    app = derived / "Build/Products/Debug-iphonesimulator/TiebaPure.app"
+    print("Simulator SDK", read("plutil", "-extract", "DTSDKName", "raw", app / "Info.plist"))
+    duo = model == DUO
+    cases = duo_cases() if duo else phone_cases()
+    controller = fetch_controller(folder) if duo else None
+    results = folder / "Test.xcresult"
+    device = new_device(model, runtime)
     try:
-        print("Duo ready", DEVICE)
-        driver = DuoDriver(device, controller)
-        xcode += ["-destination", "platform=iOS Simulator,id=" + device]
-        driver.run(xcode + ["test-without-building"] + ["-only-testing:" + x for x in cases])
+        print("Testing", runtime, model, device)
+        command = xcode + [
+            "-destination", "platform=iOS Simulator,id=" + device, "-destination-timeout", "240",
+            "-resultBundlePath", str(results), "test-without-building",
+        ] + ["-only-testing:" + x for x in cases]
+        if duo:
+            DuoDriver(device, controller).run(command)
+        else:
+            subprocess.run(command, check=True, timeout=2100)
+        report = read("xcrun", "xcresulttool", "get", "test-results", "tests", "--path", results)
+        verify_cases(json.loads(report), cases)
     finally:
         dispose(device)
 
 
 def main():
-    require(os.getenv("GITHUB_ACTIONS") == "true", "Use the manual Duo check in iOS CI")
-    RESULTS.mkdir(parents=True, exist_ok=True)
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("target", choices=["iphone", "duo"])
+    args = parser.parse_args()
+    require(os.getenv("GITHUB_ACTIONS") == "true", "Use the iOS CI workflow")
+    model = DUO if args.target == "duo" else PHONE
+    if model == DUO:
+        RESULTS.mkdir(parents=True, exist_ok=True)
     print(read("xcodebuild", "-version"))
-    state = json.loads(sim("list", "-j"))
-    print("Duo models", [d["identifier"] for d in state["devicetypes"] if "Duo" in d["name"]])
-    print("iOS runtimes", [(r["identifier"], r["buildversion"]) for r in state["runtimes"]
-                           if "iOS" in r["identifier"] and r["isAvailable"]])
-    # Some images ship a dedicated Duo runtime next to the generic one.
-    candidates = [r["identifier"] for r in state["runtimes"] if r["isAvailable"]
-                  and r["identifier"].startswith(RUNTIME)
-                  and any(d["identifier"] == DEVICE for d in r.get("supportedDeviceTypes", []))]
-    if not candidates:
-        candidates = [r["identifier"] for r in state["runtimes"]
-                      if r["isAvailable"] and r["identifier"].startswith(RUNTIME)]
-    require(candidates, "No iPhone Duo runtime for " + RUNTIME)
-    runtime = sorted(candidates, reverse=True)[0]
-    print("Duo runtime", runtime)
-    with tempfile.TemporaryDirectory(prefix="tieba-duo-") as tmp:
-        exercise(runtime, Path(tmp))
+    runtime = runtime_for(json.loads(sim("list", "runtimes", "-j", timeout=180)), model)
+    print("Using", runtime, model)
+    with tempfile.TemporaryDirectory(prefix="tieba-ios27-") as tmp:
+        exercise(model, runtime, Path(tmp))
 
 
 if __name__ == "__main__":
