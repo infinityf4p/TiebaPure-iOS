@@ -2032,12 +2032,21 @@ final class TiebaPureUITests: XCTestCase {
         }
     }
 
-    func testForegroundRefreshRecoversTheVisibleHotCategory() {
+    func testForegroundKeepsTheHotCategoryUntilManualRefresh() {
         assertFailedHotCategoryRecovers { app in
-            XCUIDevice.shared.press(.home)
-            XCTAssertTrue(app.wait(for: .runningBackground, timeout: 8))
-            app.activate()
+            returnFromBackground(app)
+            XCTAssertTrue(app.buttons["hot-thread-tab-tech"].isSelected)
+            XCTAssertFalse(app.buttons["单张超宽图片布局"].waitForExistence(timeout: 2))
+            XCTAssertTrue(app.buttons["重试"].firstMatch.isHittable)
+            rootTab("首页", in: app).tap()
         }
+    }
+
+    private func returnFromBackground(_ app: XCUIApplication) {
+        XCUIDevice.shared.press(.home)
+        XCTAssertTrue(app.wait(for: .runningBackground, timeout: 10))
+        app.activate()
+        XCTAssertTrue(app.wait(for: .runningForeground, timeout: 10))
     }
 
     private func assertFailedHotCategoryRecovers(refresh: (XCUIApplication) -> Void) {
@@ -5719,15 +5728,32 @@ final class TiebaPureUITests: XCTestCase {
         attachScreenshot(named: "fixture-media-count-matrix")
     }
 
-    func testForegroundBackgroundKeepsFixtureContent() {
-        let app = launchApp()
-        XCTAssertTrue(threadRows(in: app).firstMatch.waitForExistence(timeout: 8))
+    func testForegroundBackgroundKeepsFixtureContent() throws {
+        let app = launchApp(scenario: "refreshUpdate", disableAnimations: false)
+        let first = app.buttons["确定性主帖：回复筛选与媒体布局"]
+        let last = app.buttons["三张媒体网格布局"]
+        let changed = app.buttons["下拉刷新已更新"]
+        let scroll = app.scrollViews["home-feed-scroll-view"]
+        XCTAssertTrue(first.waitForExistence(timeout: 25))
+        for _ in 0..<3 where !last.isHittable { scroll.swipeUp() }
+        XCTAssertTrue(last.isHittable)
+        let before = try XCTUnwrap(waitForStableFrame(of: last, consecutiveSamples: 3))
 
-        XCUIDevice.shared.press(.home)
-        app.activate()
+        // A second page-one request inserts a distinct title in this fixture.
+        // Repeated activation must leave both data and the visible row alone.
+        for _ in 0..<2 {
+            returnFromBackground(app)
+            XCTAssertFalse(changed.waitForExistence(timeout: 2))
+            XCTAssertFalse(app.descendants(matching: .any)["home-refresh-animation"].exists)
+            XCTAssertTrue(last.isHittable)
+            XCTAssertEqual(last.frame.minY, before.minY, accuracy: 2)
+        }
 
-        XCTAssertTrue(threadRows(in: app).firstMatch.waitForExistence(timeout: 8))
-        XCTAssertTrue(waitForHittable(rootTab("首页", in: app), expected: true, timeout: 5))
+        let home = rootTab("首页", in: app)
+        XCTAssertTrue(waitForHittable(home, expected: true, timeout: 5))
+        home.tap()
+        XCTAssertTrue(changed.waitForExistence(timeout: 10))
+        XCTAssertTrue(waitForHittable(changed, expected: true, timeout: 8))
     }
 
     func testFollowedForumWholeRowNavigatesWithoutGestureConflict() {

@@ -262,7 +262,12 @@ struct ReaderSplitLayout<Route: Hashable, ListColumn: View>: View {
     }
 
     private var detailStack: some View {
-        NavigationStack(path: $detail.path) {
+        // The split controller updates its column and stack bindings during
+        // the same pop. Read the current selection when the path is written.
+        NavigationStack(path: Binding(
+            get: { detail.path },
+            set: { detail.path = $0 }
+        )) {
             Group {
                 if let root = detail.root {
                     page(root)

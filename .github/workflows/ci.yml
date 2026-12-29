@@ -87,6 +87,8 @@ jobs:
             -parallel-testing-enabled NO \
             test \
             -only-testing:TiebaPureUITests/TiebaPureUITests/testLaunchShowsHomeWithoutLoginAndRootTabs \
+            -only-testing:TiebaPureUITests/TiebaPureUITests/testForegroundBackgroundKeepsFixtureContent \
+            -only-testing:TiebaPureUITests/TiebaPureUITests/testForegroundKeepsTheHotCategoryUntilManualRefresh \
             -only-testing:TiebaPureUITests/TiebaPureUITests/testHomeTabReselectWithNormalAnimations \
             -only-testing:TiebaPureUITests/TiebaPureUITests/testHomeTabReselectFromDetailOnlyReturnsToFeed \
             -only-testing:TiebaPureUITests/TiebaPureUITests/testHomeTabReselectFromSearchOnlyReturnsToFeed \
@@ -173,6 +175,8 @@ jobs:
             test \
             -only-testing:TiebaPureTests/HomeNavigationTests \
             -only-testing:TiebaPureUITests/TiebaPureUITests/testHomeReselectAtTopRefreshesOnlyAfterReturningFromAnotherTab \
+            -only-testing:TiebaPureUITests/TiebaPureUITests/testForegroundBackgroundKeepsFixtureContent \
+            -only-testing:TiebaPureUITests/TiebaPureUITests/testForegroundKeepsTheHotCategoryUntilManualRefresh \
             -only-testing:TiebaPureUITests/TiebaPureUITests/testHomeTabReselectWithNormalAnimations \
             -only-testing:TiebaPureUITests/TiebaPureUITests/testHomeTabReselectFromDetailOnlyReturnsToFeed \
             -only-testing:TiebaPureUITests/TiebaPureUITests/testHomeTabReselectFromSearchOnlyReturnsToFeed \

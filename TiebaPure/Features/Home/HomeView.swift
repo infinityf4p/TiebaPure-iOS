@@ -4,7 +4,6 @@ import UIKit
 struct HomeView: View {
     @EnvironmentObject private var environment: AppEnvironment
     @EnvironmentObject private var contentSubmissionSettingsStore: ContentSubmissionSettingsStore
-    @Environment(\.scenePhase) private var scenePhase
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.readerLayoutClass) private var readerLayoutClass
     @Environment(\.readingPreferences) private var readingPreferences
@@ -22,7 +21,6 @@ struct HomeView: View {
     @State private var navigationPath: [HomeNavigationRoute] = []
     @State private var recommendedRefreshToken = 0
     @State private var hotRefreshToken = 0
-    @State private var lastScenePhase: ScenePhase = .inactive
     @State private var recommendedScrollToTopRequest = 0
     @State private var hotScrollToTopRequest = 0
     @State private var previewOrigin: HomeImageOrigin?
@@ -197,21 +195,6 @@ struct HomeView: View {
         }
         .onChange(of: blocklistStore.entries) { _ in
             threads.removeAll { TiebaContentFilter.shouldKeep(thread: $0) == false }
-        }
-        .onChange(of: scenePhase) { newPhase in
-            // Foreground transitions pass through .inactive. Keep the last
-            // stable phase so Control Center alone never causes a refresh.
-            guard newPhase != .inactive else { return }
-            let previousPhase = lastScenePhase
-            lastScenePhase = newPhase
-            guard HomeOpenRefreshPolicy.shouldRefreshOnScenePhaseChange(
-                from: previousPhase,
-                to: newPhase,
-                didLoad: didLoad || feedSegment == .hot
-            ) else {
-                return
-            }
-            requestRefreshForVisibleSegment()
         }
         .onDisappear {
             loadTask?.cancel()
@@ -800,16 +783,6 @@ enum HomeRefreshAnimationPolicy {
 
     static func remainingVisibleDurationNanoseconds(minimum: UInt64, elapsed: UInt64) -> UInt64 {
         minimum > elapsed ? minimum - elapsed : 0
-    }
-}
-
-enum HomeOpenRefreshPolicy {
-    static func shouldRefreshOnScenePhaseChange(
-        from previousPhase: ScenePhase,
-        to newPhase: ScenePhase,
-        didLoad: Bool
-    ) -> Bool {
-        didLoad && previousPhase == .background && newPhase == .active
     }
 }
 

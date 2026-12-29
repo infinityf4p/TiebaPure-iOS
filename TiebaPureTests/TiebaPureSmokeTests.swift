@@ -3304,34 +3304,6 @@ final class TiebaPureSmokeTests: XCTestCase {
         )
     }
 
-    func testHomeOpenRefreshPolicyRefreshesWhenLoadedAppBecomesActive() {
-        XCTAssertTrue(HomeOpenRefreshPolicy.shouldRefreshOnScenePhaseChange(
-            from: .background,
-            to: .active,
-            didLoad: true
-        ))
-        XCTAssertFalse(HomeOpenRefreshPolicy.shouldRefreshOnScenePhaseChange(
-            from: .inactive,
-            to: .active,
-            didLoad: true
-        ))
-        XCTAssertFalse(HomeOpenRefreshPolicy.shouldRefreshOnScenePhaseChange(
-            from: .active,
-            to: .active,
-            didLoad: true
-        ))
-        XCTAssertFalse(HomeOpenRefreshPolicy.shouldRefreshOnScenePhaseChange(
-            from: .background,
-            to: .inactive,
-            didLoad: true
-        ))
-        XCTAssertFalse(HomeOpenRefreshPolicy.shouldRefreshOnScenePhaseChange(
-            from: .background,
-            to: .active,
-            didLoad: false
-        ))
-    }
-
     func testHomeFeedSwipeMovesBetweenTheOnlyTwoSegments() {
         XCTAssertEqual(HomeFeedSwipePolicy.toggled(.recommended), .hot)
         XCTAssertEqual(HomeFeedSwipePolicy.toggled(.hot), .recommended)

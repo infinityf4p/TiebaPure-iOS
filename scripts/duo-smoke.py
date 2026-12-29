@@ -140,33 +140,47 @@ class DuoDriver:
         require(expected <= names, f"Missing Duo checks: {sorted(expected - names)}")
 
 
-def boot_fresh_device(device):
-    # Only the new, empty CI device created by main() reaches this function.
-    # Retry a failed first boot before running tests, never a failed UI check.
-    for attempt in range(3):
-        if attempt:
-            subprocess.run(["xcrun", "simctl", "shutdown", device], check=False, timeout=75)
-            sim("erase", device, timeout=145)
+def dispose(device):
+    # The runner is ephemeral. Bound cleanup even if CoreSimulator has stopped
+    # responding after a failed first boot.
+    for command in ("shutdown", "delete"):
         try:
-            status = sim("bootstatus", device, "-b", timeout=260)
+            subprocess.run(["xcrun", "simctl", command, device], timeout=45, check=False)
+        except subprocess.TimeoutExpired:
+            print("Timed out during", command, device)
+
+
+def new_device(model, runtime, name):
+    # Match ci-simulator.sh. Do not reuse a failed data migration or rerun
+    # tests after an assertion. All of this happens before the test runner.
+    for attempt in range(3):
+        device = sim("create", name, model, runtime)
+        require(re.fullmatch(r"[A-F0-9-]{36}", device), "Bad simctl device ID")
+        print("Booting", runtime, name, attempt + 1)
+        try:
+            media = Path.home() / "Library/Developer/CoreSimulator/Devices" / device / "data/Media"
+            (media / "Photos/Videos").mkdir(parents=True, exist_ok=True)
+            sim("boot", device, timeout=100)
+            status = sim("bootstatus", device, "-b", timeout=330)
+            print(status[-380:])
             if "Data Migration Failed" not in status:
                 sim("spawn", device, "launchctl", "print", "system", timeout=40)
-                return
-            print("Data migration failed", status[-550:])
+                return device
         except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as exc:
-            print("Duo boot error", str(exc)[:250])
-    raise RuntimeError("Unable to start a fresh iPhone Duo simulator")
+            print("Simulator boot error", str(exc)[:250])
+        dispose(device)
+    raise RuntimeError("Unable to start a fresh simulator for " + runtime)
 
 
-def exercise(device, folder):
+def exercise(runtime, folder):
     derived = folder / "build"
     xcode = ["xcodebuild", "-project", "TiebaPure.xcodeproj", "-scheme", "TiebaPure",
-             "-destination", "platform=iOS Simulator,id=" + device,
              "-configuration", "Debug", "-derivedDataPath", str(derived), "-jobs", "3",
              "-parallel-testing-enabled", "NO", "-onlyUsePackageVersionsFromResolvedFile"]
     # Keep the device fresh. A long first build can put a headless Duo's
     # displays to sleep before the first test gets a chance to run.
-    subprocess.run(xcode + ["-quiet", "build-for-testing"], check=True)
+    subprocess.run(xcode + ["-quiet", "-destination", "generic/platform=iOS Simulator",
+                            "build-for-testing", "ARCHS=arm64"], check=True)
     app = derived / "Build/Products/Debug-iphonesimulator/TiebaPure.app"
     print("Simulator SDK", read("plutil", "-extract", "DTSDKName", "raw", app / "Info.plist"))
     unit = "TiebaPureTests/TiebaPureSmokeTests/"
@@ -183,16 +197,22 @@ def exercise(device, folder):
         ui + "testDuoExpandsTheVisiblePreviewOnlyWhenItNeedsMorePixels",
         ui + "testDuoImageZoomAndPagingThroughFold",
         ui + "testDuoAccessibleReaderAndLogin",
+        ui + "testForegroundBackgroundKeepsFixtureContent",
+        ui + "testForegroundKeepsTheHotCategoryUntilManualRefresh",
         ui + "testDuoExpandedHomeClosesThenRefreshes",
         ui + "testDuoProfileAndSourceKeepTheirNavigationDepth",
         ui + "testDuoSubpostSheetReturnsToTheSameThread",
         ui + "testDuoMediaDismissalReturnsToTheScrolledThumbnail",
     ]
     controller = fetch_controller(folder)
-    boot_fresh_device(device)
-    print("Duo ready", DEVICE)
-    driver = DuoDriver(device, controller)
-    driver.run(xcode + ["test-without-building"] + ["-only-testing:" + x for x in cases])
+    device = new_device(DEVICE, runtime, "TiebaPure Duo CI")
+    try:
+        print("Duo ready", DEVICE)
+        driver = DuoDriver(device, controller)
+        xcode += ["-destination", "platform=iOS Simulator,id=" + device]
+        driver.run(xcode + ["test-without-building"] + ["-only-testing:" + x for x in cases])
+    finally:
+        dispose(device)
 
 
 def main():
@@ -210,22 +230,11 @@ def main():
     if not candidates:
         candidates = [r["identifier"] for r in state["runtimes"]
                       if r["isAvailable"] and r["identifier"].startswith(RUNTIME)]
-    for runtime in sorted(candidates, reverse=True):
-        try:
-            device = sim("create", "TiebaPure Duo CI", DEVICE, runtime)
-            print("Duo runtime", runtime)
-            break
-        except subprocess.CalledProcessError:
-            continue
-    else:
-        raise RuntimeError("No iPhone Duo runtime for " + RUNTIME)
-    require(len(device) == 36, "Unexpected simctl create result")
-    try:
-        with tempfile.TemporaryDirectory(prefix="tieba-duo-") as tmp:
-            exercise(device, Path(tmp))
-    finally:
-        subprocess.run(["xcrun", "simctl", "shutdown", device], check=False)
-        sim("delete", device)
+    require(candidates, "No iPhone Duo runtime for " + RUNTIME)
+    runtime = sorted(candidates, reverse=True)[0]
+    print("Duo runtime", runtime)
+    with tempfile.TemporaryDirectory(prefix="tieba-duo-") as tmp:
+        exercise(runtime, Path(tmp))
 
 
 if __name__ == "__main__":
