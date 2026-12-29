@@ -68,8 +68,17 @@ class SimulatorTests(unittest.TestCase):
     def test_only_display_startup_problems_trigger_handoff(self):
         driver = ci.DuoDriver("fixture", "cli", Path("."))
         with patch.object(driver, "control") as control:
-            control.return_value = {"udid": "fixture"}
+            state = {"udid": "fixture", "activeScreen": "cover", "orientation": "portrait", "hingeAngle": 0}
+            control.return_value = state
             driver.wait_for_display()
+            control.assert_called_once_with("state", timeout=210)
+            control.return_value = dict(state, udid="other")
+            with self.assertRaisesRegex(RuntimeError, "different simulator"):
+                driver.wait_for_display()
+            control.return_value = dict(state, activeScreen="inner", hingeAngle=180)
+            with patch.object(driver, "move", side_effect=subprocess.TimeoutExpired("close", 115)):
+                with self.assertRaises(ci.SimulatorBootFailure):
+                    driver.wait_for_display()
             for exc in (subprocess.TimeoutExpired("state", 1),
                         subprocess.CalledProcessError(1, "state", stderr="no display is active")):
                 control.side_effect = exc
@@ -95,6 +104,27 @@ class SimulatorTests(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "Wrong orientation"):
                 driver.move("wide")
 
+    def test_only_an_unsettled_sensor_gets_another_rotation(self):
+        driver = ci.DuoDriver("fixture", "cli", Path("."))
+        initial = {"activeScreen": "cover", "orientation": "landscape"}
+        expected = dict(initial, orientation="portrait", sizePoints=[466, 678])
+        lag = subprocess.CalledProcessError(
+            1, "rotate", stderr="duoctl: the active screen did not rotate to portrait (the app may not support it)"
+        )
+        with patch.object(driver, "control") as control, patch.object(ci.time, "sleep"), patch.object(ci, "sim") as sim:
+            control.side_effect = [initial, lag, expected]
+            self.assertEqual(driver.snapshot("prepareCover", "resolution-start"), "ok 466 678")
+            self.assertEqual([c.args for c in control.call_args_list],
+                             [("close",), ("rotate", "portrait"), ("rotate", "portrait")])
+            self.assertFalse(driver.records)
+            sim.assert_not_called()
+            control.side_effect = [initial, lag, lag]
+            with self.assertRaises(subprocess.CalledProcessError):
+                driver.move("cover")
+            control.side_effect = [initial, subprocess.CalledProcessError(1, "rotate", stderr="other")]
+            with self.assertRaises(subprocess.CalledProcessError):
+                driver.move("cover")
+
     def test_create_timeout_has_a_limit(self):
         with patch.object(ci, "sim", side_effect=subprocess.TimeoutExpired("create", 1)) as sim:
             with self.assertRaisesRegex(RuntimeError, "Unable to start"):
@@ -104,11 +134,14 @@ class SimulatorTests(unittest.TestCase):
     def test_only_an_unstarted_suite_can_move_to_a_new_host_once(self):
         with tempfile.TemporaryDirectory() as tmp, patch.object(ci, "exercise") as exercise:
             output = Path(tmp) / "outputs"
-            with patch.dict(ci.os.environ, {"ALLOW_DUO_HANDOFF": "1", "GITHUB_OUTPUT": str(output)}):
+            report = Path(tmp) / "report"
+            with patch.dict(ci.os.environ, {"ALLOW_DUO_HANDOFF": "1", "GITHUB_OUTPUT": str(output),
+                                            "GITHUB_STEP_SUMMARY": str(report)}):
                 exercise.side_effect = RuntimeError("Failed test")
                 with self.assertRaisesRegex(RuntimeError, "Failed test"):
                     ci.run_checks(ci.DUO, ci.RUNTIME, Path(tmp))
                 self.assertFalse(output.exists())
+                self.assertNotIn("全部通过", report.read_text())
 
                 exercise.side_effect = ci.SimulatorBootFailure("Data Migration Failed")
                 with self.assertRaises(ci.SimulatorBootFailure):
@@ -116,9 +149,25 @@ class SimulatorTests(unittest.TestCase):
                 with redirect_stdout(StringIO()):
                     ci.run_checks(ci.DUO, ci.RUNTIME, Path(tmp))
                 self.assertEqual(output.read_text(), "needs-fresh-host=true\n")
+                self.assertIn("duo-fresh-host", report.read_text())
                 ci.os.environ.pop("ALLOW_DUO_HANDOFF")
                 with self.assertRaises(ci.SimulatorBootFailure):
                     ci.run_checks(ci.DUO, ci.RUNTIME, Path(tmp))
+
+    def test_reports_verified_results_for_the_actual_runtime(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(ci, "exercise") as exercise:
+            report = Path(tmp) / "report"
+            with patch.dict(ci.os.environ, {"GITHUB_STEP_SUMMARY": str(report)}):
+                exercise.return_value = (17, 60)
+                ci.run_checks(ci.DUO, ci.RUNTIME + "-iPhone19-4", Path(tmp))
+                exercise.return_value = (26, 0)
+                ci.run_checks(ci.PHONE, ci.RUNTIME, Path(tmp))
+                result = report.read_text()
+                self.assertIn("iPhone Duo · iOS 27.2", result)
+                self.assertIn("17 项测试全部通过", result)
+                self.assertIn("60 张截图", result)
+                self.assertIn("26 项测试全部通过", result)
+                self.assertEqual(result.count("duo-fixtures"), 1)
 
     def test_requires_every_selected_test_to_actually_run(self):
         case = {"nodeType": "Test Case", "name": "testOpen()", "result": "Passed",

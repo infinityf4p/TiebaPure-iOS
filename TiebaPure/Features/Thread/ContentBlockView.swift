@@ -1209,7 +1209,7 @@ struct InlineContentText: UIViewRepresentable {
 
     final class Coordinator: NSObject, UITextViewDelegate, UIGestureRecognizerDelegate {
         weak var textView: InlineContentTextView?
-        var onOpenLink: ((ReaderLink) -> Void)?
+        var onOpenLink: ReaderLinkHandler?
         var allowsLinkInteraction = true
         var onOpenUser: ((UserSummary) -> Void)?
         var onPlainTextTap: (() -> Void)?
@@ -1323,7 +1323,7 @@ struct InlineContentText: UIViewRepresentable {
             // A preview or context menu must not trigger navigation.
             guard interaction == .invokeDefaultAction else { return true }
             if let onOpenLink {
-                onOpenLink(destination)
+                onOpenLink(destination, textView)
             } else if let safe = TiebaURL.webpage(URL.absoluteString) {
                 UIApplication.shared.open(safe)
             }

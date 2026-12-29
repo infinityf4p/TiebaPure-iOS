@@ -58,13 +58,15 @@ class DuoDriver:
         # answer requests. Only startup can transfer to another runner.
         try:
             state = self.control("state", timeout=210)
+            require(state.get("udid") == self.device, "Controller returned a different simulator")
+            if (state["activeScreen"], state["orientation"], state["hingeAngle"]) != ("cover", "portrait", 0):
+                self.move("cover")
         except subprocess.TimeoutExpired as exc:
             raise SimulatorBootFailure("Duo display service did not respond") from exc
         except subprocess.CalledProcessError as exc:
             if "no display is active" not in exc.stderr:
                 raise
             raise SimulatorBootFailure("No active Duo screen after boot") from exc
-        require(state.get("udid") == self.device, "Controller returned a different simulator")
 
     def control(self, *args, timeout=115):
         # During a hinge hand-off CoreSimulator briefly has no active screen.
@@ -100,7 +102,15 @@ class DuoDriver:
         # A hinge command already returns the resulting screen and orientation.
         # Avoid driving the rotation sensor again when it is in position.
         if state["orientation"] != orientation:
-            state = self.control("rotate", orientation)
+            try:
+                state = self.control("rotate", orientation)
+            except subprocess.CalledProcessError as exc:
+                # When the keyboard moves to the cover, rotation may still
+                # be settling. Recheck the sensor once, before any UI action.
+                if f"the active screen did not rotate to {orientation} (" not in (exc.stderr or ""):
+                    raise
+                time.sleep(2)
+                state = self.control("rotate", orientation)
         screen = "cover" if hinge == "close" else "inner"
         require(state["activeScreen"] == screen, "Wrong display for " + pose)
         require(state["orientation"] == orientation, "Wrong orientation for " + pose)
@@ -109,6 +119,11 @@ class DuoDriver:
     def snapshot(self, pose, label):
         require(re.fullmatch(r"[a-z0-9-]+", label), "Bad capture name")
         print("Duo request", label, pose)
+        if pose == "prepareCover":
+            # Do not capture SpringBoard or another app between tests.
+            state = self.move("cover")
+            width, height = state["sizePoints"]
+            return f"ok {width} {height}"
         state = self.move(pose)
         time.sleep(1.2)
         path = RESULTS / (label + ".png")
@@ -122,7 +137,6 @@ class DuoDriver:
         return f"ok {width} {height}"
 
     def run(self, command):
-        self.move("cover")
         processed = set()
         start = time.monotonic()
         with subprocess.Popen(command, env=dict(os.environ, TEST_RUNNER_TIEBAPURE_DUO="1")) as test:
@@ -150,7 +164,8 @@ class DuoDriver:
                 time.sleep(0.2)
             require(test.returncode == 0, f"Duo test exit {test.returncode}")
         names = {r["name"] for r in self.records}
-        expected = {"reader-repeated", "tabs-return", "movie-return", "search-return",
+        expected = {"reader-repeated", "reader-menu", "tabs-return", "movie-return", "search-return",
+                    "reselect-selected", "reselect-actions",
                     "image-closed", "reply-return", "resolution-return", "large-qr-return",
                     "hero-dismissed", "hero-return", "hero-list-return", "profile-reader", "subposts-return", "reselect-return"}
         require(expected <= names, f"Missing Duo checks: {sorted(expected - names)}")
@@ -197,7 +212,7 @@ def wait_for_host(seconds=240):
         remaining = deadline - time.monotonic()
         if remaining <= 0:
             break
-        print("Waiting for host before first boot", load)
+        print("Waiting for simulator host load to settle", load)
         time.sleep(min(30, remaining))
 
 
@@ -246,6 +261,7 @@ def verify_cases(report, cases):
         name = case.split("/", 1)[1]
         require(any(t == name or t.startswith(name + "/") for t in passed), "Missing test: " + case)
     print("Verified", len(passed), "passing tests")
+    return len(passed)
 
 
 def duo_cases():
@@ -310,6 +326,9 @@ def exercise(model, runtime, folder):
     try:
         driver = DuoDriver(device, controller, data) if duo else None
         if driver:
+            # The first boot can saturate the VM even after bootstatus
+            # returns. Give the display service a bounded recovery window.
+            wait_for_host(seconds=150)
             driver.wait_for_display()
         print("Testing", runtime, model, device)
         command = xcode + [
@@ -321,22 +340,42 @@ def exercise(model, runtime, folder):
         else:
             subprocess.run(command, check=True, timeout=2100)
         report = read("xcrun", "xcresulttool", "get", "test-results", "tests", "--path", results)
-        verify_cases(json.loads(report), cases)
+        count = verify_cases(json.loads(report), cases)
+        return count, len(driver.records) if driver else 0
     finally:
         dispose(device)
 
 
+def summarize(model, runtime, result):
+    output = os.getenv("GITHUB_STEP_SUMMARY")
+    if output:
+        device = "iPhone Duo" if model == DUO else "iPhone 17"
+        version = runtime.split("iOS-")[-1].split("-")
+        with open(output, "a", encoding="utf-8") as report:
+            print(f"### {device} · iOS {version[0]}.{version[1]}\n\n{result}", file=report)
+
+
 def run_checks(model, runtime, folder):
     try:
-        exercise(model, runtime, folder)
-    except SimulatorBootFailure:
+        count, images = exercise(model, runtime, folder)
+    except SimulatorBootFailure as exc:
         if model != DUO or os.getenv("ALLOW_DUO_HANDOFF") != "1":
+            summarize(model, runtime, "模拟器启动失败，没有运行用例。")
             raise
         # Only the first job can hand off. The second must run all checks
         # successfully, including the individual XCResult and pose checks.
-        print("::warning::Simulator could not boot. Running the Duo suite on a new host.")
+        print(f"::warning::{exc}. Running the Duo suite on a new host.")
+        summarize(model, runtime, "模拟器启动失败。全部用例交给 `duo-fresh-host` 运行。")
         with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
             print("needs-fresh-host=true", file=output)
+    except Exception:
+        summarize(model, runtime, "检查未通过。请查看运行日志中的首条错误。")
+        raise
+    else:
+        result = f"{count} 项测试全部通过。"
+        if images:
+            result += f"可下载 `duo-fixtures` 查看 {images} 张截图和对应的屏幕姿态。"
+        summarize(model, runtime, result)
 
 
 def main():

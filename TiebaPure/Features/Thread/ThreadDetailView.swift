@@ -740,11 +740,11 @@ struct ThreadDetailView: View {
         ToolbarItem(placement: .principal) {
             forumToolbarTitle
         }
-        ToolbarItemGroup(placement: .topBarTrailing) {
-            favoriteToolbarButton
-            searchToolbarButton
-            moreToolbarMenu
-        }
+        // Each action needs its own item when the system moves controls
+        // between the top and side bars during a Duo display change.
+        ToolbarItem(placement: .topBarTrailing) { favoriteToolbarButton }
+        ToolbarItem(placement: .topBarTrailing) { searchToolbarButton }
+        ToolbarItem(placement: .topBarTrailing) { moreToolbarMenu }
     }
 
     @ViewBuilder
@@ -765,10 +765,10 @@ struct ThreadDetailView: View {
 
     private var favoriteToolbarButton: some View {
         Button(action: toggleCollection) {
-            Image(systemName: isCollected ? "star.fill" : "star")
+            Label(isCollected ? "取消收藏帖子" : "收藏帖子", systemImage: isCollected ? "star.fill" : "star")
         }
+        .labelStyle(.iconOnly)
         .disabled(threadPage == nil || isUpdatingCollection || (mainPost?.id ?? 0) == 0)
-        .accessibilityLabel(isCollected ? "取消收藏帖子" : "收藏帖子")
         .accessibilityValue(isCollected ? "已收藏" : "未收藏")
         .accessibilityHint(favoriteAccessibilityHint)
         .accessibilityIdentifier("thread-favorite-button")
@@ -784,9 +784,9 @@ struct ThreadDetailView: View {
 
     private var searchToolbarButton: some View {
         Button(action: openThreadSearch) {
-            Image(systemName: "magnifyingglass")
+            Label("搜索本吧", systemImage: "magnifyingglass")
         }
-        .accessibilityLabel("搜索本吧")
+        .labelStyle(.iconOnly)
     }
 
     private var moreToolbarMenu: some View {
@@ -842,7 +842,8 @@ struct ThreadDetailView: View {
                 ProgressView()
                     .controlSize(.small)
             } else {
-                Image(systemName: "ellipsis")
+                Label("更多", systemImage: "ellipsis")
+                    .labelStyle(.iconOnly)
             }
         }
         .disabled(isDeletingOwnThread)

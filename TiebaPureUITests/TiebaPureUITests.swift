@@ -2042,10 +2042,22 @@ final class TiebaPureUITests: XCTestCase {
         }
     }
 
+    private var usesDuoDriver: Bool {
+        let environment = ProcessInfo.processInfo.environment
+        return environment["TIEBAPURE_DUO"] == "1" || environment["SIMULATOR_DEVICE_NAME"] == "TiebaPure Duo CI"
+    }
+
     private func returnFromBackground(_ app: XCUIApplication) {
-        XCUIDevice.shared.press(.home)
-        // On Duo SpringBoard can take several seconds to finish the Home
-        // animation. By then the app may already be suspended in background.
+        if usesDuoDriver {
+            // The Duo simulator can ignore the simulated Home key. Switch
+            // to a system app on this disposable device without changing it.
+            let settings = XCUIApplication(bundleIdentifier: "com.apple.Preferences")
+            settings.activate()
+            XCTAssertTrue(settings.wait(for: .runningForeground, timeout: 20))
+        } else {
+            XCUIDevice.shared.press(.home)
+        }
+        // The app may already have been suspended before XCTest observes it.
         let deadline = Date().addingTimeInterval(15)
         var state = app.state
         while state != .runningBackground && state != .runningBackgroundSuspended && Date() < deadline {
@@ -6078,7 +6090,7 @@ final class TiebaPureUITests: XCTestCase {
     }
 
     func testReaderLinksOpenNativeThreadAndBrowserThenReturnToPost() {
-        let app = launchApp(scenario: "readerLinks")
+        let app = launchApp(scenario: "readerLinks", disableAnimations: false)
         openFirstThread(in: app)
         let native = app.links["打开关联回复"].firstMatch
         XCTAssertTrue(waitForHittable(native, expected: true, timeout: 6))
@@ -6088,14 +6100,41 @@ final class TiebaPureUITests: XCTestCase {
         XCTAssertTrue(waitForLabelContaining("已定位搜索命中回复", in: app, maxSwipes: 3))
         attachScreenshot(named: "native-reader-link")
         close.tap()
+        XCTAssertTrue(close.waitForNonExistence(timeout: 6))
         let browser = app.links["普通网页"].firstMatch
         XCTAssertTrue(waitForHittable(browser, expected: true, timeout: 6))
-        browser.tap()
+        // The same URL must be immediately presentable again after dismissal.
+        for attempt in 1...2 {
+            openAndCloseReaderBrowser(browser, in: app, name: "reader-browser-\(attempt)")
+            XCTAssertTrue(waitForHittable(native, expected: true, timeout: 6))
+        }
+    }
+
+    func testSubpostBrowserReturnsToTheSameSheet() {
+        let app = launchApp(scenario: "readerLinks", disableAnimations: false)
+        openFirstThread(in: app)
+        XCTAssertTrue(waitForElement(named: "查看全部2条回复", in: app, maxSwipes: 12))
+        app.buttons["查看全部2条回复"].firstMatch.tap()
+        let detail = app.navigationBars["2楼的回复(2条)"]
+        XCTAssertTrue(detail.waitForExistence(timeout: 8))
+        let link = app.links["楼中楼网页"].firstMatch
+        XCTAssertTrue(waitForHittable(link, expected: true, timeout: 8))
+        openAndCloseReaderBrowser(link, in: app, name: "subpost-browser")
+        XCTAssertTrue(detail.exists)
+        XCTAssertTrue(app.buttons["thread-subpost-like-button-3001"].firstMatch.exists)
+    }
+
+    private func openAndCloseReaderBrowser(_ link: XCUIElement, in app: XCUIApplication, name: String) {
+        link.tap()
         let done = app.buttons.matching(NSPredicate(format: "label IN %@", ["完成", "Done", "关闭", "Close"])).firstMatch
-        XCTAssertTrue(done.waitForExistence(timeout: 8))
-        attachScreenshot(named: "reader-browser")
-        done.tap()
-        XCTAssertTrue(waitForHittable(native, expected: true, timeout: 6))
+        // Wait for the remote toolbar to settle, then tap its visible center
+        // once. XCTest's inferred tap point can land outside Safari on iOS 18.
+        XCTAssertTrue(waitForHittable(done, expected: true, timeout: 8))
+        XCTAssertNotNil(waitForStableFrame(of: done, consecutiveSamples: 3))
+        attachScreenshot(named: name)
+        done.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+        XCTAssertTrue(done.waitForNonExistence(timeout: 8))
+        XCTAssertTrue(waitForHittable(link, expected: true, timeout: 6))
     }
 
     func testPostHTTPSLinkExposesNativeLinkTrait() {
@@ -7501,18 +7540,20 @@ extension XCTestCase {
 // The fixture runner and the host exchange only fixed pose names. No testing
 // hooks, files or simulated input are included in the application itself.
 extension TiebaPureUITests {
-    private enum DuoPose: String { case stay, cover, wide, tall, half, side, flipped, cycle }
+    private enum DuoPose: String { case prepareCover, stay, cover, wide, tall, half, side, flipped, cycle }
 
     private func requireDuoDriver() throws {
-        let env = ProcessInfo.processInfo.environment
-        try XCTSkipUnless(
-            env["TIEBAPURE_DUO"] == "1" || env["SIMULATOR_DEVICE_NAME"] == "TiebaPure Duo CI",
-            "Run with the manual iPhone Duo workflow."
-        )
+        try XCTSkipUnless(usesDuoDriver, "Run with the manual iPhone Duo workflow.")
     }
 
     @discardableResult
     private func duo(_ app: XCUIApplication, _ pose: DuoPose, _ label: String) throws -> CGRect {
+        let frame = try requestDuoPose(pose, label)
+        XCTAssertTrue(app.wait(for: .runningForeground, timeout: 10), label)
+        return frame
+    }
+
+    private func requestDuoPose(_ pose: DuoPose, _ label: String) throws -> CGRect {
         let directory = FileManager.default.temporaryDirectory
         let request = directory.appendingPathComponent("tiebapure-duo-" + label + ".pose")
         let response = request.appendingPathExtension("done")
@@ -7533,7 +7574,6 @@ extension TiebaPureUITests {
                       width > 0, height > 0 else {
                     return try XCTUnwrap(nil, "Invalid pose response for \(label)")
                 }
-                XCTAssertTrue(app.wait(for: .runningForeground, timeout: 10), label)
                 return CGRect(x: 0, y: 0, width: width, height: height)
             }
             Thread.sleep(forTimeInterval: 0.2)
@@ -7543,7 +7583,7 @@ extension TiebaPureUITests {
 
     func testDuoReaderReflowsWithoutLosingTheSelectedThread() throws {
         try requireDuoDriver()
-        let app = launchApp(disableAnimations: false)
+        let app = launchApp(additionalArguments: ["UITEST_RESET_SAVED_THREADS"], disableAnimations: false)
         try duo(app, .cover, "reader-home")
         openFirstThread(in: app)
         let reader = app.scrollViews["thread-detail-scroll-view"]
@@ -7553,7 +7593,9 @@ extension TiebaPureUITests {
                               (.cover, "reader-return"), (.cycle, "reader-repeated")] {
             let screen = try duo(app, pose, label)
             XCTAssertTrue(reader.waitForExistence(timeout: 12), label)
-            XCTAssertTrue(app.buttons["更多"].firstMatch.isHittable, label)
+            for button in [app.buttons["thread-favorite-button"], app.buttons["搜索本吧"], app.buttons["更多"]] {
+                XCTAssertTrue(waitForHittable(button.firstMatch, expected: true, timeout: 8), label)
+            }
             if pose == .wide {
                 XCTAssertTrue(list.waitForExistence(timeout: 8))
                 // Scroll containers can span a split view's entire accessibility
@@ -7570,6 +7612,9 @@ extension TiebaPureUITests {
                 XCTAssertTrue(app.buttons["reader-close-detail"].isHittable)
             }
         }
+        app.buttons["更多"].firstMatch.tap()
+        XCTAssertTrue(app.buttons["保存到本地"].firstMatch.waitForExistence(timeout: 8))
+        try duo(app, .stay, "reader-menu")
     }
 
     func testDuoExpandedHomeClosesThenRefreshes() throws {
@@ -7583,6 +7628,7 @@ extension TiebaPureUITests {
         XCTAssertTrue(empty.waitForExistence(timeout: 8))
         openFirstThread(in: app)
         XCTAssertTrue(reader.waitForExistence(timeout: 8))
+        try duo(app, .stay, "reselect-selected")
         try duo(app, .flipped, "reselect-flipped")
         for button in [app.buttons["thread-favorite-button"], app.buttons["搜索本吧"], app.buttons["更多"]] {
             XCTAssertTrue(waitForHittable(button, expected: true, timeout: 8))
@@ -7814,6 +7860,9 @@ extension TiebaPureUITests {
 
     func testDuoExpandsTheVisiblePreviewOnlyWhenItNeedsMorePixels() throws {
         try requireDuoDriver()
+        // Launch on the cover. Opening on a previous test's inner display
+        // would correctly load the original before the first assertion.
+        _ = try requestDuoPose(.prepareCover, "resolution-start")
         let app = launchApp(additionalArguments: ["UITEST_IMAGE_VIEWER", "UITEST_IMAGE_VIEWER_VIEWPORT_PREVIEW"],
                             disableAnimations: false)
         let button = app.buttons["view-original-image"]
