@@ -1,0 +1,334 @@
+from contextlib import redirect_stdout
+from io import StringIO
+import re
+import subprocess
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import Mock, patch
+
+import ios27_smoke as ci
+
+
+class SimulatorTests(unittest.TestCase):
+    def test_selects_compatible_display_runtime(self):
+        def runtime(identifier, model):
+            return {"identifier": identifier, "isAvailable": True,
+                    "supportedDeviceTypes": [{"identifier": model}]}
+
+        duo = ci.RUNTIME + "-iPhone19-4"
+        state = {"runtimes": [
+            runtime(ci.RUNTIME, ci.PHONE), runtime(duo, ci.DUO),
+            runtime(ci.RUNTIME + "0", ci.DUO),
+        ]}
+        self.assertEqual(ci.runtime_for(state, ci.PHONE), ci.RUNTIME)
+        self.assertEqual(ci.runtime_for(state, ci.DUO), duo)
+        earlier = ci.RUNTIME.removesuffix("2") + "1"
+        state["runtimes"].append(runtime(earlier, ci.DUO))
+        self.assertEqual(ci.runtime_for(state, ci.DUO, earlier), earlier)
+        state["runtimes"][1]["isAvailable"] = False
+        with self.assertRaisesRegex(RuntimeError, "Duo runtime"):
+            ci.runtime_for(state, ci.DUO)
+
+    @patch.object(ci, "wait_for_host", return_value=None)
+    def test_failed_migration_is_discarded_before_tests(self, wait):
+        first = "AAAAAAAA-AAAA-AAAA-AAAA-AAAAAAAAAAAA"
+        second = "BBBBBBBB-BBBB-BBBB-BBBB-BBBBBBBBBBBB"
+        with patch.object(ci, "dispose") as dispose, patch.object(ci, "sim") as sim:
+            sim.side_effect = [first, "Data Migration Failed", second, "Finished"]
+            self.assertEqual(ci.new_device(ci.PHONE, ci.RUNTIME), (second, None))
+            dispose.assert_called_once_with(first)
+            self.assertEqual([c.args[0] for c in sim.call_args_list],
+                             ["create", "bootstatus"] * 2)
+            wait.assert_called_once_with(seconds=120)
+
+    def test_no_second_simulator_when_the_first_cannot_be_removed(self):
+        with patch.object(ci, "dispose", return_value=False), patch.object(ci, "sim") as sim:
+            sim.side_effect = ["AAAAAAAA-AAAA-AAAA-AAAA-AAAAAAAAAAAA", "Data Migration Failed"]
+            with self.assertRaises(ci.SimulatorBootFailure):
+                ci.new_device(ci.PHONE, ci.RUNTIME)
+            self.assertEqual(sim.call_count, 2)
+
+    def test_duo_path_is_resolved_before_boot_for_the_targeted_device(self):
+        device = "AAAAAAAA-AAAA-AAAA-AAAA-AAAAAAAAAAAA"
+        devices = {ci.RUNTIME: [{"udid": device, "dataPath": "/a/b/data"}]}
+        with patch.object(ci, "sim") as sim, patch.object(ci, "wait_for_host"), \
+                patch.object(ci.DuoDriver, "wait_for_display") as ready:
+            sim.side_effect = [device, ci.json.dumps({"devices": devices}), "Device already booted, nothing to do."]
+            selected, driver = ci.new_device(ci.DUO, ci.RUNTIME, "controller")
+            self.assertEqual(selected, device)
+            self.assertEqual(driver.apps, Path("/a/b/data/Containers/Data/Application"))
+            self.assertEqual(sim.call_args_list[1].args, ("list", "devices", device, "-j"))
+            self.assertEqual(sim.call_args_list[2].args, ("bootstatus", device, "-b"))
+            ready.assert_called_once_with()
+
+    def test_failed_initial_screen_is_removed_before_the_second_boot(self):
+        first = "AAAAAAAA-AAAA-AAAA-AAAA-AAAAAAAAAAAA"
+        second = "BBBBBBBB-BBBB-BBBB-BBBB-BBBBBBBBBBBB"
+
+        def boot(device):
+            group = {ci.RUNTIME: [{"udid": device, "dataPath": "/fixture/" + device}]}
+            return [device, ci.json.dumps({"devices": group}), "Finished"]
+
+        with patch.object(ci, "sim") as sim, patch.object(ci, "wait_for_host"), \
+                patch.object(ci, "dispose", return_value=True) as dispose, \
+                patch.object(ci.DuoDriver, "wait_for_display") as ready:
+            sim.side_effect = boot(first) + boot(second)
+            ready.side_effect = [ci.SimulatorBootFailure("No display"), None]
+            selected, driver = ci.new_device(ci.DUO, ci.RUNTIME, "controller")
+            self.assertEqual((selected, driver.device), (second, second))
+            dispose.assert_called_once_with(first)
+            sim.side_effect = boot(first)
+            ready.side_effect = RuntimeError("Different simulator")
+            with self.assertRaisesRegex(RuntimeError, "Different simulator"):
+                ci.new_device(ci.DUO, ci.RUNTIME, "controller")
+            self.assertEqual(dispose.call_count, 2)
+
+    def test_boot_wait_is_bounded_and_skipped_for_idle_machines(self):
+        with patch.object(ci.os, "cpu_count", return_value=3), patch.object(ci.time, "sleep") as sleep, \
+                patch.object(ci.time, "monotonic", side_effect=[0, 0, 0, 20]), \
+                patch.object(ci.os, "getloadavg", side_effect=[(1,), (98,), (61,)]):
+            ci.wait_for_host()
+            sleep.assert_not_called()
+            ci.wait_for_host(20)
+            sleep.assert_called_once_with(20)
+
+    def test_only_display_startup_problems_trigger_handoff(self):
+        driver = ci.DuoDriver("fixture", "cli", Path("."))
+        with patch.object(driver, "control") as control:
+            state = {"udid": "fixture", "activeScreen": "cover", "orientation": "portrait", "hingeAngle": 0}
+            control.return_value = state
+            driver.wait_for_display()
+            control.assert_called_once_with("state", timeout=210)
+            control.return_value = dict(state, udid="other")
+            with self.assertRaisesRegex(RuntimeError, "different simulator"):
+                driver.wait_for_display()
+            control.return_value = dict(state, activeScreen="inner", hingeAngle=180)
+            with patch.object(driver, "move", side_effect=subprocess.TimeoutExpired("close", 115)):
+                with self.assertRaises(ci.SimulatorBootFailure):
+                    driver.wait_for_display()
+            for exc in (subprocess.TimeoutExpired("state", 1),
+                        subprocess.CalledProcessError(1, "state", stderr="no display is active")):
+                control.side_effect = exc
+                with self.assertRaises(ci.SimulatorBootFailure):
+                    driver.wait_for_display()
+            control.side_effect = subprocess.CalledProcessError(
+                1, "state", stderr="The specified device was not found. (Name: fixture)"
+            )
+            with self.assertRaisesRegex(ci.SimulatorBootFailure, "CoreDevice lost"):
+                driver.wait_for_display()
+            control.side_effect = subprocess.CalledProcessError(1, "state", stderr="controller failed")
+            with self.assertRaises(subprocess.CalledProcessError):
+                driver.wait_for_display()
+
+    def test_hinge_and_rotation_validate_both_display_and_orientation(self):
+        driver = ci.DuoDriver("fixture", "cli", Path("."))
+        tall = dict(udid="fixture", orientation="portrait", activeScreen="inner", hingeAngle=180)
+        wide = dict(tall, orientation="landscape")
+        with patch.object(driver, "control", return_value=tall) as control:
+            self.assertEqual(driver.move("tall"), tall)
+            control.assert_called_once_with("open")
+        with patch.object(driver, "control", side_effect=[tall, wide]) as control:
+            self.assertEqual(driver.move("wide"), wide)
+            self.assertEqual([c.args for c in control.call_args_list], [("open",), ("rotate", "landscape")])
+        with patch.object(driver, "control", return_value=tall):
+            with self.assertRaisesRegex(RuntimeError, "Wrong display"):
+                driver.move("cover")
+            with self.assertRaisesRegex(RuntimeError, "Wrong orientation"):
+                driver.move("wide")
+
+    def test_timeout_checks_the_actual_hinge_before_another_movement(self):
+        driver = ci.DuoDriver("fixture", "cli", Path("."))
+        closed = dict(udid="fixture", activeScreen="cover", orientation="portrait", hingeAngle=0)
+        opened = dict(closed, activeScreen="inner", hingeAngle=180)
+        timeout = subprocess.TimeoutExpired("close", 115)
+        with patch.object(driver, "control") as control:
+            control.side_effect = [timeout, closed]
+            self.assertEqual(driver.move("cover"), closed)
+            self.assertEqual([c.args for c in control.call_args_list], [("close",), ("state",)])
+            control.reset_mock()
+            control.side_effect = [timeout, opened, closed]
+            self.assertEqual(driver.move("cover"), closed)
+            self.assertEqual([c.args for c in control.call_args_list], [("close",), ("state",), ("close",)])
+            control.side_effect = [timeout, dict(closed, udid="other")]
+            with self.assertRaisesRegex(RuntimeError, "different simulator"):
+                driver.move("cover")
+            control.side_effect = [timeout, opened, dict(closed, hingeAngle=160)]
+            with self.assertRaisesRegex(RuntimeError, "hinge angle"):
+                driver.move("cover")
+            control.side_effect = [timeout, opened, timeout]
+            with self.assertRaises(subprocess.TimeoutExpired):
+                driver.move("cover")
+            control.side_effect = [dict(opened, hingeAngle=92.3)]
+            self.assertEqual(driver.move("half")["hingeAngle"], 92.3)
+            control.side_effect = [opened]
+            with self.assertRaisesRegex(RuntimeError, "hinge angle"):
+                driver.move("half")
+
+    def test_only_an_unsettled_sensor_gets_another_rotation(self):
+        driver = ci.DuoDriver("fixture", "cli", Path("."))
+        initial = dict(udid="fixture", activeScreen="cover", orientation="landscape", hingeAngle=0)
+        expected = dict(initial, orientation="portrait", sizePoints=[466, 678])
+        lag = subprocess.CalledProcessError(
+            1, "rotate", stderr="duoctl: the active screen did not rotate to portrait (the app may not support it)"
+        )
+        with patch.object(driver, "control") as control, patch.object(ci.time, "sleep"), patch.object(ci, "sim") as sim:
+            control.side_effect = [initial, lag, expected]
+            self.assertEqual(driver.snapshot("prepareCover", "resolution-start"), "ok 466 678")
+            self.assertEqual([c.args for c in control.call_args_list],
+                             [("close",), ("rotate", "portrait"), ("rotate", "portrait")])
+            self.assertFalse(driver.records)
+            sim.assert_not_called()
+            control.side_effect = [initial, lag, lag]
+            with self.assertRaises(subprocess.CalledProcessError):
+                driver.move("cover")
+            control.side_effect = [initial, subprocess.CalledProcessError(1, "rotate", stderr="other")]
+            with self.assertRaises(subprocess.CalledProcessError):
+                driver.move("cover")
+
+    @patch.object(ci, "wait_for_host", return_value=None)
+    def test_create_timeout_has_a_limit(self, _wait):
+        with patch.object(ci, "sim", side_effect=subprocess.TimeoutExpired("create", 1)) as sim:
+            with self.assertRaisesRegex(RuntimeError, "Unable to start"):
+                ci.new_device(ci.PHONE, ci.RUNTIME)
+            self.assertEqual(sim.call_count, 2)
+
+    def test_upload_is_requested_only_after_the_first_complete_capture(self):
+        with tempfile.TemporaryDirectory() as tmp, redirect_stdout(StringIO()):
+            root = Path(tmp)
+            output = root / "outputs"
+            driver = ci.DuoDriver("device", "controller", root)
+            state = {"hingeAngle": 0, "activeScreen": "cover", "sizePoints": [466, 678],
+                     "orientation": "portrait", "displayId": 1}
+            with patch.dict(ci.os.environ, {"GITHUB_OUTPUT": str(output)}), \
+                    patch.object(ci, "RESULTS", root), patch.object(driver, "move", return_value=state), \
+                    patch.object(ci.time, "sleep"), patch.object(ci, "sim") as capture:
+                driver.snapshot("prepareCover", "prepare")
+                capture.assert_not_called()
+                capture.side_effect = lambda *args: args[-1].write_bytes(b"")
+                with self.assertRaisesRegex(RuntimeError, "blank screenshot"):
+                    driver.snapshot("cover", "blank")
+                self.assertFalse(output.exists())
+
+                capture.side_effect = lambda *args: args[-1].write_bytes(b"x" * 20001)
+                for name in ("reader-cover", "reader-return"):
+                    self.assertEqual(driver.snapshot("cover", name), "ok 466 678")
+                    self.assertIn(name, (root / "poses.json").read_text())
+                    self.assertEqual(output.read_text(), "has-fixtures=true\n")
+
+    def test_only_an_unstarted_suite_can_move_to_a_new_host_once(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(ci, "exercise") as exercise:
+            output = Path(tmp) / "outputs"
+            report = Path(tmp) / "report"
+            with patch.dict(ci.os.environ, {"ALLOW_DUO_HANDOFF": "1", "GITHUB_OUTPUT": str(output),
+                                            "GITHUB_STEP_SUMMARY": str(report)}):
+                exercise.side_effect = RuntimeError("Failed test")
+                with self.assertRaisesRegex(RuntimeError, "Failed test"):
+                    ci.run_checks(ci.DUO, ci.RUNTIME, Path(tmp))
+                self.assertFalse(output.exists())
+                self.assertNotIn("全部通过", report.read_text())
+
+                exercise.side_effect = ci.SimulatorBootFailure("Data Migration Failed")
+                with self.assertRaises(ci.SimulatorBootFailure):
+                    ci.run_checks(ci.PHONE, ci.RUNTIME, Path(tmp))
+                with redirect_stdout(StringIO()):
+                    ci.run_checks(ci.DUO, ci.RUNTIME, Path(tmp))
+                self.assertEqual(output.read_text(), "needs-fresh-host=true\n")
+                self.assertIn("duo-fresh-host", report.read_text())
+                ci.os.environ.pop("ALLOW_DUO_HANDOFF")
+                with self.assertRaises(ci.SimulatorBootFailure):
+                    ci.run_checks(ci.DUO, ci.RUNTIME, Path(tmp))
+
+    def test_reports_verified_results_for_the_actual_runtime(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(ci, "exercise") as exercise:
+            report = Path(tmp) / "report"
+            with patch.dict(ci.os.environ, {"GITHUB_STEP_SUMMARY": str(report)}):
+                exercise.return_value = (17, 60)
+                ci.run_checks(ci.DUO, ci.RUNTIME + "-iPhone19-4", Path(tmp))
+                exercise.return_value = (26, 0)
+                ci.run_checks(ci.PHONE, ci.RUNTIME, Path(tmp))
+                result = report.read_text()
+                self.assertIn("iPhone Duo · iOS 27.2", result)
+                self.assertIn("17 项测试全部通过", result)
+                self.assertIn("60 张截图", result)
+                self.assertIn("26 项测试全部通过", result)
+                self.assertEqual(result.count("duo-fixtures"), 1)
+
+    def test_requires_every_selected_test_to_actually_run(self):
+        case = {"nodeType": "Test Case", "name": "testOpen()", "result": "Passed",
+                "nodeIdentifier": "ReaderTests/testOpen()"}
+        report = {"testNodes": [{"nodeType": "Test Plan", "children": [case]}]}
+        selection = ["AppTests/ReaderTests", "AppTests/ReaderTests/testOpen"]
+        ci.verify_cases(report, selection)
+        with self.assertRaisesRegex(RuntimeError, "Missing test"):
+            ci.verify_cases(report, ["AppTests/ReaderTests/testOpenDetail"])
+        for result in ("Failed", "Skipped"):
+            case["result"] = result
+            with self.assertRaisesRegex(RuntimeError, "Not passed"):
+                ci.verify_cases(report, selection)
+
+    def test_duo_runs_each_case_once_and_leaves_reverse_landscape_until_last(self):
+        batches = ci.duo_batches()
+        self.assertEqual(len(batches), 3)
+        timed = {case.split("/")[-1] for case in batches[0]}
+        self.assertEqual(timed, {
+            "testDuoMovieKeepsPauseAndCloseAvailable",
+            "testForegroundBackgroundKeepsFixtureContent",
+            "testForegroundKeepsTheHotCategoryUntilManualRefresh",
+        })
+        self.assertEqual([c.split("/")[-1] for c in batches[-1]], ["testDuoExpandedHomeClosesThenRefreshes"])
+
+    def test_each_batch_has_its_own_result_and_a_failure_stops_the_plan(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(ci.os.environ, {"RUNNER_TEMP": "tmp"}), \
+                patch.object(ci, "fetch_controller"), patch.object(ci, "wait_for_host"), \
+                patch.object(ci.subprocess, "run"), patch.object(ci, "read", return_value="{}"), \
+                patch.object(ci, "new_device") as create, patch.object(ci, "dispose") as dispose, \
+                patch.object(ci, "verify_cases") as verify, redirect_stdout(StringIO()):
+            folder = Path(tmp)
+            (folder / "TiebaPure.xctestrun").touch()
+            driver = Mock(records=[])
+            create.return_value = ("one", driver)
+            verify.side_effect = lambda report, cases: len(cases)
+            batches = ci.duo_batches()
+            count, _ = ci.exercise(ci.DUO, ci.RUNTIME, folder)
+            self.assertEqual(count, sum(map(len, batches)))
+            create.assert_called_once()
+            dispose.assert_called_once_with("one")
+            driver.verify_captures.assert_called_once()
+            calls = driver.run.call_args_list
+            self.assertEqual(len(calls), len(batches))
+            self.assertEqual(len({call.args[1] for call in calls}), 1)
+            for i, (call, batch) in enumerate(zip(calls, batches), 1):
+                cmd = call.args[0]
+                self.assertIn("platform=iOS Simulator,id=one", cmd)
+                self.assertIn(str(folder / f"Test-{i}.xcresult"), cmd)
+                self.assertEqual([s.split(":", 1)[1] for s in cmd if s.startswith("-only-testing:")], batch)
+            driver.reset_mock()
+            verify.side_effect = [len(batches[0]), RuntimeError("Missing test")]
+            with self.assertRaisesRegex(RuntimeError, "Missing test"):
+                ci.exercise(ci.DUO, ci.RUNTIME, folder)
+            self.assertEqual(driver.run.call_count, 2)
+            driver.verify_captures.assert_not_called()
+            self.assertEqual(dispose.call_count, 2)
+
+    def test_scenarios_requiring_the_duo_driver_are_included(self):
+        # A normal phone skips Duo-only tests, so missing a selector here
+        # would leave the scenario untested on both devices.
+        root = Path(__file__).resolve().parents[1]
+        source = (root / "TiebaPureUITests" / "TiebaPureUITests.swift").read_text()
+        declared = set(re.findall(r"func (testDuo\w+)\(", source))
+        selected = {case.split("/")[-1] for batch in ci.duo_batches() for case in batch}
+        self.assertTrue(declared)
+        self.assertEqual(declared - selected, set())
+
+    def test_manual_selection_uses_existing_fixtures(self):
+        root = Path(__file__).resolve().parents[1]
+        duo = [case for batch in ci.duo_batches() for case in batch]
+        for selection in (duo, ci.phone_cases()):
+            self.assertEqual(len(selection), len(set(selection)))
+            for name in selection:
+                target, suite, *tests = name.split("/")
+                source = (root / target / (suite + ".swift")).read_text()
+                for test in tests:
+                    self.assertIn("func " + test + "(", source)
+                    self.assertNotIn("Live", test)

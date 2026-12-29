@@ -46,6 +46,46 @@ final class HomeNavigationTests: XCTestCase {
         XCTAssertTrue(tabBar.delegate === nativeDelegate)
     }
 
+    func testReaderSearchRetainsTheThreadAndOnlyUnwindsItsOwnResults() {
+        let thread = ReaderSplitThreadRoute(threadID: 101, forumID: 7, initialPostID: 9)
+        var state = ReaderDetailState(thread: thread)
+        let user = ReaderPage.user(
+            UserSummary(id: 8, name: "name", displayName: "Name", portrait: ""),
+            sourceThreadID: 101
+        )
+        state.path.append(user)
+        state.showSearch()
+        state.path.append(.thread(ReaderSplitThreadRoute(threadID: 102, forumID: 7)))
+        state.showSearch()
+        XCTAssertEqual(state.path, [user, .globalSearch])
+        XCTAssertTrue(state.showsGlobalSearch)
+        state.returnToSource(from: user)
+        XCTAssertEqual(state.path, [user, .globalSearch], "An inactive route cannot pop a newer one")
+        state.path.removeLast()
+        state.returnToSource(from: user)
+        XCTAssertTrue(state.path.isEmpty)
+        XCTAssertEqual(state.selectedThread, thread)
+        XCTAssertFalse(state.showsGlobalSearch)
+    }
+
+    func testSearchAloneIsARealRootAndNewSidebarSelectionStartsAtItsOwnRoot() {
+        var state = ReaderDetailState(showsSearch: true)
+        XCTAssertEqual(state.root, .globalSearch)
+        XCTAssertNil(state.selectedThread)
+        state.path.append(.thread(ReaderSplitThreadRoute(threadID: 103, forumID: nil)))
+        state.showSearch()
+        XCTAssertTrue(state.path.isEmpty)
+        XCTAssertEqual(state.root, .globalSearch)
+
+        let thread = ReaderSplitThreadRoute(threadID: 104, forumID: nil)
+        state = ReaderDetailState(thread: thread, showsSearch: true)
+        XCTAssertEqual(state.root, .thread(thread))
+        XCTAssertEqual(state.path, [.globalSearch])
+        state = ReaderDetailState(thread: thread)
+        XCTAssertFalse(state.showsGlobalSearch)
+        XCTAssertTrue(state.path.isEmpty)
+    }
+
     func testSearchMovesBetweenColumnsWithoutLosingTheUnderlyingThread() {
         let thread = ReaderSplitThreadRoute(threadID: 101, forumID: 7)
         let compact = HomeSplitDetailBridgePolicy.state(

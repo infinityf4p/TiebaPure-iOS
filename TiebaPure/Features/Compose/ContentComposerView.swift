@@ -4,6 +4,104 @@ import SwiftUI
 import UIKit
 import UniformTypeIdentifiers
 
+/// Separate from the sheet's presentation so typing never rebuilds its host.
+/// Each route gets a fresh editor, including temporary and recovered drafts.
+@MainActor
+final class ContentComposerEditor: ObservableObject {
+    // A sheet can be re-created more than once during a single resize.
+    // Preserve the last user focus across those transient presentations.
+    fileprivate var editingField: ContentComposerField?
+    @Published fileprivate var showsEmoticons = false
+    private var selections: [ContentComposerField: (text: String, range: Range<String.Index>)] = [:]
+
+    func rememberSelection(_ range: Range<String.Index>, in field: ContentComposerField) {
+        let text = field == .title ? title : bodyText
+        guard range.lowerBound >= text.startIndex, range.upperBound <= text.endIndex else {
+            selections[field] = nil
+            return
+        }
+        selections[field] = (text, range)
+    }
+
+    func selection(in field: ContentComposerField) -> Range<String.Index>? {
+        // Canonically equal strings can have different byte offsets.
+        let text = field == .title ? title : bodyText
+        guard let saved = selections[field], saved.text.utf8.elementsEqual(text.utf8) else { return nil }
+        return saved.range
+    }
+
+    @Published var title = ""
+    @Published var bodyText = ""
+    @Published var attachments: [ContentSubmissionImage] = []
+    @Published fileprivate var savedSnapshot = ContentComposerSnapshot(title: "", body: "", images: [])
+    @Published fileprivate var submissionState: ContentComposerSubmissionState = .idle
+    @Published fileprivate var isSavingDraft = false
+    @Published fileprivate var draftStatusMessage: String?
+
+    @Published private(set) var photoLoadProgress: (completed: Int, total: Int)?
+    @Published fileprivate(set) var attachmentErrorMessage: String?
+    private var photoLoadingTask: Task<Void, Never>?
+
+    deinit {
+        photoLoadingTask?.cancel()
+    }
+
+    // The route can outlive a sheet when the window changes size. Hold the
+    // import here so a new sheet sees the same progress and cannot start a
+    // second batch. A dismissed route must not be kept alive by its loader.
+    @discardableResult
+    func importPhotos(
+        count: Int,
+        kind: ContentSubmissionKind,
+        load: @escaping @MainActor (Int) async throws -> ContentSubmissionImage
+    ) -> Task<Void, Never>? {
+        let limit = ContentComposerPolicy.remainingImageSlots(currentCount: attachments.count, kind: kind)
+        let total = min(limit, count)
+        guard total > 0, photoLoadingTask == nil else { return nil }
+        attachmentErrorMessage = nil
+        photoLoadProgress = (0, total)
+        let task = Task { [weak self] in
+            defer {
+                self?.photoLoadingTask = nil
+                self?.photoLoadProgress = nil
+            }
+            var prepared: [ContentSubmissionImage] = []
+            var firstError: String?
+            for index in 0..<total {
+                guard !Task.isCancelled else { return }
+                do {
+                    prepared.append(try await load(index))
+                } catch is CancellationError {
+                    // The picker may cancel one item without cancelling the batch.
+                    if Task.isCancelled { return }
+                } catch {
+                    firstError = firstError ?? error.localizedDescription
+                }
+                self?.photoLoadProgress = (index + 1, total)
+            }
+            guard !Task.isCancelled, let self else { return }
+            let available = ContentComposerPolicy.remainingImageSlots(currentCount: attachments.count, kind: kind)
+            attachments.append(contentsOf: prepared.prefix(available))
+            attachmentErrorMessage = firstError
+            if !submissionState.didSucceed {
+                submissionState = .idle
+            }
+        }
+        photoLoadingTask = task
+        return task
+    }
+
+    func restore(_ draft: ContentDraft?, kind: ContentSubmissionKind) {
+        editingField = nil
+        showsEmoticons = false
+        selections.removeAll()
+        title = draft?.title ?? ""
+        bodyText = draft?.body ?? ""
+        attachments = Array((draft?.images ?? []).prefix(ContentComposerPolicy.maximumImages(for: kind)))
+        savedSnapshot = ContentComposerSnapshot(title: title, body: bodyText, images: attachments)
+    }
+}
+
 struct ContentComposerView: View {
     typealias SaveDraftAction = @MainActor (ContentSubmissionRequest) async throws -> Void
     typealias SendAction = @MainActor (ContentSubmissionRequest) async throws -> ContentSubmissionReceipt
@@ -15,30 +113,19 @@ struct ContentComposerView: View {
     private let onSend: SendAction
     private let onSent: (ContentSubmissionReceipt) -> Void
 
-    @State private var title: String
-    @State private var bodyText: String
-    @State private var attachments: [ContentSubmissionImage]
-    @State private var savedSnapshot: ContentComposerSnapshot
+    @ObservedObject private var editor: ContentComposerEditor
     @State private var photoSelection: [PhotosPickerItem] = []
-    @State private var photoLoadingTask: Task<Void, Never>?
-    @State private var photoLoadProgress: (completed: Int, total: Int)?
-    @State private var attachmentErrorMessage: String?
-    @State private var submissionState: ContentComposerSubmissionState = .idle
-    @State private var isSavingDraft = false
-    @State private var draftStatusMessage: String?
-    @State private var showsEmoticons = false
     @State private var showsUnsavedChangesConfirmation = false
     @StateObject private var dismissalGate = ContentComposerDismissalGate()
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.verticalSizeClass) private var verticalSizeClass
     @FocusState private var focusedField: ContentComposerField?
     @ScaledMetric(relativeTo: .body) private var editorMinimumHeight = 180
 
     init(
         target: ContentSubmissionTarget,
-        initialTitle: String = "",
-        initialBody: String = "",
-        initialImages: [ContentSubmissionImage] = [],
+        editor: ContentComposerEditor,
         onCancel: @escaping () -> Void,
         onSaveDraft: SaveDraftAction?,
         onSend: @escaping SendAction,
@@ -49,17 +136,7 @@ struct ContentComposerView: View {
         self.onSaveDraft = onSaveDraft
         self.onSend = onSend
         self.onSent = onSent
-        let initialAttachments = Array(initialImages.prefix(
-            ContentComposerPolicy.maximumImages(for: target.kind)
-        ))
-        _title = State(initialValue: initialTitle)
-        _bodyText = State(initialValue: initialBody)
-        _attachments = State(initialValue: initialAttachments)
-        _savedSnapshot = State(initialValue: ContentComposerSnapshot(
-            title: initialTitle,
-            body: initialBody,
-            images: initialAttachments
-        ))
+        self.editor = editor
     }
 
     private var emoticonAnimation: Animation? {
@@ -68,58 +145,18 @@ struct ContentComposerView: View {
 
     var body: some View {
         NavigationStack {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 20) {
-                    if onSaveDraft == nil {
-                        Label("临时编辑不会保存更改。发送或退出后，原草稿仍会保留。", systemImage: "exclamationmark.triangle")
-                            .font(.subheadline)
-                            .fixedSize(horizontal: false, vertical: true)
-                            .accessibilityIdentifier("content-composer-temporary-notice")
-                    }
-                    Text(target.prompt)
-                        .font(.subheadline)
-                        .foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
-
-                    if target.kind == .newThread {
-                        titleSection
-                    }
-
-                    bodySection
-
-                    if attachments.isEmpty == false || photoLoadProgress != nil {
-                        attachmentSection
-                    }
-
-                    statusSection
-                }
-                .frame(maxWidth: 720, alignment: .leading)
-                .padding(.horizontal, 16)
-                .padding(.vertical, 20)
+            GeometryReader { window in
+                editorLayout(in: window.size)
             }
-            .scrollDismissesKeyboard(.interactively)
-            .accessibilityIdentifier("content-composer-scroll-view")
             .background(Color(uiColor: .systemGroupedBackground))
             .navigationTitle(target.kind.navigationTitle)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { navigationToolbar }
-            .safeAreaInset(edge: .bottom, spacing: 0) {
-                VStack(spacing: 0) {
-                    if showsEmoticons {
-                        Divider()
-                        emoticonSection
-                            .padding(.horizontal, 16)
-                            .padding(.vertical, 8)
-                            .transition(.move(edge: .bottom).combined(with: .opacity))
-                    }
-                    actionBar
-                }
-                .background(.bar)
-            }
             .compatibleOnChange(of: focusedField) { _, field in
-                guard field != nil, showsEmoticons else { return }
+                editor.editingField = field
+                guard field != nil, editor.showsEmoticons else { return }
                 withAnimation(emoticonAnimation) {
-                    showsEmoticons = false
+                    editor.showsEmoticons = false
                 }
             }
         }
@@ -146,6 +183,11 @@ struct ContentComposerView: View {
             ContentComposerDismissObserver(
                 gate: dismissalGate,
                 canDismiss: allowsDismissal,
+                onFirstAppearance: {
+                    if let field = editor.editingField, focusedField == nil, !editor.showsEmoticons {
+                        focusedField = field
+                    }
+                },
                 onAttempt: requestClose,
                 onDismissed: onCancel
             )
@@ -153,24 +195,131 @@ struct ContentComposerView: View {
         .compatibleOnChange(of: photoSelection) { _, newValue in
             preparePhotoSelection(newValue)
         }
-        .onDisappear {
-            photoLoadingTask?.cancel()
+    }
+
+    private func editorLayout(in size: CGSize) -> some View {
+        // Some landscape phones have less than 90 pt above the keyboard.
+        // If a line of large text and a 44 pt control row won't both fit,
+        // put the controls beside the editor. Keep the text views alive.
+        let beside = size.height < 118 && size.width >= 520 && !editor.showsEmoticons
+        let layout = beside
+            ? AnyLayout(HStackLayout(spacing: 0))
+            : AnyLayout(VStackLayout(spacing: 0))
+
+        return layout {
+            GeometryReader { viewport in
+                fields(in: viewport.size)
+            }
+            if beside {
+                actions
+                    .labelStyle(.iconOnly)
+                    .dynamicTypeSize(...DynamicTypeSize.accessibility2)
+                    .fixedSize()
+                    .padding(.trailing, 12)
+            } else {
+                VStack(spacing: 0) {
+                    if editor.showsEmoticons {
+                        Divider()
+                        emoticonSection
+                            .padding(.horizontal, 16)
+                            .padding(.vertical, 8)
+                            .transition(.move(edge: .bottom).combined(with: .opacity))
+                    }
+                    actionBar
+                }
+                .background(.bar)
+            }
         }
     }
 
-    private var titleSection: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack(alignment: .firstTextBaseline) {
-                Text("标题")
-                    .font(.headline)
-                Spacer(minLength: 12)
-                characterCounter(
-                    title.count,
-                    limit: ContentSubmissionPolicy.maximumTitleCharacters
-                )
-            }
+    private func fields(in size: CGSize) -> some View {
+        let compact = size.height < max(220, editorMinimumHeight + 40)
+        let sideBySide = compact && size.width >= 440 && target.kind == .newThread
+        let inputs = sideBySide
+            ? AnyLayout(HStackLayout(alignment: .top, spacing: 12))
+            : AnyLayout(VStackLayout(alignment: .leading, spacing: compact ? 8 : 20))
+        let height = min(max(editorMinimumHeight, 132), max(64, size.height - 4))
 
-            TextField("请输入帖子标题", text: $title, axis: .vertical)
+        return ScrollView {
+            VStack(alignment: .leading, spacing: compact ? 8 : 20) {
+                if !compact { contextSection }
+
+                inputs {
+                    if target.kind == .newThread {
+                        titleSection(compact: compact)
+                            .frame(width: sideBySide ? min(240, size.width / 3) : nil)
+                    }
+
+                    bodySection(height: height, compact: compact)
+                }
+
+                if compact { contextSection }
+                if editor.attachments.isEmpty == false || editor.photoLoadProgress != nil {
+                    attachmentSection
+                }
+                statusSection
+            }
+            .frame(maxWidth: 720, alignment: .leading)
+            .padding(.horizontal, 16)
+            .padding(.vertical, compact ? 2 : 20)
+        }
+        .scrollDismissesKeyboard(.interactively)
+        .accessibilityIdentifier("content-composer-scroll-view")
+    }
+
+    @ViewBuilder
+    private var contextSection: some View {
+        if onSaveDraft == nil {
+            Label("临时编辑不会保存更改。发送或退出后，原草稿仍会保留。", systemImage: "exclamationmark.triangle")
+                .font(.subheadline)
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityIdentifier("content-composer-temporary-notice")
+        }
+        Text(target.prompt)
+            .font(.subheadline)
+            .foregroundStyle(.secondary)
+            .fixedSize(horizontal: false, vertical: true)
+    }
+
+    @ViewBuilder
+    private var titleInput: some View {
+        if #available(iOS 26.0, *) {
+            ComposerInputSelection(editor: editor, field: .title) { selection in
+                TextField("请输入帖子标题", text: $editor.title, selection: selection, axis: .vertical)
+            }
+        } else {
+            TextField("请输入帖子标题", text: $editor.title, axis: .vertical)
+        }
+    }
+
+    @ViewBuilder
+    private var bodyInput: some View {
+        if #available(iOS 26.0, *) {
+            ComposerInputSelection(editor: editor, field: .body) { selection in
+                TextEditor(text: $editor.bodyText, selection: selection)
+            }
+        } else {
+            TextEditor(text: $editor.bodyText)
+        }
+    }
+
+    private var titleHeading: some View {
+        HStack(alignment: .firstTextBaseline) {
+            Text("标题")
+                .font(.headline)
+            Spacer(minLength: 12)
+            characterCounter(
+                editor.title.count,
+                limit: ContentSubmissionPolicy.maximumTitleCharacters
+            )
+        }
+    }
+
+    private func titleSection(compact: Bool) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            if !compact { titleHeading }
+
+            titleInput
                 .textFieldStyle(.plain)
                 .font(.body)
                 .lineLimit(1...3)
@@ -187,37 +336,42 @@ struct ContentComposerView: View {
                         .stroke(Color(uiColor: .separator), lineWidth: 0.5)
                 }
                 .accessibilityLabel("帖子标题")
+            if compact { titleHeading }
         }
     }
 
-    private var bodySection: some View {
+    private var bodyHeading: some View {
+        HStack(alignment: .firstTextBaseline) {
+            Text("正文")
+                .font(.headline)
+            Spacer(minLength: 12)
+            characterCounter(
+                editor.bodyText.count,
+                limit: ContentSubmissionPolicy.maximumBodyCharacters
+            )
+        }
+    }
+
+    private func bodySection(height: CGFloat, compact: Bool) -> some View {
         VStack(alignment: .leading, spacing: 8) {
-            HStack(alignment: .firstTextBaseline) {
-                Text("正文")
-                    .font(.headline)
-                Spacer(minLength: 12)
-                characterCounter(
-                    bodyText.count,
-                    limit: ContentSubmissionPolicy.maximumBodyCharacters
-                )
-            }
+            if !compact { bodyHeading }
 
             ZStack(alignment: .topLeading) {
-                if bodyText.isEmpty {
+                if editor.bodyText.isEmpty {
                     Text(target.kind == .newThread ? "请输入帖子正文" : "请输入回复内容")
                         .foregroundStyle(.tertiary)
-                        .padding(.horizontal, 16)
-                        .padding(.vertical, 17)
+                        .padding(.horizontal, 13)
+                        .padding(.vertical, compact ? 8 : 14)
                         .allowsHitTesting(false)
                 }
 
-                TextEditor(text: $bodyText)
+                bodyInput
                     .font(.body)
                     .focused($focusedField, equals: .body)
                     .scrollContentBackground(.hidden)
                     .padding(.horizontal, 8)
-                    .padding(.vertical, 6)
-                    .frame(minHeight: max(editorMinimumHeight, 132))
+                    .padding(.vertical, compact ? 0 : 6)
+                    .frame(height: height)
                     .accessibilityLabel("正文内容")
             }
             .background(Color(uiColor: .secondarySystemGroupedBackground))
@@ -226,6 +380,7 @@ struct ContentComposerView: View {
                 RoundedRectangle(cornerRadius: 8, style: .continuous)
                     .stroke(Color(uiColor: .separator), lineWidth: 0.5)
             }
+            if compact { bodyHeading }
         }
     }
 
@@ -235,20 +390,20 @@ struct ContentComposerView: View {
                 Text("图片")
                     .font(.headline)
                 Spacer(minLength: 12)
-                Text("\(attachments.count)/\(ContentSubmissionPolicy.maximumImages)")
+                Text("\(editor.attachments.count)/\(ContentSubmissionPolicy.maximumImages)")
                     .font(.caption.monospacedDigit())
                     .foregroundStyle(.secondary)
             }
 
             ScrollView(.horizontal) {
                 LazyHStack(spacing: 12) {
-                    ForEach(attachments) { attachment in
+                    ForEach(editor.attachments) { attachment in
                         ContentComposerAttachmentView(attachment: attachment) {
                             removeAttachment(id: attachment.id)
                         }
                     }
 
-                    if let progress = photoLoadProgress {
+                    if let progress = editor.photoLoadProgress {
                         VStack(spacing: 8) {
                             ProgressView()
                             Text("\(progress.completed)/\(progress.total)")
@@ -270,47 +425,61 @@ struct ContentComposerView: View {
     }
 
     private var emoticonSection: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack {
-                Text("表情")
-                    .font(.headline)
-                Spacer()
-                Button {
-                    showsEmoticons = false
-                } label: {
-                    Image(systemName: "xmark")
-                        .frame(width: 44, height: 44)
-                        .contentShape(Rectangle())
+        let short = verticalSizeClass == .compact
+        return VStack(alignment: .leading, spacing: 10) {
+            if !short {
+                HStack {
+                    Text("表情").font(.headline)
+                    Spacer()
+                    closeEmoticons
                 }
-                .buttonStyle(.plain)
-                .accessibilityLabel("收起表情")
             }
+            // A separate heading can push the text behind the panel on a
+            // landscape phone. Keep both rows and move Close beside them.
+            HStack(spacing: 8) {
+                emoticonGrid
+                if short { closeEmoticons }
+            }
+        }
+    }
 
-            ScrollView(.horizontal) {
-                LazyHGrid(
-                    rows: [GridItem(.fixed(44), spacing: 8), GridItem(.fixed(44), spacing: 8)],
-                    spacing: 8
-                ) {
-                    ForEach(ContentComposerEmoticonCatalog.entries) { entry in
-                        ContentComposerEmoticonButton(entry: entry) {
-                            bodyText = ContentComposerPolicy.appendingEmoticon(
-                                entry.token,
-                                to: bodyText
-                            )
-                        }
+    private var closeEmoticons: some View {
+        Button {
+            editor.showsEmoticons = false
+        } label: {
+            Image(systemName: "xmark")
+                .frame(width: 44, height: 44)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("收起表情")
+    }
+
+    private var emoticonGrid: some View {
+        ScrollView(.horizontal) {
+            LazyHGrid(
+                rows: [GridItem(.fixed(44), spacing: 8), GridItem(.fixed(44), spacing: 8)],
+                spacing: 8
+            ) {
+                ForEach(ContentComposerEmoticonCatalog.entries) { entry in
+                    ContentComposerEmoticonButton(entry: entry) {
+                        editor.bodyText = ContentComposerPolicy.appendingEmoticon(
+                            entry.token,
+                            to: editor.bodyText
+                        )
                     }
                 }
-                .padding(.vertical, 2)
             }
-            .scrollIndicators(.hidden)
-            .frame(height: 98)
+            .padding(.vertical, 2)
         }
+        .scrollIndicators(.hidden)
+        .frame(height: 98)
     }
 
     @ViewBuilder
     private var statusSection: some View {
         VStack(alignment: .leading, spacing: 8) {
-            if let attachmentErrorMessage {
+            if let attachmentErrorMessage = editor.attachmentErrorMessage {
                 ContentComposerStatusView(
                     message: attachmentErrorMessage,
                     systemImage: "photo.badge.exclamationmark",
@@ -318,15 +487,15 @@ struct ContentComposerView: View {
                 )
             }
 
-            if let draftStatusMessage {
+            if let statusMessage = editor.draftStatusMessage {
                 ContentComposerStatusView(
-                    message: draftStatusMessage,
+                    message: statusMessage,
                     systemImage: "doc.badge.checkmark",
                     tint: .secondary
                 )
             }
 
-            switch submissionState {
+            switch editor.submissionState {
             case .idle, .submitting:
                 EmptyView()
             case .sent:
@@ -357,7 +526,7 @@ struct ContentComposerView: View {
 
         ToolbarItem(placement: .confirmationAction) {
             Button(action: submit) {
-                if submissionState == .submitting {
+                if editor.submissionState == .submitting {
                     ProgressView()
                         .controlSize(.small)
                         .frame(minWidth: 44, minHeight: 44)
@@ -374,38 +543,42 @@ struct ContentComposerView: View {
     }
 
     private var actionBar: some View {
+        // When the keyboard leaves little vertical space, a second row can
+        // squeeze the buttons into each other. Drop decorative icons first.
         ViewThatFits(in: .horizontal) {
+            actions
+            actions.labelStyle(.titleOnly)
             HStack(spacing: 4) {
-                mediaButton
-                emoticonButton
+                mediaButton.labelStyle(.iconOnly)
+                emoticonButton.labelStyle(.iconOnly)
                 Spacer(minLength: 8)
-                draftButton
+                draftButton.labelStyle(.titleOnly)
             }
-
-            VStack(spacing: 4) {
-                HStack(spacing: 4) {
-                    mediaButton
-                    emoticonButton
-                    Spacer(minLength: 8)
-                }
-                HStack {
-                    Spacer(minLength: 0)
-                    draftButton
-                }
-            }
+            .dynamicTypeSize(...DynamicTypeSize.accessibility2)
         }
+        .dynamicTypeSize(...(verticalSizeClass == .compact ? DynamicTypeSize.accessibility2 : .accessibility5))
+        .fixedSize(horizontal: false, vertical: true)
         .padding(.horizontal, 12)
-        .padding(.vertical, 6)
+        .padding(.vertical, verticalSizeClass == .compact ? 2 : 6)
         .background(.bar)
         .overlay(alignment: .top) {
             Divider()
         }
     }
 
+    private var actions: some View {
+        HStack(spacing: 4) {
+            mediaButton
+            emoticonButton
+            Spacer(minLength: 8)
+            draftButton
+        }
+    }
+
     @ViewBuilder
     private var mediaButton: some View {
         let remaining = ContentComposerPolicy.remainingImageSlots(
-            currentCount: attachments.count,
+            currentCount: editor.attachments.count,
             kind: target.kind
         )
         if target.kind == .newThread {
@@ -418,11 +591,11 @@ struct ContentComposerView: View {
                 preferredItemEncoding: .current
             ) {
                 Label("图片", systemImage: "photo.on.rectangle.angled")
-                    .frame(minHeight: 44)
+                    .frame(minWidth: 44, minHeight: 44)
                     .padding(.horizontal, 8)
                     .contentShape(Rectangle())
             }
-            .disabled(isBusy || photoLoadProgress != nil)
+            .disabled(isBusy || editor.photoLoadProgress != nil)
             .accessibilityHint("还可添加 \(remaining) 张")
         } else {
             Label("图片", systemImage: "photo.on.rectangle.angled")
@@ -436,22 +609,22 @@ struct ContentComposerView: View {
     private var emoticonButton: some View {
         Button {
             withAnimation(emoticonAnimation) {
-                if showsEmoticons {
-                    showsEmoticons = false
+                if editor.showsEmoticons {
+                    editor.showsEmoticons = false
                 } else {
                     focusedField = nil
-                    showsEmoticons = true
+                    editor.showsEmoticons = true
                 }
             }
         } label: {
             Label("表情", systemImage: "face.smiling")
-                .frame(minHeight: 44)
+                .frame(minWidth: 44, minHeight: 44)
                 .padding(.horizontal, 8)
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .disabled(isBusy || photoLoadProgress != nil)
-        .accessibilityValue(showsEmoticons ? "已展开" : "已收起")
+        .disabled(isBusy || editor.photoLoadProgress != nil)
+        .accessibilityValue(editor.showsEmoticons ? "已展开" : "已收起")
     }
 
     @ViewBuilder
@@ -467,60 +640,61 @@ struct ContentComposerView: View {
 
     private var saveDraftButton: some View {
         Button(action: saveDraft) {
-            if isSavingDraft {
+            if editor.isSavingDraft {
                 ProgressView()
                     .controlSize(.small)
                     .frame(minWidth: 88, minHeight: 44)
                     .accessibilityLabel("正在保存草稿")
             } else {
                 Label("保存草稿", systemImage: "doc.badge.plus")
-                    .frame(minHeight: 44)
+                    .frame(minWidth: 44, minHeight: 44)
                     .padding(.horizontal, 8)
+                    .contentShape(Rectangle())
             }
         }
         .buttonStyle(.plain)
-        .disabled(isBusy || photoLoadProgress != nil)
+        .disabled(isBusy || editor.photoLoadProgress != nil)
     }
 
     private var currentRequest: ContentSubmissionRequest {
         ContentSubmissionRequest(
             target: target,
-            title: title,
-            body: bodyText,
-            images: attachments
+            title: editor.title,
+            body: editor.bodyText,
+            images: editor.attachments
         )
     }
 
     private var currentSnapshot: ContentComposerSnapshot {
-        ContentComposerSnapshot(title: title, body: bodyText, images: attachments)
+        ContentComposerSnapshot(title: editor.title, body: editor.bodyText, images: editor.attachments)
     }
 
     private var hasUnsavedChanges: Bool {
-        currentSnapshot != savedSnapshot
+        currentSnapshot != editor.savedSnapshot
     }
 
     private var isBusy: Bool {
-        submissionState == .submitting || isSavingDraft
+        editor.submissionState == .submitting || editor.isSavingDraft
     }
 
     private var allowsDismissal: Bool {
-        isBusy == false && (hasUnsavedChanges == false || submissionState.didSucceed)
+        isBusy == false && (hasUnsavedChanges == false || editor.submissionState.didSucceed)
     }
 
     private var canSubmit: Bool {
         guard isBusy == false,
-              photoLoadProgress == nil,
-              submissionState.didSucceed == false else {
+              editor.photoLoadProgress == nil,
+              editor.submissionState.didSucceed == false else {
             return false
         }
         return ContentComposerPolicy.validationMessage(for: currentRequest) == nil
     }
 
     private var sendDisabledReason: String {
-        if submissionState.didSucceed {
+        if editor.submissionState.didSucceed {
             return "内容已发送"
         }
-        if photoLoadProgress != nil {
+        if editor.photoLoadProgress != nil {
             return "图片仍在处理中"
         }
         return ContentComposerPolicy.validationMessage(for: currentRequest) ?? "暂时无法发送"
@@ -534,28 +708,28 @@ struct ContentComposerView: View {
     }
 
     private func submit() {
-        guard isBusy == false, submissionState.didSucceed == false else { return }
+        guard isBusy == false, editor.submissionState.didSucceed == false else { return }
         let request = currentRequest
         if let message = ContentComposerPolicy.validationMessage(for: request) {
-            submissionState = .failed(message)
+            editor.submissionState = .failed(message)
             return
         }
 
         focusedField = nil
-        draftStatusMessage = nil
-        submissionState = .submitting
+        editor.draftStatusMessage = nil
+        editor.submissionState = .submitting
         Task {
             do {
                 let receipt = try await onSend(request)
                 // A successful write is irreversible. Consume its receipt even
                 // if SwiftUI cancelled the view-owned caller while it awaited.
-                submissionState = .sent(receipt)
+                editor.submissionState = .sent(receipt)
                 dismissalGate.allowProgrammaticDismissal()
                 onSent(receipt)
             } catch is CancellationError {
-                submissionState = .idle
+                editor.submissionState = .idle
             } catch {
-                submissionState = .failed(error.localizedDescription)
+                editor.submissionState = .failed(error.localizedDescription)
             }
         }
     }
@@ -575,29 +749,29 @@ struct ContentComposerView: View {
     }
 
     private func persistDraft(thenClose: Bool) {
-        guard let onSaveDraft, isBusy == false, photoLoadProgress == nil else { return }
+        guard let onSaveDraft, isBusy == false, editor.photoLoadProgress == nil else { return }
         let request = currentRequest
-        isSavingDraft = true
-        draftStatusMessage = nil
+        editor.isSavingDraft = true
+        editor.draftStatusMessage = nil
         Task {
             var didSave = false
             do {
                 try await onSaveDraft(request)
                 // Once persistence reports success, consume it even if the
                 // view-owned task was cancelled during the final disk write.
-                savedSnapshot = ContentComposerSnapshot(
+                editor.savedSnapshot = ContentComposerSnapshot(
                     title: request.title,
                     body: request.body,
                     images: request.images
                 )
-                draftStatusMessage = "草稿已保存"
+                editor.draftStatusMessage = "草稿已保存"
                 didSave = true
             } catch is CancellationError {
                 // The caller owns cancellation; do not turn it into an error banner.
             } catch {
-                draftStatusMessage = "草稿保存失败：\(error.localizedDescription)"
+                editor.draftStatusMessage = "草稿保存失败：\(error.localizedDescription)"
             }
-            isSavingDraft = false
+            editor.isSavingDraft = false
             if thenClose, didSave {
                 DispatchQueue.main.async {
                     closeProgrammatically()
@@ -612,66 +786,29 @@ struct ContentComposerView: View {
     }
 
     private func preparePhotoSelection(_ selection: [PhotosPickerItem]) {
-        guard selection.isEmpty == false else { return }
-        photoLoadingTask?.cancel()
-
-        let remaining = ContentComposerPolicy.remainingImageSlots(
-            currentCount: attachments.count,
-            kind: target.kind
-        )
-        let items = Array(selection.prefix(remaining))
+        guard !selection.isEmpty else { return }
         photoSelection = []
-        guard items.isEmpty == false else { return }
-
-        attachmentErrorMessage = nil
-        photoLoadProgress = (0, items.count)
-        photoLoadingTask = Task {
-            var prepared: [ContentSubmissionImage] = []
-            var firstErrorMessage: String?
-
-            for (index, item) in items.enumerated() {
-                guard Task.isCancelled == false else { return }
-                do {
-                    guard let data = try await item.loadTransferable(type: Data.self) else {
-                        throw ContentSubmissionValidationError.invalidImage
-                    }
-                    let image = try await Task.detached(priority: .userInitiated) {
-                        try ContentComposerImageDecoder.decode(data)
-                    }.value
-                    prepared.append(image)
-                } catch is CancellationError {
-                    return
-                } catch {
-                    firstErrorMessage = firstErrorMessage ?? error.localizedDescription
-                }
-                photoLoadProgress = (index + 1, items.count)
+        editor.importPhotos(count: selection.count, kind: target.kind) { index in
+            guard let data = try await selection[index].loadTransferable(type: Data.self) else {
+                throw ContentSubmissionValidationError.invalidImage
             }
-
-            guard Task.isCancelled == false else { return }
-            let available = ContentComposerPolicy.remainingImageSlots(
-                currentCount: attachments.count,
-                kind: target.kind
-            )
-            attachments.append(contentsOf: prepared.prefix(available))
-            attachmentErrorMessage = firstErrorMessage
-            photoLoadProgress = nil
-            photoLoadingTask = nil
-            if submissionState.didSucceed == false {
-                submissionState = .idle
-            }
+            try Task.checkCancellation()
+            return try await Task.detached(priority: .userInitiated) {
+                try ContentComposerImageDecoder.decode(data)
+            }.value
         }
     }
 
     private func removeAttachment(id: UUID) {
-        attachments.removeAll { $0.id == id }
-        attachmentErrorMessage = nil
-        if submissionState.didSucceed == false {
-            submissionState = .idle
+        editor.attachments.removeAll { $0.id == id }
+        editor.attachmentErrorMessage = nil
+        if editor.submissionState.didSucceed == false {
+            editor.submissionState = .idle
         }
     }
 }
 
-private struct ContentComposerSnapshot: Equatable {
+fileprivate struct ContentComposerSnapshot: Equatable {
     var title: String
     var body: String
     var images: [ContentSubmissionImage]
@@ -680,11 +817,13 @@ private struct ContentComposerSnapshot: Equatable {
 private struct ContentComposerDismissObserver: UIViewControllerRepresentable {
     let gate: ContentComposerDismissalGate
     let canDismiss: Bool
+    let onFirstAppearance: () -> Void
     let onAttempt: () -> Void
     let onDismissed: () -> Void
 
     func makeUIViewController(context: Context) -> ObserverViewController {
         let controller = ObserverViewController()
+        controller.onFirstAppearance = onFirstAppearance
         controller.update(
             gate: gate,
             canDismiss: canDismiss,
@@ -712,6 +851,7 @@ private struct ContentComposerDismissObserver: UIViewControllerRepresentable {
 
     @MainActor
     final class ObserverViewController: UIViewController, UIAdaptivePresentationControllerDelegate {
+        var onFirstAppearance: (() -> Void)?
         private weak var gate: ContentComposerDismissalGate?
         private var canDismiss = true
         private var onAttempt: () -> Void = {}
@@ -721,6 +861,8 @@ private struct ContentComposerDismissObserver: UIViewControllerRepresentable {
         override func viewDidAppear(_ animated: Bool) {
             super.viewDidAppear(animated)
             attachToPresentationController()
+            onFirstAppearance?()
+            onFirstAppearance = nil
         }
 
         override func didMove(toParent parent: UIViewController?) {
@@ -1042,12 +1184,43 @@ enum ContentSubmissionImageSanitizer {
     }
 }
 
-private enum ContentComposerField: Hashable {
+// On iOS 18, binding the selection of an externally stored string can
+// lose keystrokes or trap in UIKitTextEditorCoordinator after deletion.
+// Let the native fields manage their own selection on those versions.
+// On newer systems save the cursor only after SwiftUI applies the edit.
+@available(iOS 26.0, *)
+private struct ComposerInputSelection<Content: View>: View {
+    let editor: ContentComposerEditor
+    let field: ContentComposerField
+    let content: (Binding<TextSelection?>) -> Content
+    @State private var selection: TextSelection?
+
+    init(
+        editor: ContentComposerEditor,
+        field: ContentComposerField,
+        content: @escaping (Binding<TextSelection?>) -> Content
+    ) {
+        self.editor = editor
+        self.field = field
+        self.content = content
+        _selection = State(initialValue: editor.selection(in: field).map { TextSelection(range: $0) })
+    }
+
+    var body: some View {
+        content($selection)
+            .onChange(of: selection) { _, value in
+                guard let value, case let .selection(range) = value.indices else { return }
+                editor.rememberSelection(range, in: field)
+            }
+    }
+}
+
+enum ContentComposerField: Hashable {
     case title
     case body
 }
 
-private enum ContentComposerSubmissionState: Equatable {
+fileprivate enum ContentComposerSubmissionState: Equatable {
     case idle
     case submitting
     case sent(ContentSubmissionReceipt)

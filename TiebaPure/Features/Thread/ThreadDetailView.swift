@@ -48,7 +48,7 @@ struct ThreadDetailView: View {
     @State private var isStandaloneSearchPresented = false
     @State private var didCopyLink = false
     @State private var confirmsEnablingReplies = false
-    @State private var pendingInitialPostID: UInt64?
+    @State private var pendingPostTarget: ThreadPostTarget?
     @State private var pendingInitialDestination: ThreadDetailInitialDestination?
     @State private var initialDestinationScrollRequest = 0
     @State private var isReplyDestinationTargetReady = false
@@ -56,14 +56,11 @@ struct ThreadDetailView: View {
     @State private var loadTask: Task<ThreadPage, Error>?
     @State private var showsInlineRefreshAnimation = false
     @State private var inlineRefreshAnimationToken = 0
-    @State private var savedReadingPosition: ThreadReadingPosition?
     @State private var restoredReadingFloor: Int?
-    @State private var showsRestoredReadingBanner = false
     @State private var restoredBannerHideTask: Task<Void, Never>?
     @State private var readingTrackingState = ThreadReadingTrackingState()
     @State private var legacyReadingViewportState = ThreadLegacyReadingViewportState()
     @State private var didResolveSavedReadingPosition = false
-    @State private var isResumingReadingPosition = false
     @State private var scrollRequest: ThreadPostScrollRequest?
     @State private var preciseScrollSession: ThreadPreciseScrollSession?
     @State private var preciseScrollRetryCount = 0
@@ -123,7 +120,7 @@ struct ThreadDetailView: View {
         self.openSearchInParent = openSearchInParent
         self.openUserInParent = openUserInParent
         self.openForumInParent = openForumInParent
-        _pendingInitialPostID = State(initialValue: initialPostID)
+        _pendingPostTarget = State(initialValue: initialPostID.map(ThreadPostTarget.explicit))
         _pendingInitialDestination = State(initialValue: initialDestination)
     }
 
@@ -164,7 +161,7 @@ struct ThreadDetailView: View {
                 }
             }
             .overlay(alignment: .top) {
-                if showsRestoredReadingBanner {
+                if let restoredReadingFloor {
                     RestoredReadingBanner(
                         floor: restoredReadingFloor,
                         onReturnToTop: returnToTopFromRestoredPosition
@@ -310,7 +307,7 @@ struct ThreadDetailView: View {
                     let presentationGeneration = contentNavigationGeneration
                     ContentComposerPresentation(
                         account: account,
-                        target: route.target,
+                        route: route,
                         onDismiss: { composerRoute = nil },
                         onSent: { receipt in
                             guard self.account?.sessionIdentity == account.sessionIdentity,
@@ -421,12 +418,9 @@ struct ThreadDetailView: View {
         cancelUserResolution()
         userResolutionError = nil
         showsInlineRefreshAnimation = false
-        pendingInitialPostID = initialPostID
+        pendingPostTarget = initialPostID.map(ThreadPostTarget.explicit)
         pendingInitialDestination = initialDestination
-        savedReadingPosition = nil
         didResolveSavedReadingPosition = false
-        isResumingReadingPosition = false
-        restoredReadingFloor = nil
         hideRestoredReadingBanner()
         cancelPreciseScroll()
         scrollRequest = nil
@@ -499,7 +493,6 @@ struct ThreadDetailView: View {
         requestGeneration += 1
         isLoading = false
         showsInlineRefreshAnimation = false
-        isResumingReadingPosition = false
         hideRestoredReadingBanner()
         scrollRequest = nil
         cancelPreciseScroll()
@@ -517,7 +510,7 @@ struct ThreadDetailView: View {
     private var primaryContent: some View {
         if isLoading && didLoad == false {
             ReaderStateView.loading(
-                isResumingReadingPosition ? "正在恢复上次阅读位置" : "正在加载帖子"
+                pendingPostTarget?.restoredFloor != nil ? "正在恢复上次阅读位置" : "正在加载帖子"
             )
         } else if isMainPostBlocked {
             ReaderStateScrollView(refresh: { await reload() }) {
@@ -595,8 +588,10 @@ struct ThreadDetailView: View {
                     post: mainPost,
                     isEnabled: preciseScrollSession?.postID == mainPost.id
                 )
-                .id(mainPost.id)
             }
+            // The lazy stack must know this ID even when the first post has
+            // scrolled out of memory. A nested row cannot be found then.
+            .id(mainPost.id)
         }
     }
 
@@ -745,11 +740,11 @@ struct ThreadDetailView: View {
         ToolbarItem(placement: .principal) {
             forumToolbarTitle
         }
-        ToolbarItemGroup(placement: .topBarTrailing) {
-            favoriteToolbarButton
-            searchToolbarButton
-            moreToolbarMenu
-        }
+        // Each action needs its own item when the system moves controls
+        // between the top and side bars during a Duo display change.
+        ToolbarItem(placement: .topBarTrailing) { favoriteToolbarButton }
+        ToolbarItem(placement: .topBarTrailing) { searchToolbarButton }
+        ToolbarItem(placement: .topBarTrailing) { moreToolbarMenu }
     }
 
     @ViewBuilder
@@ -770,10 +765,10 @@ struct ThreadDetailView: View {
 
     private var favoriteToolbarButton: some View {
         Button(action: toggleCollection) {
-            Image(systemName: isCollected ? "star.fill" : "star")
+            Label(isCollected ? "取消收藏帖子" : "收藏帖子", systemImage: isCollected ? "star.fill" : "star")
         }
+        .labelStyle(.iconOnly)
         .disabled(threadPage == nil || isUpdatingCollection || (mainPost?.id ?? 0) == 0)
-        .accessibilityLabel(isCollected ? "取消收藏帖子" : "收藏帖子")
         .accessibilityValue(isCollected ? "已收藏" : "未收藏")
         .accessibilityHint(favoriteAccessibilityHint)
         .accessibilityIdentifier("thread-favorite-button")
@@ -789,9 +784,9 @@ struct ThreadDetailView: View {
 
     private var searchToolbarButton: some View {
         Button(action: openThreadSearch) {
-            Image(systemName: "magnifyingglass")
+            Label("搜索本吧", systemImage: "magnifyingglass")
         }
-        .accessibilityLabel("搜索本吧")
+        .labelStyle(.iconOnly)
     }
 
     private var moreToolbarMenu: some View {
@@ -847,7 +842,8 @@ struct ThreadDetailView: View {
                 ProgressView()
                     .controlSize(.small)
             } else {
-                Image(systemName: "ellipsis")
+                Label("更多", systemImage: "ellipsis")
+                    .labelStyle(.iconOnly)
             }
         }
         .disabled(isDeletingOwnThread)
@@ -1121,7 +1117,7 @@ struct ThreadDetailView: View {
             case .threadReply:
                 if let postID = receipt.postID, postID > 0 {
                     sortType = .ascending
-                    pendingInitialPostID = postID
+                    pendingPostTarget = .explicit(postID)
                 } else {
                     sortType = .descending
                 }
@@ -1133,7 +1129,7 @@ struct ThreadDetailView: View {
                     return
                 }
                 sortType = .ascending
-                pendingInitialPostID = parentPostID
+                pendingPostTarget = .explicit(parentPostID)
                 await reload()
                 guard contentNavigationIsCurrent(generation, account: submittedAccount) else { return }
                 if let parent = posts.first(where: { $0.id == parentPostID })
@@ -1454,12 +1450,9 @@ struct ThreadDetailView: View {
         didResolveSavedReadingPosition = true
         guard initialPostID == nil,
               initialDestination == nil,
-              pendingInitialPostID == nil,
+              pendingPostTarget == nil,
               let position = localThreadLibraryStore.position(for: threadID) else { return }
-        savedReadingPosition = position
-        restoredReadingFloor = position.floor
-        pendingInitialPostID = position.postID
-        isResumingReadingPosition = true
+        pendingPostTarget = .resume(position)
         // Server-side post-ID paging is only well-defined in floor order; hot
         // order also reshuffles between visits, so resuming into it would be
         // meaningless anyway. Resume in floor order for deterministic paging.
@@ -1475,10 +1468,10 @@ struct ThreadDetailView: View {
         )
     }
 
-    private func showRestoredReadingBanner() {
+    private func showRestoredReadingBanner(floor: Int) {
         restoredBannerHideTask?.cancel()
         withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.2)) {
-            showsRestoredReadingBanner = true
+            restoredReadingFloor = floor
         }
         restoredBannerHideTask = Task {
             try? await Task.sleep(nanoseconds: 6_000_000_000)
@@ -1491,7 +1484,7 @@ struct ThreadDetailView: View {
         restoredBannerHideTask?.cancel()
         restoredBannerHideTask = nil
         withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.2)) {
-            showsRestoredReadingBanner = false
+            restoredReadingFloor = nil
         }
     }
 
@@ -1722,7 +1715,6 @@ struct ThreadDetailView: View {
 
         switch request {
         case .clear:
-            savedReadingPosition = nil
             readingTrackingState.lastRecordedPostID = nil
             readingTrackingState.didMoveAwayFromTop = false
         case let .record(postID, _):
@@ -1808,12 +1800,6 @@ struct ThreadDetailView: View {
         descendingTotalPage = nil
         errorMessage = nil
         resolveAutoRestoreIfNeeded()
-        // Explicit page-1 rebuilds (refresh, sort toggles) drop the saved
-        // position; the initial auto-restore load keeps it until the target
-        // page lands.
-        if isResumingReadingPosition == false {
-            savedReadingPosition = nil
-        }
         if posts.isEmpty {
             didLoad = false
         }
@@ -1840,7 +1826,7 @@ struct ThreadDetailView: View {
 
         do {
             let requestedPage = nextPage
-            let requestedPostID = requestedPage == 1 ? pendingInitialPostID : nil
+            let requestedTarget = requestedPage == 1 ? pendingPostTarget : nil
             if requestedPage == 1, let requestedAccount {
                 await environment.contentSubmissionCoordinator.waitForThreadFavoriteWrite(
                     account: requestedAccount,
@@ -1916,7 +1902,7 @@ struct ThreadDetailView: View {
                     threadID: threadID,
                     page: requestedPage,
                     forumID: forumID,
-                    postID: requestedPostID,
+                    postID: requestedTarget?.postID,
                     seeLz: requestedSeeLz,
                     sortType: requestedSort
                 ) }
@@ -2003,7 +1989,6 @@ struct ThreadDetailView: View {
                 $0.floor != 1 && $0.id != visibleMainPostID
             }
             if requestedPage == 1 {
-                pendingInitialPostID = nil
                 // The thread page reports whether this account collected the
                 // thread; a tap in flight is newer than what it says.
                 if isUpdatingCollection == false {
@@ -2021,35 +2006,29 @@ struct ThreadDetailView: View {
                           requestedSort == sortType else { return }
                     didRecordBrowsingHistory = didPersistHistory
                 }
-                if let requestedPostID {
-                    let loadedPostIDs = Set(
-                        visiblePage.posts.map(\.id)
-                            + [visiblePage.mainPost?.id].compactMap { $0 }
-                    )
-                    var didResolveRequestedPost = true
-                    if loadedPostIDs.contains(requestedPostID) {
-                        requestScroll(to: requestedPostID)
-                        if isResumingReadingPosition {
-                            showRestoredReadingBanner()
+                if let target = requestedTarget {
+                    // The initial load can be cancelled while a compact split
+                    // column is being mounted. Only consume the target after
+                    // the active request can actually scroll or clean it up.
+                    let found = visiblePage.mainPost?.id == target.postID
+                        || visiblePage.posts.contains { $0.id == target.postID }
+                    var resolved = true
+                    if found {
+                        requestScroll(to: target.postID)
+                        if let floor = target.restoredFloor {
+                            showRestoredReadingBanner(floor: floor)
                         }
-                    } else if isResumingReadingPosition {
-                        // The saved post no longer exists; fall back to the
-                        // first page and forget the stale position.
-                        didResolveRequestedPost = await localThreadLibraryStore
-                            .clearReadingPositionInBackground(
-                                threadID: threadID
-                            )
+                    } else if target.restoredFloor != nil {
+                        resolved = await localThreadLibraryStore.clearReadingPositionInBackground(
+                            threadID: threadID
+                        )
+                        guard generation == requestGeneration,
+                              requestedSession == account?.sessionIdentity,
+                              requestedSeeLz == seeLz,
+                              requestedSort == sortType else { return }
                     }
-                    if didResolveRequestedPost {
-                        if savedReadingPosition?.postID == requestedPostID {
-                            savedReadingPosition = nil
-                        }
-                        isResumingReadingPosition = false
-                    } else {
-                        // Retain the target so an explicit reload can retry the
-                        // durable cleanup instead of treating it as completed.
-                        pendingInitialPostID = requestedPostID
-                    }
+                    // Failed durable cleanup can be retried on the next reload.
+                    if resolved, pendingPostTarget == target { pendingPostTarget = nil }
                 }
             }
             hasMore = loaded.hasMore
@@ -2072,7 +2051,6 @@ struct ThreadDetailView: View {
                   requestedSession == account?.sessionIdentity else { return }
             loadTask = nil
             isLoading = false
-            isResumingReadingPosition = false
             return
         } catch {
             guard generation == requestGeneration,
@@ -2080,7 +2058,6 @@ struct ThreadDetailView: View {
                   requestedSeeLz == seeLz,
                   requestedSort == sortType else { return }
             errorMessage = ReaderErrorMessage.message(for: error)
-            isResumingReadingPosition = false
         }
         guard generation == requestGeneration,
               requestedSession == account?.sessionIdentity else { return }
@@ -2241,6 +2218,25 @@ enum ThreadReadingPersistenceIntent: Equatable, Sendable {
     case none
     case record
     case clear
+}
+
+// A destination supplied by a link or a newly submitted reply must never
+// show a reading banner or clear an unrelated saved position.
+enum ThreadPostTarget: Equatable, Sendable {
+    case explicit(UInt64)
+    case resume(ThreadReadingPosition)
+
+    var postID: UInt64 {
+        switch self {
+        case let .explicit(id): id
+        case let .resume(position): position.postID
+        }
+    }
+
+    var restoredFloor: Int? {
+        guard case let .resume(position) = self else { return nil }
+        return position.floor
+    }
 }
 
 enum ThreadReadingPositionRequest: Equatable, Sendable {
@@ -2919,6 +2915,7 @@ private struct SubpostListSheet: View {
                 .toolbar {
                     ToolbarItem(placement: .topBarTrailing) {
                         SubpostSheetDismissButton()
+                            .accessibilityIdentifier("thread-subpost-done")
                     }
                 }
                 .navigationDestination(isPresented: selectedUserIsActive) {
@@ -2962,7 +2959,7 @@ private struct SubpostListSheet: View {
                         let presentationGeneration = submissionReloadGeneration
                         ContentComposerPresentation(
                             account: account,
-                            target: route.target,
+                            route: route,
                             onDismiss: { composerRoute = nil },
                             onSent: { receipt in
                                 guard self.account?.sessionIdentity == account.sessionIdentity,

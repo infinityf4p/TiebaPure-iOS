@@ -978,7 +978,7 @@ final class ImageDismissScrollRaceProbe: NSObject {
         let start = CACurrentMediaTime()
         dismissalStart = start
         let displayLink = CADisplayLink(target: self, selector: #selector(sampleFrame(_:)))
-        let maximumFramesPerSecond = Float(UIScreen.main.maximumFramesPerSecond)
+        let maximumFramesPerSecond = Float(scrollView?.window?.windowScene?.screen.maximumFramesPerSecond ?? 60)
         displayLink.preferredFrameRateRange = CAFrameRateRange(
             minimum: min(60, maximumFramesPerSecond),
             maximum: maximumFramesPerSecond,
@@ -2578,14 +2578,14 @@ enum FullScreenImageDecodePolicy {
     static let maximumPreviewDecodedPixelSize = 3_072
     static let maximumPreviewDisplayScale: CGFloat = 3
 
-    /// Match the screen's native pixel density without decoding beyond the
-    /// size a phone or tablet can use for its initial full-screen presentation.
+    /// A fold or window resize can change the target without changing pages.
     /// The explicit original-image action remains on the separate 4096 tier.
     @MainActor
-    static var initialTargetPixelSize: Int {
-        previewTargetPixelSize(
-            for: UIScreen.main.bounds.size,
-            displayScale: UIScreen.main.scale
+    static func previewTargetPixelSize(in viewport: UIView) -> Int {
+        let size = viewport.bounds.size
+        return previewTargetPixelSize(
+            for: size == .zero ? (viewport.window?.bounds.size ?? size) : size,
+            displayScale: viewport.traitCollection.displayScale
         )
     }
 
@@ -2593,18 +2593,14 @@ enum FullScreenImageDecodePolicy {
         for pointSize: CGSize,
         displayScale: CGFloat
     ) -> Int {
-        let longestPointEdge = max(pointSize.width, pointSize.height)
-        guard longestPointEdge.isFinite,
-              longestPointEdge > 0,
-              displayScale.isFinite,
-              displayScale > 0 else {
+        guard pointSize.width.isFinite, pointSize.width > 0,
+              pointSize.height.isFinite, pointSize.height > 0,
+              displayScale.isFinite, displayScale > 0 else {
             return 1_024
         }
+        let longestPointEdge = max(pointSize.width, pointSize.height)
         let previewScale = min(displayScale, maximumPreviewDisplayScale)
-        return min(
-            Int(ceil(longestPointEdge * previewScale)),
-            maximumPreviewDecodedPixelSize
-        )
+        return Int(min(ceil(longestPointEdge * previewScale), CGFloat(maximumPreviewDecodedPixelSize)))
     }
 }
 
@@ -2766,6 +2762,7 @@ private final class FullScreenZoomImageController: UIViewController,
     private let mediaLoading: ReaderMediaLoadingPolicy
     private(set) var imageIndex: Int
     private var lastViewportSize: CGSize = .zero
+    private var lastPreviewTarget = 0
     private var resolvedImage: UIImage?
     private var transitionImage: UIImage?
     private var loadTask: Task<Void, Never>?
@@ -3038,6 +3035,19 @@ private final class FullScreenZoomImageController: UIViewController,
         placeholderImageView.frame = zoomContentView.bounds
         centerZoomedContent()
         reportResolvedImageLayoutIfPossible()
+
+        // A completed preview may have been sized for the smaller display.
+        // Publish changes after the layout pass and recheck the active page.
+        let target = FullScreenImageDecodePolicy.previewTargetPixelSize(in: scrollView)
+        let grew = target > lastPreviewTarget
+        lastPreviewTarget = target
+        if grew, didResolveAutomaticPreview, mediaLoading == .automatic,
+           originalLoadState == .available, imageIndex == transitionState.currentIndex {
+            Task { @MainActor [weak self] in
+                guard let self, self.viewIfLoaded?.window != nil else { return }
+                self.startAutomaticResolutionUpgradeIfNeeded()
+            }
+        }
     }
 
     #if DEBUG
@@ -3172,7 +3182,7 @@ private final class FullScreenZoomImageController: UIViewController,
         scrollView.panGestureRecognizer.isEnabled = true
         scrollView.setZoomScale(FullScreenImageZoomPolicy.minimumScale, animated: false)
         let displayLink = CADisplayLink(target: self, selector: #selector(stepRenderProbe(_:)))
-        let maximumFramesPerSecond = Float(UIScreen.main.maximumFramesPerSecond)
+        let maximumFramesPerSecond = Float(scrollView.window?.windowScene?.screen.maximumFramesPerSecond ?? 60)
         displayLink.preferredFrameRateRange = CAFrameRateRange(
             minimum: min(60, maximumFramesPerSecond),
             maximum: maximumFramesPerSecond,
@@ -3228,7 +3238,7 @@ private final class FullScreenZoomImageController: UIViewController,
             : 0
         renderProbeDiagnosticsProxy.accessibilityValue = [
             "completed=true",
-            "maxFPS=\(UIScreen.main.maximumFramesPerSecond)",
+            "maxFPS=\(scrollView.window?.windowScene?.screen.maximumFramesPerSecond ?? 60)",
             "frames=\(renderProbeFrameCount)",
             "maxFrameGap=\(Int(renderProbeMaximumFrameGapMilliseconds.rounded()))",
             "p95FrameGap=\(Int(percentile95FrameGap.rounded()))",
@@ -3369,7 +3379,7 @@ private final class FullScreenZoomImageController: UIViewController,
             do {
                 let image = try await TiebaImagePipeline.shared.image(
                     from: urls,
-                    targetPixelSize: FullScreenImageDecodePolicy.initialTargetPixelSize
+                    targetPixelSize: FullScreenImageDecodePolicy.previewTargetPixelSize(in: self.scrollView)
                 )
                 try Task.checkCancellation()
                 self.loadTask = nil
@@ -3485,7 +3495,7 @@ private final class FullScreenZoomImageController: UIViewController,
         )
         guard FullScreenImageResolutionUpgradePolicy.shouldUpgrade(
             previewPixelSize: pixelSize,
-            targetPixelSize: FullScreenImageDecodePolicy.initialTargetPixelSize,
+            targetPixelSize: FullScreenImageDecodePolicy.previewTargetPixelSize(in: scrollView),
             pageIndex: imageIndex,
             currentIndex: transitionState.currentIndex,
             didFinishPresentation: transitionState.didFinishPresentation,
@@ -4531,14 +4541,12 @@ struct ImageViewerUITestHost: View {
     )
 
     private var fixtureImage: ImageContent {
-        let usesLowResolutionPreview = ProcessInfo.processInfo.arguments.contains(
-            "UITEST_IMAGE_VIEWER_LOW_RESOLUTION_PREVIEW"
-        )
+        let arguments = ProcessInfo.processInfo.arguments
+        let base = arguments.contains("UITEST_IMAGE_VIEWER_VIEWPORT_PREVIEW") ? "viewer-viewport" : "viewer"
+        let preview = arguments.contains("UITEST_IMAGE_VIEWER_LOW_RESOLUTION_PREVIEW") ? "viewer-lowres" : base
         return ImageContent(
-            thumbnailURL: URL(string: usesLowResolutionPreview
-                ? "https://fixture-success.invalid/viewer-lowres-thumbnail.png"
-                : "https://fixture-success.invalid/viewer-thumbnail.png"),
-            originalURL: URL(string: "https://fixture-success.invalid/viewer-original.png"),
+            thumbnailURL: URL(string: "https://fixture-success.invalid/\(preview)-thumbnail.png"),
+            originalURL: URL(string: "https://fixture-success.invalid/\(base)-original.png"),
             width: 120,
             height: 480,
             showOriginalButton: true

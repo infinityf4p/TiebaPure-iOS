@@ -489,6 +489,10 @@ struct FixtureTiebaAPI: TiebaAPIService {
         guard page == 1 else { return SubpostPage(items: [], nextPage: nil) }
         let fixtureSubposts: [Subpost]
         switch scenario {
+        case .readerLinks:
+            var replies = Self.subpostFixtures
+            replies[0].blocks = [.link(title: "楼中楼网页", url: URL(string: "https://fixture.invalid/subpost"))]
+            fixtureSubposts = replies
         case .longContent:
             fixtureSubposts = Self.longSubpostFixtures
         case .largeLikeCount:

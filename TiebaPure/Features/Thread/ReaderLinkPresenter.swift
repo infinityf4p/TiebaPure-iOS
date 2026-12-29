@@ -1,7 +1,7 @@
 import SafariServices
 import SwiftUI
 
-enum ReaderLink: Identifiable, Equatable {
+enum ReaderLink: Equatable {
     case tieba(ExternalRoute)
     case website(URL)
 
@@ -14,53 +14,49 @@ enum ReaderLink: Identifiable, Equatable {
             self = .website(safe)
         }
     }
-
-    var id: String {
-        switch self {
-        case let .tieba(route): route.id
-        case let .website(url): url.absoluteString
-        }
-    }
 }
 
+typealias ReaderLinkHandler = @MainActor (ReaderLink, UIView) -> Void
+
 private enum ReaderLinkHandlerKey: EnvironmentKey {
-    static var defaultValue: ((ReaderLink) -> Void)? { nil }
+    static var defaultValue: ReaderLinkHandler? { nil }
 }
 
 extension EnvironmentValues {
-    var openReaderLink: ((ReaderLink) -> Void)? {
+    var openReaderLink: ReaderLinkHandler? {
         get { self[ReaderLinkHandlerKey.self] }
         set { self[ReaderLinkHandlerKey.self] = newValue }
     }
 }
 
-/// Give a presented subpost sheet its own presenter. The toolbar action for
-/// opening the current page in a browser keeps using the system's openURL.
+/// Each reader, including a presented subpost sheet, owns its native route.
+/// The toolbar action for the current page keeps using the system's openURL.
 struct ReaderLinkPresenter: ViewModifier {
     let account: Account?
-    @State private var link: ReaderLink?
+    @State private var route: ExternalRoute?
 
     func body(content: Content) -> some View {
         content
-            .environment(\.openReaderLink, { link = $0 })
-            .fullScreenCover(item: $link) { destination in
-                switch destination {
-                case let .tieba(route):
-                    ExternalRouteView(account: account, route: route) { link = nil }
-                case let .website(url):
-                    ReaderBrowser(url: url)
-                        .ignoresSafeArea()
-                }
+            .environment(\.openReaderLink, open)
+            .fullScreenCover(item: $route) { destination in
+                ExternalRouteView(account: account, route: destination) { route = nil }
             }
     }
-}
 
-private struct ReaderBrowser: UIViewControllerRepresentable {
-    let url: URL
-
-    func makeUIViewController(context: Context) -> SFSafariViewController {
-        SFSafariViewController(url: url)
+    @MainActor
+    private func open(_ link: ReaderLink, from source: UIView) {
+        switch link {
+        case let .tieba(destination):
+            route = destination
+        case let .website(url):
+            // Present Safari directly. Embedding it in SwiftUI's cover can
+            // leave its toolbar visible but unresponsive on iOS 18.
+            guard var presenter = source.window?.rootViewController else { return }
+            while let next = presenter.presentedViewController {
+                presenter = next
+            }
+            guard !presenter.isBeingDismissed, source.isDescendant(of: presenter.view) else { return }
+            presenter.present(SFSafariViewController(url: url), animated: true)
+        }
     }
-
-    func updateUIViewController(_ controller: SFSafariViewController, context: Context) {}
 }

@@ -4,7 +4,6 @@ import UIKit
 struct HomeView: View {
     @EnvironmentObject private var environment: AppEnvironment
     @EnvironmentObject private var contentSubmissionSettingsStore: ContentSubmissionSettingsStore
-    @Environment(\.scenePhase) private var scenePhase
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.readerLayoutClass) private var readerLayoutClass
     @Environment(\.readingPreferences) private var readingPreferences
@@ -13,7 +12,6 @@ struct HomeView: View {
 
     @ObservedObject private var blocklistStore = BlocklistStore.shared
     @State private var feedSegment: HomeFeedSegment = .recommended
-    @State private var showsSplitSearch = false
     @State private var threads: [ThreadSummary] = []
     @State private var page = 1
     @State private var hasMore = true
@@ -23,7 +21,6 @@ struct HomeView: View {
     @State private var navigationPath: [HomeNavigationRoute] = []
     @State private var recommendedRefreshToken = 0
     @State private var hotRefreshToken = 0
-    @State private var lastScenePhase: ScenePhase = .inactive
     @State private var recommendedScrollToTopRequest = 0
     @State private var hotScrollToTopRequest = 0
     @State private var previewOrigin: HomeImageOrigin?
@@ -31,7 +28,7 @@ struct HomeView: View {
     @State private var loadTask: Task<[ThreadSummary], Error>?
     @State private var pendingPaginationRequest = false
     @State private var paginationRequestScheduled = false
-    @State private var splitDetailPath: [ReaderSplitThreadRoute] = []
+    @State private var readerDetail = ReaderDetailState()
     @State private var homeLikeOperationIDs: [Int64: UUID] = [:]
     @State private var homeLikeTasks: [Int64: Task<Void, Never>] = [:]
     @State private var likeActionError: String?
@@ -40,31 +37,22 @@ struct HomeView: View {
         ReaderSplitLayout(
             account: account,
             navigationPath: $navigationPath,
-            detailPath: $splitDetailPath,
+            detail: $readerDetail,
             openThreadInDetail: { openThreadInSplitDetail($0) },
             openThreadInCompact: { openThreadInCompactStack($0) },
-            listColumn: { feedColumn },
-            detailRoot: { placeholder in
-                // Regular width routes global search into the detail column so
-                // the feed list stays visible and drivable next to it.
-                placeholder
-                    .navigationDestination(isPresented: $showsSplitSearch) {
-                        SearchResultsView(account: account, scope: .global, initialKeyword: "")
-                    }
-            }
+            listColumn: { feedColumn }
         )
         .toolbar(.visible, for: .tabBar)
         .onChange(of: readerLayoutClass) { sizeClass in
+            guard !ReaderNavigationPolicy.usesStableColumns else { return }
             foldNavigationForSizeClassChange(to: sizeClass)
         }
         .onChange(of: refreshToken) { _ in
             // Observe outside the feed's navigation destination so reselecting
             // Home also works while a detail or search view covers the list.
-            if navigationPath.isEmpty == false || showsSplitSearch
-                || splitDetailPath.isEmpty == false {
+            if !navigationPath.isEmpty || readerDetail.root != nil {
                 navigationPath = []
-                showsSplitSearch = false
-                splitDetailPath = []
+                readerDetail = ReaderDetailState()
                 return
             }
             refreshFromTop()
@@ -100,7 +88,7 @@ struct HomeView: View {
             ToolbarItem(placement: .topBarTrailing) {
                 Button {
                     if usesSplitDetailLayout {
-                        showsSplitSearch = true
+                        readerDetail.showSearch()
                     } else if navigationPath.last != .globalSearch {
                         navigationPath.append(.globalSearch)
                     }
@@ -202,27 +190,11 @@ struct HomeView: View {
             paginationRequestScheduled = false
             errorMessage = nil
             navigationPath = []
-            showsSplitSearch = false
-            splitDetailPath = []
+            readerDetail = ReaderDetailState()
             Task { await reload() }
         }
         .onChange(of: blocklistStore.entries) { _ in
             threads.removeAll { TiebaContentFilter.shouldKeep(thread: $0) == false }
-        }
-        .onChange(of: scenePhase) { newPhase in
-            // Foreground transitions pass through .inactive. Keep the last
-            // stable phase so Control Center alone never causes a refresh.
-            guard newPhase != .inactive else { return }
-            let previousPhase = lastScenePhase
-            lastScenePhase = newPhase
-            guard HomeOpenRefreshPolicy.shouldRefreshOnScenePhaseChange(
-                from: previousPhase,
-                to: newPhase,
-                didLoad: didLoad || feedSegment == .hot
-            ) else {
-                return
-            }
-            requestRefreshForVisibleSegment()
         }
         .onDisappear {
             loadTask?.cancel()
@@ -335,7 +307,7 @@ struct HomeView: View {
     }
 
     private var usesSplitDetailLayout: Bool {
-        readerLayoutClass == .regular
+        ReaderNavigationPolicy.usesStableColumns || readerLayoutClass == .regular
     }
 
     private func removeNavigationRouteIfCurrent(_ route: HomeNavigationRoute) {
@@ -368,8 +340,7 @@ struct HomeView: View {
     private func openThreadInSplitDetail(_ route: ReaderSplitThreadRoute) {
         // A newly selected thread owns the whole detail column; a search page
         // pushed there would otherwise keep covering the new selection.
-        showsSplitSearch = false
-        splitDetailPath = [route]
+        readerDetail = ReaderDetailState(thread: route)
     }
 
     private func openThreadInCompactStack(_ route: ReaderSplitThreadRoute) {
@@ -415,12 +386,11 @@ struct HomeView: View {
         let bridged = HomeSplitDetailBridgePolicy.state(
             changingTo: sizeClass,
             navigationPath: navigationPath,
-            splitDetail: splitDetailPath.last,
-            showsSplitSearch: showsSplitSearch
+            splitDetail: readerDetail.selectedThread,
+            showsSplitSearch: readerDetail.showsGlobalSearch
         )
         navigationPath = bridged.navigationPath
-        showsSplitSearch = bridged.showsSplitSearch
-        splitDetailPath = bridged.splitDetail.map { [$0] } ?? []
+        readerDetail = ReaderDetailState(thread: bridged.splitDetail, showsSearch: bridged.showsSplitSearch)
     }
 
     @ViewBuilder
@@ -813,16 +783,6 @@ enum HomeRefreshAnimationPolicy {
 
     static func remainingVisibleDurationNanoseconds(minimum: UInt64, elapsed: UInt64) -> UInt64 {
         minimum > elapsed ? minimum - elapsed : 0
-    }
-}
-
-enum HomeOpenRefreshPolicy {
-    static func shouldRefreshOnScenePhaseChange(
-        from previousPhase: ScenePhase,
-        to newPhase: ScenePhase,
-        didLoad: Bool
-    ) -> Bool {
-        didLoad && previousPhase == .background && newPhase == .active
     }
 }
 
