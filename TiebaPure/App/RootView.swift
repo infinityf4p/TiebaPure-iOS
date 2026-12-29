@@ -485,6 +485,22 @@ struct TabSelectionObserver: UIViewControllerRepresentable {
             previousDelegate = nil
         }
 
+        // iOS 27 asks about the UITab directly, even when the app still
+        // supports older controllers. A veto here also prevents a second
+        // native pop or scroll from racing the Home action.
+        @available(iOS 18.0, *)
+        func tabBarController(_ controller: UITabBarController, shouldSelectTab tab: UITab) -> Bool {
+            if tab === controller.tabs.first, tab === controller.selectedTab {
+                onReselectHome()
+                return false
+            }
+            if let allowed = previousDelegate?.tabBarController?(controller, shouldSelectTab: tab) {
+                return allowed
+            }
+            guard let destination = tab.viewController else { return true }
+            return previousDelegate?.tabBarController?(controller, shouldSelect: destination) ?? true
+        }
+
         func tabBarController(
             _ tabBarController: UITabBarController,
             shouldSelect viewController: UIViewController

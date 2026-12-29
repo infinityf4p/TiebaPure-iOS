@@ -6,17 +6,17 @@ on:
   pull_request:
   workflow_dispatch:
     inputs:
-      duo:
-        description: Run only the iPhone Duo simulator checks
-        type: boolean
-        required: false
-        default: false
+      check:
+        description: Choose a test or packaging job
+        type: choice
+        options: [standard, duo, iphone, ipa, candidate]
+        default: standard
 
 permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  group: ${{ github.workflow }}-${{ github.ref }}-${{ inputs.check }}
   cancel-in-progress: true
 
 env:
@@ -27,7 +27,7 @@ jobs:
   # Keep one stable check name for branch protection. This follows the common
   # open-source client pattern: tests, a small UI smoke set, and a release build.
   ci-ok:
-    if: github.event_name != 'workflow_dispatch' || !inputs.duo
+    if: github.event_name != 'workflow_dispatch' || inputs.check == 'standard'
     runs-on: macos-26
     timeout-minutes: 60
     steps:
@@ -144,8 +144,50 @@ jobs:
           grep -Fq 'Apache License' "$APP/SwiftProtobuf-Apache-2.0.txt"
           test "$(/usr/libexec/PlistBuddy -c 'Print :CADisableMinimumFrameDurationOnPhone' "$APP/Info.plist")" = true
 
+  iphone-27:
+    if: github.event_name == 'workflow_dispatch' && (inputs.check == 'iphone' || inputs.check == 'candidate')
+    runs-on: xcode-27
+    timeout-minutes: 65
+    strategy:
+      fail-fast: false
+      matrix:
+        runtime: ['27-0', '27-2']
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_27.3.app/Contents/Developer
+      RUNTIME: com.apple.CoreSimulator.SimRuntime.iOS-${{ matrix.runtime }}
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          persist-credentials: false
+      - name: Test Home reselection and navigation on iPhone
+        run: |
+          set -euo pipefail
+          id="$(xcrun simctl create 'TiebaPure Phone CI' com.apple.CoreSimulator.SimDeviceType.iPhone-17 "$RUNTIME")"
+          trap 'xcrun simctl shutdown "$id" || true; xcrun simctl delete "$id"' EXIT
+          xcrun simctl bootstatus "$id" -b
+          xcodebuild -project TiebaPure.xcodeproj -scheme TiebaPure \
+            -configuration Debug \
+            -destination "platform=iOS Simulator,id=$id" \
+            -derivedDataPath "$DERIVED_DATA" -jobs 3 \
+            -parallel-testing-enabled NO -onlyUsePackageVersionsFromResolvedFile \
+            test \
+            -only-testing:TiebaPureTests/HomeNavigationTests \
+            -only-testing:TiebaPureUITests/TiebaPureUITests/testHomeReselectAtTopRefreshesOnlyAfterReturningFromAnotherTab \
+            -only-testing:TiebaPureUITests/TiebaPureUITests/testHomeTabReselectWithNormalAnimations \
+            -only-testing:TiebaPureUITests/TiebaPureUITests/testHomeTabReselectFromDetailOnlyReturnsToFeed \
+            -only-testing:TiebaPureUITests/TiebaPureUITests/testHomeTabReselectFromSearchOnlyReturnsToFeed \
+            -only-testing:TiebaPureUITests/TiebaPureUITests/testHomeTabReselectDuringInFlightRefreshReturnsToTop \
+            -only-testing:TiebaPureUITests/TiebaPureUITests/testHomeTabReselectAfterScrollingRefreshesContent \
+            -only-testing:TiebaPureUITests/TiebaPureUITests/testHomeTabReselectInterruptsPaginationAndRefreshesImmediately \
+            -only-testing:TiebaPureUITests/TiebaPureUITests/testHomeToolbarRefreshWorksAfterScrolling \
+            -only-testing:TiebaPureUITests/TiebaPureUITests/testHomeTabAcceptsReselectionAcrossTheWholeButton \
+            -only-testing:TiebaPureUITests/TiebaPureUITests/testHomeTabReselectRetriesTheVisibleHotCategory \
+            -only-testing:TiebaPureUITests/TiebaPureUITests/testForumInputCanDismissTheKeyboardWithoutEnteringTheForum \
+            -only-testing:TiebaPureUITests/TiebaPureUITests/testForumThreadUserProfileRightSwipeNeverSkipsThread \
+            -only-testing:TiebaPureUITests/TiebaPureUITests/testRepeatedUserProfileRightSwipesNeverSkipTheThread
+
   duo:
-    if: github.event_name == 'workflow_dispatch' && inputs.duo
+    if: github.event_name == 'workflow_dispatch' && (inputs.check == 'duo' || inputs.check == 'candidate')
     runs-on: xcode-27
     timeout-minutes: 95
     env:
