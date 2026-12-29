@@ -150,11 +150,11 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        model: [iPhone-17-Pro, iPhone-Duo]
+        model: [iPhone-17-Pro, iPhone-18-Pro]
     timeout-minutes: 95
     env:
       QA_MODEL: ${{ matrix.model }}
-      DEVELOPER_DIR: /Applications/Xcode_27.1.app/Contents/Developer
+      DEVELOPER_DIR: /Applications/Xcode_27.3.app/Contents/Developer
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
         with:

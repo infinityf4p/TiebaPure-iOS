@@ -3,8 +3,15 @@ from pathlib import Path
 def sim(*args):
     return subprocess.check_output(["xcrun", "simctl", *args],text=True).strip()
 model = os.environ["QA_MODEL"]
-udid = sim("create", "TiebaPure QA Home", "com.apple.CoreSimulator.SimDeviceType." + model,
-           "com.apple.CoreSimulator.SimRuntime.iOS-27-1")
+runtime = {"iPhone-17-Pro":"27-0","iPhone-18-Pro":"27-2","iPhone-Duo":"27-2-iPhone19-4"}[model]
+definition = "com.apple.CoreSimulator.SimRuntime.iOS-" + runtime
+models = next(r for r in json.loads(sim("list","runtimes","-j"))["runtimes"] if r["identifier"]==definition)
+names = [d["identifier"].split(".")[-1] for d in models["supportedDeviceTypes"] if "iPhone" in d["identifier"]]
+print("QA runtime",definition,names)
+if model not in names:
+    model = "iPhone-17" if "iPhone-17" in names else "iPhone-16-Pro"
+print("QA testing", model, runtime)
+udid = sim("create", "TiebaPure QA Home", "com.apple.CoreSimulator.SimDeviceType." + model,definition)
 assert len(udid)==36
 try:
     data=json.loads(sim("list", "devices", "-j"))["devices"]
