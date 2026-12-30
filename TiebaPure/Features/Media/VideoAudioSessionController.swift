@@ -1,6 +1,13 @@
 import AVFoundation
 
-struct MediaAudioSessionConfiguration: Equatable {
+/// Serializes the hardware session, including handoffs, restoration and retries.
+/// Coordinator methods don't suspend in the middle of a lease transaction.
+@globalActor
+actor AudioSessionActor {
+    static let shared = AudioSessionActor()
+}
+
+struct MediaAudioSessionConfiguration: Equatable, Sendable {
     let category: AVAudioSession.Category
     let mode: AVAudioSession.Mode
     let options: AVAudioSession.CategoryOptions
@@ -18,17 +25,17 @@ struct MediaAudioSessionConfiguration: Equatable {
     )
 }
 
-enum MediaAudioSessionOwner: Equatable {
+enum MediaAudioSessionOwner: Equatable, Sendable {
     case video
     case voice
 }
 
-struct MediaAudioSessionLease: Equatable {
+struct MediaAudioSessionLease: Equatable, Sendable {
     fileprivate let token: UUID
     let owner: MediaAudioSessionOwner
 }
 
-@MainActor
+@AudioSessionActor
 protocol MediaAudioSessionBackend: AnyObject {
     var configuration: MediaAudioSessionConfiguration { get }
 
@@ -36,7 +43,7 @@ protocol MediaAudioSessionBackend: AnyObject {
     func setActive(_ active: Bool, options: AVAudioSession.SetActiveOptions) throws
 }
 
-@MainActor
+@AudioSessionActor
 final class SystemMediaAudioSessionBackend: MediaAudioSessionBackend {
     private let session: AVAudioSession
 
@@ -65,18 +72,8 @@ final class SystemMediaAudioSessionBackend: MediaAudioSessionBackend {
     }
 }
 
-@MainActor
-protocol MediaAudioSessionCoordinating: AnyObject {
-    func acquire(
-        owner: MediaAudioSessionOwner,
-        configuration: MediaAudioSessionConfiguration
-    ) throws -> MediaAudioSessionLease
-    func release(_ lease: MediaAudioSessionLease) -> Bool
-    func isCurrent(_ lease: MediaAudioSessionLease) -> Bool
-}
-
-@MainActor
-final class MediaAudioSessionCoordinator: MediaAudioSessionCoordinating {
+@AudioSessionActor
+final class MediaAudioSessionCoordinator {
     static let shared = MediaAudioSessionCoordinator()
 
     private let backend: any MediaAudioSessionBackend
@@ -203,14 +200,15 @@ final class MediaAudioSessionCoordinator: MediaAudioSessionCoordinating {
               releaseRetryDelays.isEmpty == false else {
             return
         }
-        releaseRetryTask = Task { @MainActor [self] in
+        releaseRetryTask = Task { @AudioSessionActor [self] in
             for delay in releaseRetryDelays {
                 do {
                     try await Task.sleep(nanoseconds: delay)
                 } catch {
-                    releaseRetryTask = nil
+                    // Cancellation already detached this retry from the coordinator.
                     return
                 }
+                guard !Task.isCancelled else { return }
                 guard isCurrent(lease) else {
                     releaseRetryTask = nil
                     return
@@ -230,44 +228,121 @@ final class MediaAudioSessionCoordinator: MediaAudioSessionCoordinating {
     }
 }
 
-@MainActor
-final class VideoAudioSessionLifecycle {
-    private let coordinator: any MediaAudioSessionCoordinating
+@AudioSessionActor
+final class MediaAudioSessionHandle {
+    private let owner: MediaAudioSessionOwner
+    private let coordinator: MediaAudioSessionCoordinator?
     private var lease: MediaAudioSessionLease?
+    private var wantsPlayback = false
 
-    private(set) var hasActiveLease = false
+    nonisolated init(owner: MediaAudioSessionOwner, coordinator: MediaAudioSessionCoordinator? = nil) {
+        self.owner = owner
+        self.coordinator = coordinator
+    }
 
-    init(coordinator: (any MediaAudioSessionCoordinating)? = nil) {
-        self.coordinator = coordinator ?? MediaAudioSessionCoordinator.shared
+    private var sessions: MediaAudioSessionCoordinator {
+        coordinator ?? MediaAudioSessionCoordinator.shared
+    }
+
+    var hasActiveLease: Bool {
+        guard wantsPlayback, let lease else { return false }
+        return sessions.isCurrent(lease)
     }
 
     func activate() throws {
-        guard hasActiveLease == false else { return }
-        let lease = try coordinator.acquire(
-            owner: .video,
-            configuration: .moviePlayback
+        if owner == .video, hasActiveLease { return }
+        lease = try sessions.acquire(
+            owner: owner,
+            configuration: owner == .video ? .moviePlayback : .voicePlayback
         )
-        self.lease = lease
-        hasActiveLease = true
+        wantsPlayback = true
     }
 
-    func deactivate() {
-        hasActiveLease = false
-        guard let lease else { return }
-        if coordinator.release(lease) {
-            self.lease = nil
-        }
+    func relinquishIfTransferred() {
+        if let lease, !sessions.isCurrent(lease) { self.lease = nil }
     }
 
     @discardableResult
-    func relinquishForExternalPlayback() -> Bool {
-        hasActiveLease = false
+    func release() -> Bool {
+        wantsPlayback = false
         guard let lease else { return true }
-        let didRelease = coordinator.release(lease)
-        if didRelease {
-            self.lease = nil
+        guard sessions.release(lease) else { return false }
+        self.lease = nil
+        return true
+    }
+}
+
+// A system category change or activation can block for a route negotiation.
+// Submit complete lease transactions in playback order off the UI actor.
+// A close or handoff during activation must run after that activation.
+@MainActor
+enum AudioSessionCommands {
+    private static var last: Task<Void, Never>?
+
+    static func submit<Value: Sendable>(
+        _ change: @escaping @AudioSessionActor @Sendable () throws -> Value,
+        completion: @escaping @MainActor (Result<Value, Error>) -> Void
+    ) {
+        let predecessor = last
+        last = Task {
+            await predecessor?.value
+            do {
+                completion(.success(try await change()))
+            } catch {
+                completion(.failure(error))
+            }
         }
-        return didRelease
+    }
+}
+
+@MainActor
+final class VideoAudioSessionLifecycle {
+    private let session: MediaAudioSessionHandle
+    private var request: UUID?
+    private(set) var hasActiveLease = false
+    enum ActivationError: Error { case voiceReleaseFailed }
+
+    init(session: MediaAudioSessionHandle = MediaAudioSessionHandle(owner: .video)) {
+        self.session = session
+    }
+
+    func activate(
+        afterReleasingVoice releaseVoice: (@escaping (Bool) -> Void) -> Void,
+        completion: @escaping (Result<Void, Error>) -> Void
+    ) {
+        guard !hasActiveLease else { return completion(.success(())) }
+        guard request == nil else { return }
+        let id = UUID()
+        request = id
+        releaseVoice { [weak self] released in
+            guard let self, self.request == id else { return }
+            guard released else {
+                self.request = nil
+                completion(.failure(ActivationError.voiceReleaseFailed))
+                return
+            }
+            self.requestActivation(id: id, completion: completion)
+        }
+    }
+
+    private func requestActivation(id: UUID, completion: @escaping (Result<Void, Error>) -> Void) {
+        AudioSessionCommands.submit({ [session] in try session.activate() }) { [weak self, session] result in
+            guard let self else {
+                AudioSessionCommands.submit({ session.release() }) { _ in }
+                return
+            }
+            guard self.request == id else { return }
+            self.request = nil
+            if case .success = result { self.hasActiveLease = true }
+            completion(result)
+        }
+    }
+
+    func deactivate() {
+        guard request != nil || hasActiveLease else { return }
+        request = nil
+        hasActiveLease = false
+        AudioSessionCommands.submit({ [session] in session.release() }) { _ in }
     }
 }
 

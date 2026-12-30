@@ -240,7 +240,7 @@ struct ForumThreadsView: View {
                 let presentationGeneration = submissionNavigationGeneration
                 ContentComposerPresentation(
                     account: account,
-                    target: route.target,
+                    route: route,
                     onDismiss: { composerRoute = nil },
                     onSent: { receipt in
                         guard self.account?.sessionIdentity == account.sessionIdentity,
@@ -291,23 +291,7 @@ struct ForumThreadsView: View {
         HStack(spacing: TiebaPureTheme.Spacing.xs) {
             Menu {
                 ForEach(ForumThreadCategory.latestSortOptions) { category in
-                    Button {
-                        sortPreferenceStore.select(category, for: forum)
-                        latestSortCategory = category
-                        selectedCategory = category
-                    } label: {
-                        if latestSortCategory == category {
-                            Label(category.sortOptionTitle, systemImage: "checkmark")
-                        } else {
-                            Text(category.sortOptionTitle)
-                        }
-                    }
-                    .accessibilityLabel(category.sortOptionTitle)
-                    .accessibilityHint(category.accessibilityHint)
-                    .accessibilityAddTraits(
-                        latestSortCategory == category ? .isSelected : []
-                    )
-                    .accessibilityIdentifier(category.accessibilityIdentifier)
+                    latestSortButton(for: category)
                 }
             } label: {
                 categoryTabLabel(
@@ -344,6 +328,25 @@ struct ForumThreadsView: View {
         .accessibilityElement(children: .contain)
         .accessibilityLabel("帖子分类")
         .accessibilityIdentifier("forum-category-picker")
+    }
+
+    private func latestSortButton(for category: ForumThreadCategory) -> some View {
+        let selected = latestSortCategory == category
+        return Button {
+            sortPreferenceStore.select(category, for: forum)
+            latestSortCategory = category
+            selectedCategory = category
+        } label: {
+            if selected {
+                Label(category.sortOptionTitle, systemImage: "checkmark")
+            } else {
+                Text(category.sortOptionTitle)
+            }
+        }
+        .accessibilityLabel(category.sortOptionTitle)
+        .accessibilityHint(category.accessibilityHint)
+        .accessibilityAddTraits(selected ? .isSelected : [])
+        .accessibilityIdentifier(category.accessibilityIdentifier)
     }
 
     private func categoryTabLabel(
@@ -1041,6 +1044,8 @@ enum ForumSearchLaunchPolicy {
 }
 
 struct ForumThreadRow: View {
+    @Environment(\.readerSelectedThreadID) private var selectedThreadID
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.isReaderSplitListColumn) private var isReaderSplitListColumn
 
     enum Presentation {
@@ -1107,6 +1112,10 @@ struct ForumThreadRow: View {
     var threadOpenAccessibilityIdentifier = "thread-open-area"
     var commentsAccessibilityIdentifier: String?
     var likesAccessibilityIdentifier: String?
+
+    private var showsSelection: Bool {
+        isReaderSplitListColumn && selectedThreadID == thread.id
+    }
 
     var body: some View {
         ReaderCard(showsDivider: presentation.showsDivider, cornerRadius: presentation.cardRadius) {
@@ -1188,6 +1197,26 @@ struct ForumThreadRow: View {
                 )
                     .padding(.top, TiebaPureTheme.Spacing.xxs)
             }
+        }
+        .overlay(alignment: .leading) {
+            selectionIndicator
+                .opacity(showsSelection ? 1 : 0)
+                .animation(reduceMotion ? nil : .easeOut(duration: 0.16), value: showsSelection)
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
+        }
+    }
+
+    @ViewBuilder
+    private var selectionIndicator: some View {
+        if isReaderSplitListColumn {
+            RoundedRectangle(cornerRadius: presentation.cardRadius, style: .continuous)
+                .strokeBorder(TiebaPureTheme.ColorToken.primaryAccent.opacity(0.45), lineWidth: 1)
+                .overlay(alignment: .leading) {
+                    Capsule()
+                        .fill(TiebaPureTheme.ColorToken.primaryAccent)
+                        .frame(width: 3, height: 30)
+                }
         }
     }
 
@@ -1280,6 +1309,7 @@ struct ForumThreadRow: View {
                 .accessibilityLabel(thread.title.isEmpty ? "打开帖子" : thread.title)
                 .accessibilityValue(thread.textPreview)
                 .accessibilityHint("打开帖子详情")
+                .accessibilityAddTraits(showsSelection ? .isSelected : [])
                 .accessibilityIdentifier(threadOpenAccessibilityIdentifier)
             }
         } else {

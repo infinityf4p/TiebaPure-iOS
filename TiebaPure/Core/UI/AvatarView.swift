@@ -521,9 +521,18 @@ actor TiebaImagePipeline {
 
 #if DEBUG
     private static func syntheticFixtureImage(for url: URL) -> UIImage {
-        let size = url.lastPathComponent.contains("lowres-thumbnail")
-            ? CGSize(width: 80, height: 320)
-            : CGSize(width: 320, height: 1_280)
+        let size: CGSize
+        let format = UIGraphicsImageRendererFormat.preferred()
+        switch url.lastPathComponent {
+        case "viewer-viewport-thumbnail.png":
+            // Sufficient at 678 pt @3x, visibly short at 951 pt @3x.
+            size = CGSize(width: 500, height: 2_000)
+            format.scale = 1
+        case "viewer-lowres-thumbnail.png":
+            size = CGSize(width: 80, height: 320)
+        default:
+            size = CGSize(width: 320, height: 1_280)
+        }
         // Thumbnail/original fixture URLs represent the same underlying
         // picture. Seeding them independently made the hero animation morph
         // between unrelated colors and could either mimic or conceal a real
@@ -536,7 +545,7 @@ actor TiebaImagePipeline {
         }
         let hue = CGFloat(seed % 360) / 360
         let accentHue = CGFloat((seed / 360 + 113) % 360) / 360
-        return UIGraphicsImageRenderer(size: size).image { context in
+        return UIGraphicsImageRenderer(size: size, format: format).image { context in
             let bounds = CGRect(origin: .zero, size: size)
             context.cgContext.setFillColor(UIColor(
                 hue: hue,

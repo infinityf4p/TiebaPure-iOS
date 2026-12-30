@@ -326,6 +326,9 @@ final class MediaPreviewHeroAnimator: NSObject,
         completion: @escaping () -> Void
     ) {
         let imageLayer = lease.proxyView.imageView.layer
+        let maximumFramesPerSecond = Float(max(
+            dimmingView.window?.windowScene?.screen.maximumFramesPerSecond ?? 60, 1
+        ))
         let startContentsRect = ImagePreviewTransitionGeometry.aspectFillContentsRect(
             imageSize: image.size,
             displaySize: startFrame.size
@@ -345,7 +348,6 @@ final class MediaPreviewHeroAnimator: NSObject,
             animation.toValue = toValue
             animation.duration = duration
             animation.timingFunction = Self.heroTimingFunction
-            let maximumFramesPerSecond = Float(UIScreen.main.maximumFramesPerSecond)
             animation.preferredFrameRateRange = CAFrameRateRange(
                 minimum: min(80, maximumFramesPerSecond),
                 maximum: maximumFramesPerSecond,

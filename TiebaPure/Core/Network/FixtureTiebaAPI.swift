@@ -16,6 +16,7 @@ enum FixtureScenario: String {
     case longContent
     case textClipping
     case readerLinks
+    case deepReplyLinks
     case largeLikeCount
     case subpostReference
     case unnumberedSubposts
@@ -127,9 +128,11 @@ struct FixtureTiebaAPI: TiebaAPIService {
             return [duplicate]
         }
         if scenario == .slowPaginationRefresh, page > 1 {
-            // A four-row feed prefetches as soon as the first row appears.
-            // Leave enough time for accessibility to attach on a cold simulator.
-            try await Task.sleep(nanoseconds: 60_000_000_000)
+            // Prefetch starts before XCTest attaches on some cold boots.
+            // Keep this request pending until refresh cancels the load task.
+            while true {
+                try await Task.sleep(for: .seconds(60))
+            }
         }
         if (scenario == .refreshUpdate || scenario == .slowPaginationRefresh), page == 1 {
             let requestNumber = await state.nextPersonalizedPageOneRequestNumber()
@@ -328,7 +331,7 @@ struct FixtureTiebaAPI: TiebaAPIService {
         }
         let scrollVariant = ProcessInfo.processInfo.environment["TIEBAPURE_SCROLL_FIXTURE_VARIANT"]
             ?? "mixed"
-        let imageFixtureHost = scenario == .imageGesture || scenario == .scrollPerformance
+        let imageFixtureHost = [.imageGesture, .scrollPerformance, .deepReplyLinks].contains(scenario)
             ? "fixture-success.invalid"
             : "fixture.invalid"
         let longImage = ImageContent(
@@ -344,6 +347,16 @@ struct FixtureTiebaAPI: TiebaAPIService {
                 .text(text),
                 .link(title: "百度贴吧 HTTPS 链接", url: URL(string: "https://tieba.baidu.com"))
             ]
+        if scenario == .deepReplyLinks, threadID == 1001 {
+            mainBlocks = [
+                .link(title: "打开第 18 楼", url: URL(string: "https://tieba.baidu.com/p/1002?pid=4016")),
+                .text("\n"),
+                .link(title: "打开第 26 楼", url: URL(string: "https://tieba.baidu.com/p/1002?pid=4024"))
+            ]
+        }
+        if scenario == .deepReplyLinks, threadID == 1002 {
+            mainBlocks = [.text(String(repeating: text, count: 8)), .image(longImage)]
+        }
         if scenario == .readerLinks {
             mainBlocks = [
                 .link(title: "打开关联回复", url: URL(string: "https://tieba.baidu.com/p/1002?pid=2002")),
@@ -430,6 +443,12 @@ struct FixtureTiebaAPI: TiebaAPIService {
         switch scenario {
         case .textClipping:
             replies = Self.textClippingReplyFixtures(threadID: threadID, author: replyAuthor)
+        case .deepReplyLinks:
+            // A targeted page may start at the requested reply. The main
+            // post still renders ahead of it, including several tall images.
+            let rows = Self.readingPositionReplyFixtures(threadID: threadID, author: replyAuthor)
+            let first = rows.firstIndex { $0.id == postID } ?? rows.startIndex
+            replies = Array(rows[first...])
         case .readingPosition:
             replies = Self.readingPositionReplyFixtures(threadID: threadID, author: replyAuthor)
         case .scrollPerformance:
@@ -489,6 +508,10 @@ struct FixtureTiebaAPI: TiebaAPIService {
         guard page == 1 else { return SubpostPage(items: [], nextPage: nil) }
         let fixtureSubposts: [Subpost]
         switch scenario {
+        case .readerLinks:
+            var replies = Self.subpostFixtures
+            replies[0].blocks = [.link(title: "楼中楼网页", url: URL(string: "https://fixture.invalid/subpost"))]
+            fixtureSubposts = replies
         case .longContent:
             fixtureSubposts = Self.longSubpostFixtures
         case .largeLikeCount:

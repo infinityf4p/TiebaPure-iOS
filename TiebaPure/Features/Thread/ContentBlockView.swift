@@ -631,7 +631,7 @@ final class InlineContentTextView: UITextView {
         maximumNumberOfLines: Int,
         lineBreakMode: NSLineBreakMode
     ) {
-        let displayScale = window?.screen.scale ?? UIScreen.main.scale
+        let displayScale = max(traitCollection.displayScale, 1)
         // SwiftUI rebuilds the attributed string for every update and measure
         // pass. An application identical to the live state can skip the
         // CTLine inset measurement entirely. Attachment-bearing strings
@@ -691,7 +691,7 @@ final class InlineContentTextView: UITextView {
         // identical inputs. The last measurement is memoized on the full
         // input key; content changes always miss because the key includes
         // the attributed text itself.
-        let displayScale = window?.screen.scale ?? UIScreen.main.scale
+        let displayScale = max(traitCollection.displayScale, 1)
         let contentMatches: Bool
         if let renderID {
             contentMatches = renderID == cachedFittingRenderID
@@ -1209,7 +1209,7 @@ struct InlineContentText: UIViewRepresentable {
 
     final class Coordinator: NSObject, UITextViewDelegate, UIGestureRecognizerDelegate {
         weak var textView: InlineContentTextView?
-        var onOpenLink: ((ReaderLink) -> Void)?
+        var onOpenLink: ReaderLinkHandler?
         var allowsLinkInteraction = true
         var onOpenUser: ((UserSummary) -> Void)?
         var onPlainTextTap: (() -> Void)?
@@ -1323,7 +1323,7 @@ struct InlineContentText: UIViewRepresentable {
             // A preview or context menu must not trigger navigation.
             guard interaction == .invokeDefaultAction else { return true }
             if let onOpenLink {
-                onOpenLink(destination)
+                onOpenLink(destination, textView)
             } else if let safe = TiebaURL.webpage(URL.absoluteString) {
                 UIApplication.shared.open(safe)
             }

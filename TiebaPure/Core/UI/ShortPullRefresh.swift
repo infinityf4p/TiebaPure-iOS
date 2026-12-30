@@ -925,7 +925,8 @@ private struct ShortPullScrollViewPanObserver: UIViewRepresentable {
     final class Coordinator: NSObject {
         var surfaceColor: UIColor {
             didSet {
-                guard oldValue.isEqual(surfaceColor) == false else { return }
+                // UIKit can reset the scroll view's background on a window
+                // change even when the requested surface color is unchanged.
                 if attachedScrollView?.backgroundColor?.isEqual(surfaceColor) != true {
                     attachedScrollView?.backgroundColor = surfaceColor
                 }

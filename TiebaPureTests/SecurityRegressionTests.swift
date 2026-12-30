@@ -146,6 +146,16 @@ final class SecurityRegressionTests: XCTestCase {
         }
     }
 
+    func testStubDeliversUndelayedChunksInWireOrderBeforeFinishing() async throws {
+        let bytes = Data(UInt8.min...UInt8.max)
+        SecurityURLProtocol.response.chunks = bytes.map { Data([$0]) }
+        let session = Self.session()
+        defer { session.invalidateAndCancel() }
+        let url = try XCTUnwrap(URL(string: "https://fixture.invalid/ordered"))
+        let (received, _) = try await session.data(from: url)
+        XCTAssertEqual(received, bytes)
+    }
+
     func testBoundedResponseReportsMonotonicProgressForChunkedResponse() async throws {
         let chunkSize = 64 * 1_024
         SecurityURLProtocol.response.chunks = [
@@ -901,7 +911,7 @@ private final class SecurityURLProtocol: URLProtocol {
     private static let configured = OSAllocatedUnfairLock(initialState: Response())
     private static let metrics = OSAllocatedUnfairLock(initialState: Metrics())
     private let stateLock = NSLock()
-    private var workItems: [DispatchWorkItem] = []
+    private var pendingItem: DispatchWorkItem?
     private var stopped = false
 
     override class func canInit(with request: URLRequest) -> Bool { true }
@@ -946,28 +956,36 @@ private final class SecurityURLProtocol: URLProtocol {
                 headerFields: headers
             )!
             client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
-            for (index, chunk) in chunks.enumerated() {
-                let chunkItem = DispatchWorkItem { [weak self] in
-                    guard let self, self.isActive else { return }
-                    self.client?.urlProtocol(self, didLoad: chunk)
-                    if index == chunks.indices.last {
-                        self.client?.urlProtocolDidFinishLoading(self)
-                    }
-                }
-                self.schedule(chunkItem, after: stub.chunkDelay * Double(index))
-            }
+            self.deliver(chunks[...], interval: stub.chunkDelay)
         }
         schedule(item, after: stub.delay)
+    }
+
+    // Independent asyncAfter blocks can send the end of a response before
+    // its header bytes. Keep at most one delayed delivery per request.
+    private func deliver(_ chunks: ArraySlice<Data>, interval: TimeInterval) {
+        var remaining = chunks
+        while let chunk = remaining.popFirst() {
+            guard isActive else { return }
+            client?.urlProtocol(self, didLoad: chunk)
+            if interval > 0, !remaining.isEmpty {
+                schedule(DispatchWorkItem { [weak self, remaining] in
+                    self?.deliver(remaining, interval: interval)
+                }, after: interval)
+                return
+            }
+        }
+        if isActive { client?.urlProtocolDidFinishLoading(self) }
     }
 
     override func stopLoading() {
         Self.metrics.withLock { $0.stopCount += 1 }
         stateLock.lock()
         stopped = true
-        let items = workItems
-        workItems.removeAll()
+        let item = pendingItem
+        pendingItem = nil
         stateLock.unlock()
-        items.forEach { $0.cancel() }
+        item?.cancel()
     }
 
     private var isActive: Bool {
@@ -980,7 +998,7 @@ private final class SecurityURLProtocol: URLProtocol {
         stateLock.lock()
         let shouldSchedule = stopped == false
         if shouldSchedule {
-            workItems.append(item)
+            pendingItem = item
         }
         stateLock.unlock()
         guard shouldSchedule else { return }

@@ -103,6 +103,21 @@ ci_reset_simulator() {
   ci_create_simulator "$device_type" "$name"
 }
 
+# Make Xcode's existing per-test retries visible even on a green check.
+# Only emit the method name. Keep the original output and failure status.
+ci_run_ui_tests() (
+  set -o pipefail
+  xcodebuild "$@" 2>&1 | awk '
+    { print }
+    /^Test Case .* started \(Iteration 2 of [0-9]+\)\./ {
+      method = $4
+      sub(/\].*/, "", method)
+      if (method ~ /^test[A-Za-z0-9_]+$/) print "::warning::XCTest is retrying " method
+    }
+    { fflush() }
+  '
+)
+
 ci_iphone_device_type() {
   printf '%s\n' 'com.apple.CoreSimulator.SimDeviceType.iPhone-17'
 }

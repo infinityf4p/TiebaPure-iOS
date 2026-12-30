@@ -290,8 +290,7 @@ private struct MainTabView: View {
     let account: Account?
     @State private var selectedTab: RootTab = .home
     @State private var homeRefreshToken = 0
-    @State private var hasRoomForPhoneSplit = false
-    private let isPhone = UIDevice.current.userInterfaceIdiom == .phone
+    @State private var hasRoomForSplit = false
 
     var body: some View {
         Group {
@@ -301,23 +300,23 @@ private struct MainTabView: View {
                 legacyTabView
             }
         }
-        .environment(\.readerSingleColumn, isPhone && !hasRoomForPhoneSplit)
+        .environment(\.readerSingleColumn, !hasRoomForSplit)
         .background {
-            if isPhone {
-                Color.clear
-                    .onGeometryChange(for: Bool.self) { proxy in
-                        ReaderSplitColumnWidthPolicy.supportsPhoneSplit(in: proxy.size)
-                    } action: { hasRoomForPhoneSplit = $0 }
-                    .ignoresSafeArea(.keyboard, edges: .bottom)
-                    .allowsHitTesting(false)
-                    .accessibilityHidden(true)
+            Color.clear
+                .onGeometryChange(for: Bool.self) { proxy in
+                    ReaderSplitColumnWidthPolicy.supportsSplit(in: proxy.size)
+                } action: { hasRoomForSplit = $0 }
+                .ignoresSafeArea(.keyboard, edges: .bottom)
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
+        }
+        .background {
+            // Newer TabView writes its selection even when the same tab
+            // is tapped. Keep a single event source on each OS version.
+            if #unavailable(iOS 27.0) {
+                TabSelectionObserver { homeRefreshToken += 1 }
             }
         }
-        .background(
-            TabSelectionObserver {
-                homeRefreshToken += 1
-            }
-        )
     }
 
     @available(iOS 18.0, *)
@@ -360,10 +359,17 @@ private struct MainTabView: View {
     }
 
     private var tabSelection: Binding<RootTab> {
-        Binding(
+        // The delegate already handles reselection on older systems. Keep
+        // SwiftUI's original binding and transaction for ordinary tab changes.
+        guard #available(iOS 27.0, *) else { return $selectedTab }
+        return Binding(
             get: { selectedTab },
-            set: { newValue in
-                selectedTab = newValue
+            set: { newValue, transaction in
+                if selectedTab == .home, newValue == .home {
+                    homeRefreshToken += 1
+                } else {
+                    $selectedTab.transaction(transaction).wrappedValue = newValue
+                }
             }
         )
     }

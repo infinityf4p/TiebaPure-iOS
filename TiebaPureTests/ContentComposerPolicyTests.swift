@@ -4,6 +4,194 @@ import XCTest
 @testable import TiebaPure
 
 final class ContentComposerPolicyTests: XCTestCase {
+    func testReplyPhotosFitAboveKeyboardWithoutLosingTheWritingArea() {
+        // The system keyboard on a 393-point wide phone left 335 points
+        // for the reply fields. The old 180-point editor hid the thumbnail.
+        for height in stride(from: CGFloat(300), through: 480, by: 1) {
+            let layout = ContentComposerFieldLayout(
+                availableHeight: height, preferredHeight: 180, labelHeight: 64, showsPhotos: true
+            )
+            let row: CGFloat = 88 + 4 + 10
+            let content = 64 + 8 + row + layout.bodyHeight + 4 * layout.spacing
+            XCTAssertLessThanOrEqual(content, height)
+            XCTAssertFalse(layout.compact)
+            XCTAssertTrue((8...20).contains(layout.spacing))
+            XCTAssertTrue((88...180).contains(layout.bodyHeight))
+            if layout.bodyHeight < 180 { XCTAssertEqual(layout.spacing, 8) }
+        }
+    }
+
+    func testReplyPhotosPreserveEditorHeightInRoomyOrVeryShortWindows() {
+        for photos in [true, false] {
+            let roomy = ContentComposerFieldLayout(
+                availableHeight: 640, preferredHeight: 180, labelHeight: 64, showsPhotos: photos
+            )
+            XCTAssertEqual(roomy.bodyHeight, 180)
+            XCTAssertEqual(roomy.spacing, 20)
+            let short = ContentComposerFieldLayout(
+                availableHeight: 74, preferredHeight: 180, labelHeight: 64, showsPhotos: photos
+            )
+            XCTAssertTrue(short.compact)
+            XCTAssertEqual(short.bodyHeight, 70)
+        }
+        let textOnly = ContentComposerFieldLayout(
+            availableHeight: 335, preferredHeight: 180, labelHeight: 64, showsPhotos: false
+        )
+        XCTAssertEqual(textOnly.bodyHeight, 180)
+        XCTAssertEqual(textOnly.spacing, 20)
+    }
+
+    func testReplyCaptionsCanGrowWithoutCollapsingTheEditor() {
+        let larger = ContentComposerFieldLayout(
+            availableHeight: 420, preferredHeight: 270, labelHeight: 96, showsPhotos: true
+        )
+        XCTAssertEqual(larger.bodyHeight, 182)
+        XCTAssertEqual(larger.spacing, 8)
+        let tallLabels = ContentComposerFieldLayout(
+            availableHeight: 312, preferredHeight: 270, labelHeight: 96, showsPhotos: true
+        )
+        XCTAssertEqual(tallLabels.bodyHeight, 88)
+        let accessibility = ContentComposerFieldLayout(
+            availableHeight: 335, preferredHeight: 420, labelHeight: 152, showsPhotos: true
+        )
+        XCTAssertTrue(accessibility.compact)
+        XCTAssertEqual(accessibility.bodyHeight, 331)
+    }
+
+    @MainActor
+    func testComposerRemountKeepsOnlyThisRoutesUnsentChanges() {
+        let forum = Forum(id: 42, name: "fixture", displayName: "测试吧", memberCount: 0, threadCount: 0)
+        let target = ContentSubmissionTarget.newThread(in: forum)
+        let attachment = ContentSubmissionImage(data: Data([7]), pixelWidth: 1, pixelHeight: 1)
+        let saved = ContentDraft(
+            accountID: "test", target: target, title: "原题", body: "原文",
+            images: [], updatedAt: Date(timeIntervalSince1970: 12)
+        )
+        let route = ContentComposerRoute(target: target)
+        XCTAssertTrue(route.finishDraftLoad(.loaded(saved)))
+        XCTAssertEqual(route.editor.title, saved.title)
+        route.editor.title = "改题"
+        route.editor.bodyText = "尚未发送"
+        route.editor.attachments = [attachment]
+        XCTAssertFalse(route.finishDraftLoad(.loaded(saved)))
+        XCTAssertFalse(route.finishDraftLoad(.damaged(.targetMetadata)))
+        XCTAssertFalse(route.finishDraftLoad(.unavailable))
+        XCTAssertEqual(route.draftLoadState, .loaded)
+
+        XCTAssertEqual(route.editor.title, "改题")
+        XCTAssertEqual(route.editor.bodyText, "尚未发送")
+        XCTAssertEqual(route.editor.attachments, [attachment])
+        XCTAssertEqual(route.draft, saved)
+
+        let reopened = ContentComposerRoute(target: target)
+        XCTAssertTrue(reopened.finishDraftLoad(.loaded(saved)))
+        XCTAssertNotEqual(route, reopened)
+        XCTAssertEqual(reopened.editor.bodyText, saved.body)
+        XCTAssertTrue(reopened.editor.attachments.isEmpty)
+    }
+
+    @MainActor
+    func testComposerSelectionsStayWithTheirFieldAndExactDraftText() {
+        let editor = ContentComposerEditor()
+        editor.title = "e\u{301}中"
+        editor.bodyText = "前👩🏽‍💻后"
+        let caret = editor.title.index(after: editor.title.startIndex)
+        let emoji = editor.bodyText.index(after: editor.bodyText.startIndex)..<editor.bodyText.index(before: editor.bodyText.endIndex)
+        editor.rememberSelection(caret..<caret, in: .title)
+        editor.rememberSelection(emoji, in: .body)
+        XCTAssertEqual(editor.selection(in: .title), caret..<caret)
+        XCTAssertEqual(editor.selection(in: .body), emoji)
+
+        editor.title = "é中"
+        XCTAssertNil(editor.selection(in: .title))
+        XCTAssertEqual(editor.selection(in: .body), emoji)
+        editor.bodyText += "[表情]"
+        XCTAssertNil(editor.selection(in: .body))
+        editor.bodyText = ""
+        editor.rememberSelection(emoji, in: .body)
+        XCTAssertNil(editor.selection(in: .body))
+
+        editor.rememberSelection(editor.title.startIndex..<editor.title.endIndex, in: .title)
+        let sameTitle = editor.title
+        editor.restore(nil, kind: .newThread)
+        editor.title = sameTitle
+        XCTAssertNil(editor.selection(in: .title))
+        XCTAssertNil(ContentComposerEditor().selection(in: .body))
+    }
+
+    @MainActor
+    func testTemporaryEditorNeverRestoresOrReplacesTheUnderlyingDraftOnRemount() {
+        let forum = Forum(id: 42, name: "fixture", displayName: "测试吧", memberCount: 0, threadCount: 0)
+        let route = ContentComposerRoute(target: .newThread(in: forum))
+        route.draftLoadState = .temporary
+        route.editor.bodyText = "仅本次"
+        XCTAssertFalse(route.finishDraftLoad(.loaded(nil)))
+        XCTAssertFalse(route.finishDraftLoad(.damaged(.attachmentContainer)))
+        XCTAssertFalse(route.finishDraftLoad(.unavailable))
+        XCTAssertEqual(route.draftLoadState, .temporary)
+        XCTAssertFalse(route.draftLoadState.allowsDraftChanges)
+        XCTAssertEqual(route.editor.bodyText, "仅本次")
+        XCTAssertNil(route.draft)
+    }
+
+    @MainActor
+    func testPhotoImportKeepsProgressAcrossSheetsAndAllowsRetryAfterCancellation() async throws {
+        let editor = ContentComposerEditor()
+        let image = ContentSubmissionImage(data: Data([7]), pixelWidth: 1, pixelHeight: 1)
+        let task = try XCTUnwrap(editor.importPhotos(count: 2, kind: .threadReply) { index in
+            if index == 0 { throw CancellationError() }
+            return image
+        })
+        XCTAssertEqual(editor.photoLoadProgress?.total, 2)
+        XCTAssertNil(editor.importPhotos(count: 1, kind: .threadReply) { _ in image })
+        await task.value
+        XCTAssertEqual(editor.attachments, [image])
+        XCTAssertNil(editor.photoLoadProgress)
+        XCTAssertNil(editor.attachmentErrorMessage)
+
+        let retry = try XCTUnwrap(editor.importPhotos(count: 1, kind: .threadReply) { _ in image })
+        await retry.value
+        XCTAssertEqual(editor.attachments.count, 2)
+        XCTAssertNil(editor.photoLoadProgress)
+    }
+
+    @MainActor
+    func testCancelledBatchAndClosedEditorNeverApplyPendingPhotos() async throws {
+        let image = ContentSubmissionImage(data: Data([8]), pixelWidth: 1, pixelHeight: 1)
+        var editor: ContentComposerEditor? = ContentComposerEditor()
+        let task = try XCTUnwrap(editor?.importPhotos(count: 1, kind: .threadReply) { _ in image })
+        task.cancel()
+        await task.value
+        XCTAssertNil(editor?.photoLoadProgress)
+        XCTAssertTrue(editor?.attachments.isEmpty == true)
+
+        let retry = try XCTUnwrap(editor?.importPhotos(count: 1, kind: .threadReply) { _ in image })
+        editor = nil
+        // The route was the only owner. Releasing it cancels the pending import.
+        XCTAssertTrue(retry.isCancelled)
+        await retry.value
+    }
+
+    @MainActor
+    func testPhotoImportRespectsCapacityAndClearsErrorOnNextSelection() async throws {
+        let editor = ContentComposerEditor()
+        let image = ContentSubmissionImage(data: Data([9]), pixelWidth: 1, pixelHeight: 1)
+        XCTAssertNil(editor.importPhotos(count: 1, kind: .newThread) { _ in image })
+        editor.attachments = Array(repeating: image, count: ContentSubmissionPolicy.maximumImages - 1)
+        let failed = try XCTUnwrap(editor.importPhotos(count: 4, kind: .threadReply) { index in
+            XCTAssertEqual(index, 0)
+            throw ContentSubmissionValidationError.invalidImage
+        })
+        XCTAssertEqual(editor.photoLoadProgress?.total, 1)
+        await failed.value
+        XCTAssertNotNil(editor.attachmentErrorMessage)
+        XCTAssertNil(editor.photoLoadProgress)
+        let retry = try XCTUnwrap(editor.importPhotos(count: 2, kind: .threadReply) { _ in image })
+        await retry.value
+        XCTAssertNil(editor.attachmentErrorMessage)
+        XCTAssertEqual(editor.attachments.count, ContentSubmissionPolicy.maximumImages)
+    }
+
     func testForumResolverUsesKnownIDAndRequiresForumName() {
         let known = Forum(
             id: 42,

@@ -245,15 +245,22 @@ final class TiebaURLTests: XCTestCase {
     func testReaderLinkOnlyNavigatesOnDefaultAction() throws {
         let coordinator = InlineContentText.Coordinator(onOpenUser: nil, onPlainTextTap: nil)
         var navigations: [ReaderLink] = []
-        coordinator.onOpenLink = { navigations.append($0) }
-        let url = try XCTUnwrap(URL(string: "https://tieba.baidu.com/p/42"))
         let view = InlineContentTextView()
+        coordinator.onOpenLink = { link, source in
+            XCTAssertTrue(source === view)
+            navigations.append(link)
+        }
+        let url = try XCTUnwrap(URL(string: "https://tieba.baidu.com/p/42"))
         let range = NSRange(location: 0, length: 1)
         XCTAssertTrue(coordinator.textView(view, shouldInteractWith: url, in: range, interaction: .presentActions))
         XCTAssertTrue(coordinator.textView(view, shouldInteractWith: url, in: range, interaction: .preview))
         XCTAssertTrue(navigations.isEmpty)
         XCTAssertFalse(coordinator.textView(view, shouldInteractWith: url, in: range, interaction: .invokeDefaultAction))
         XCTAssertEqual(navigations, [.tieba(.thread(id: 42, postID: nil))])
+
+        let web = try XCTUnwrap(URL(string: "https://example.org/article"))
+        XCTAssertFalse(coordinator.textView(view, shouldInteractWith: web, in: range, interaction: .invokeDefaultAction))
+        XCTAssertEqual(navigations, [.tieba(.thread(id: 42, postID: nil)), .website(web)])
     }
 
     func testExternalRouteBuildsImportURLOnlyForSupportedTiebaPages() throws {

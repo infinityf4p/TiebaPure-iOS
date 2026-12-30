@@ -413,7 +413,8 @@ struct SearchResultsView: View {
                         maxWidth: .infinity,
                         minHeight: SearchResultsControlsLayout.minimumContentHeight(
                             viewportHeight: proxy.size.height
-                        )
+                        ),
+                        alignment: results.isEmpty ? .center : .top
                     )
                 }
                 .frame(maxWidth: .infinity)

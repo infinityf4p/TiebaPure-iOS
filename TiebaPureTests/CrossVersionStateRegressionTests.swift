@@ -365,6 +365,37 @@ final class CrossVersionStateRegressionTests: XCTestCase {
         XCTAssertNotEqual(first, second)
     }
 
+    func testPreciseScrollWaitsForAMeasuredReplyAndRechecksAfterLayoutChanges() {
+        var session = ThreadPreciseScrollSession(postID: 4016)
+        XCTAssertTrue(session.needsMeasurement)
+        for missing: CGFloat? in [nil, .infinity, .nan] {
+            XCTAssertFalse(session.observe(minY: missing))
+            XCTAssertTrue(session.needsMeasurement)
+        }
+        XCTAssertTrue(session.observe(minY: 1_374))
+        XCTAssertFalse(session.needsMeasurement)
+        XCTAssertFalse(session.observe(minY: 4))
+        XCTAssertFalse(session.observe(minY: -4))
+        XCTAssertFalse(session.needsMeasurement)
+        XCTAssertFalse(session.observe(minY: nil))
+        XCTAssertTrue(session.needsMeasurement)
+        XCTAssertTrue(session.observe(minY: -42))
+        XCTAssertFalse(session.observe(minY: 0.25))
+        XCTAssertFalse(session.needsMeasurement)
+    }
+
+    func testPreciseScrollLimitsCorrectionsEvenIfTheLastReplyCannotReachTheTop() {
+        var session = ThreadPreciseScrollSession(postID: 4024)
+        for _ in 0..<12 {
+            XCTAssertTrue(session.observe(minY: 150))
+        }
+        XCTAssertFalse(session.observe(minY: 150))
+        XCTAssertFalse(session.needsMeasurement)
+        let replacement = ThreadPreciseScrollSession(postID: session.postID)
+        XCTAssertNotEqual(replacement.id, session.id)
+        XCTAssertTrue(replacement.needsMeasurement)
+    }
+
     func testFixtureSearchCarriesPostIDAndCancellationPropagates() async throws {
         let api = FixtureTiebaAPI(scenario: .success)
         let page = try await api.searchThreads(

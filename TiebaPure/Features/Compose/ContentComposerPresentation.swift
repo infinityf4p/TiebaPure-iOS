@@ -1,9 +1,45 @@
 import Foundation
 import SwiftUI
 
-struct ContentComposerRoute: Identifiable, Equatable {
-    let id = UUID()
-    var target: ContentSubmissionTarget
+/// A system sheet may be re-created when columns collapse or the display
+/// changes. Keep unsent work and its draft permissions on this route only.
+@MainActor
+final class ContentComposerRoute: ObservableObject, Identifiable, Equatable {
+    nonisolated let id = UUID()
+    let target: ContentSubmissionTarget
+    let editor = ContentComposerEditor()
+    @Published var draftLoadState: ContentComposerDraftLoadState = .loading
+    var draft: ContentDraft?
+#if DEBUG
+    var fixtureDraftLoadAttempts = 0
+#endif
+
+    init(target: ContentSubmissionTarget) {
+        self.target = target
+    }
+
+    nonisolated static func == (lhs: ContentComposerRoute, rhs: ContentComposerRoute) -> Bool {
+        lhs === rhs
+    }
+
+    /// A sheet can finish a read after a replacement sheet is already
+    /// editable. Ignore that result even when it reports a damaged draft.
+    @discardableResult
+    func finishDraftLoad(_ outcome: ContentDraftLoadOutcome) -> Bool {
+        guard draftLoadState == .loading else { return false }
+        switch outcome {
+        case let .loaded(loadedDraft):
+            draft = loadedDraft
+            editor.restore(loadedDraft, kind: target.kind)
+            draftLoadState = .loaded
+            return true
+        case let .damaged(damage):
+            draftLoadState = .damaged(damage)
+        case .unavailable:
+            draftLoadState = .unavailable
+        }
+        return false
+    }
 }
 
 enum ContentSubmissionRiskPolicy {
@@ -79,33 +115,28 @@ struct ContentComposerPresentation: View {
     @Environment(\.dismiss) private var dismiss
 
     let account: Account
-    let target: ContentSubmissionTarget
+    @ObservedObject var route: ContentComposerRoute
+    // SwiftUI writes the alert binding while dismissing it. Keep visibility
+    // in the sheet, and recheck consent if a fold recreates that sheet.
+    @State private var showsRiskConfirmation = false
+    @State private var showsDamagedDraftDeletionConfirmation = false
+    private var target: ContentSubmissionTarget { route.target }
     let onDismiss: () -> Void
     var onSent: (ContentSubmissionReceipt) -> Void = { _ in }
     var onDraftCleanupFailure: () -> Void = {}
 
-    @State private var draft: ContentDraft?
-    @State private var draftLoadState: ContentComposerDraftLoadState = .loading
-    @State private var showsRiskConfirmation = false
-    @State private var showsDamagedDraftDeletionConfirmation = false
-#if DEBUG
-    @State private var fixtureDraftLoadAttempts = 0
-#endif
-
     private var saveDraftAction: ContentComposerView.SaveDraftAction? {
-        guard draftLoadState.allowsDraftChanges else { return nil }
+        guard route.draftLoadState.allowsDraftChanges else { return nil }
         return saveDraft
     }
 
     var body: some View {
         Group {
-            switch draftLoadState {
+            switch route.draftLoadState {
             case .loaded, .temporary:
                 ContentComposerView(
                     target: target,
-                    initialTitle: draft?.title ?? "",
-                    initialBody: draft?.body ?? "",
-                    initialImages: draft?.images ?? [],
+                    editor: route.editor,
                     onCancel: close,
                     onSaveDraft: saveDraftAction,
                     onSend: submit,
@@ -147,8 +178,15 @@ struct ContentComposerPresentation: View {
                 )
             }
         }
-        .task {
-            if draftLoadState == .loading { await loadDraft() }
+        .task(id: route.draftLoadState) {
+            switch route.draftLoadState {
+            case .loading:
+                await loadDraft()
+            case .loaded, .temporary:
+                showsRiskConfirmation = !ContentSubmissionRiskPolicy.hasAcknowledged()
+            case .unavailable, .damaged, .deletingDamaged, .damagedDeleteFailed:
+                break
+            }
         }
         .alert("实验性发布功能", isPresented: $showsRiskConfirmation) {
             Button("取消", role: .cancel) {
@@ -193,9 +231,8 @@ struct ContentComposerPresentation: View {
 
     private var temporaryEditingButton: some View {
         Button("临时编辑，不保存草稿") {
-            draft = nil
-            draftLoadState = .temporary
-            presentRiskConfirmationIfNeeded()
+            route.draft = nil
+            route.draftLoadState = .temporary
         }
         .accessibilityIdentifier("content-composer-temporary-edit")
         .minTouchTarget()
@@ -235,10 +272,9 @@ struct ContentComposerPresentation: View {
     private func loadDraft() async {
 #if DEBUG
         if ProcessInfo.processInfo.arguments.contains("UITEST_FAIL_CONTENT_DRAFT_LOAD_ONCE"),
-           fixtureDraftLoadAttempts == 0 {
-            fixtureDraftLoadAttempts += 1
-            draft = nil
-            draftLoadState = .unavailable
+           route.fixtureDraftLoadAttempts == 0 {
+            route.fixtureDraftLoadAttempts += 1
+            route.finishDraftLoad(.unavailable)
             return
         }
 #endif
@@ -246,65 +282,42 @@ struct ContentComposerPresentation: View {
             accountID: account.id,
             target: target
         )
-        guard Task.isCancelled == false else { return }
-        switch outcome {
-        case let .loaded(loadedDraft):
-            draft = loadedDraft
-            draftLoadState = .loaded
-            presentRiskConfirmationIfNeeded()
-        case let .damaged(damage):
-            draft = nil
-            draftLoadState = .damaged(damage)
-        case .unavailable:
-            draft = nil
-            draftLoadState = .unavailable
-        }
-    }
-
-    private func presentRiskConfirmationIfNeeded() {
-        if ContentSubmissionRiskPolicy.hasAcknowledged() == false {
-            showsRiskConfirmation = true
-        }
+        guard !Task.isCancelled else { return }
+        route.finishDraftLoad(outcome)
     }
 
     private func retryDraftLoad() {
-        guard draftLoadState == .unavailable else { return }
-        draftLoadState = .loading
+        guard route.draftLoadState == .unavailable else { return }
         environment.contentDraftStore.retryOpeningIfUnavailable()
-        Task {
-            await loadDraft()
-        }
+        route.draftLoadState = .loading
     }
 
     private func deleteDamagedDraft() {
         let damage: ContentDraftDamage
-        switch draftLoadState {
+        switch route.draftLoadState {
         case let .damaged(currentDamage), let .damagedDeleteFailed(currentDamage):
             damage = currentDamage
         default:
             return
         }
 
-        draftLoadState = .deletingDamaged(damage)
+        route.draftLoadState = .deletingDamaged(damage)
         Task { @MainActor in
             let didDelete = environment.contentDraftStore.delete(
                 accountID: account.id,
                 target: target
             )
             guard Task.isCancelled == false else { return }
-            draft = nil
-            draftLoadState = .afterDamagedDraftDeletion(
+            route.draft = nil
+            route.draftLoadState = .afterDamagedDraftDeletion(
                 damage: damage,
                 succeeded: didDelete
             )
-            if didDelete {
-                presentRiskConfirmationIfNeeded()
-            }
         }
     }
 
     private func saveDraft(_ request: ContentSubmissionRequest) async throws {
-        guard draftLoadState.allowsDraftChanges else {
+        guard route.draftLoadState.allowsDraftChanges else {
             throw ContentComposerPresentationError.draftPersistenceUnavailable
         }
         let updatedAt = Date()
@@ -322,7 +335,7 @@ struct ContentComposerPresentation: View {
         } catch {
             throw ContentComposerPresentationError.draftPersistenceUnavailable
         }
-        draft = ContentDraft(
+        route.draft = ContentDraft(
             accountID: account.id,
             target: request.target,
             title: request.title,
@@ -340,10 +353,10 @@ struct ContentComposerPresentation: View {
     }
 
     private func finish(_ receipt: ContentSubmissionReceipt) {
-        let didDeleteDraft = draftLoadState.cleanUpAfterSending {
-            environment.contentDraftStore.deleteAfterSending(draft)
+        let didDeleteDraft = route.draftLoadState.cleanUpAfterSending {
+            environment.contentDraftStore.deleteAfterSending(route.draft)
         }
-        draft = nil
+        route.draft = nil
         onSent(receipt)
         DispatchQueue.main.async {
             close()
