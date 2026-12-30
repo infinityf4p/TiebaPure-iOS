@@ -83,13 +83,21 @@ xcodebuild -project TiebaPure.xcodeproj -scheme TiebaPure \
   -destination 'platform=iOS Simulator,name=iPhone 17,OS=26.5' build
 ```
 
+### 提交 PR 和运行测试
+
+提交 PR 时，GitHub Actions 会编译 Debug 版、运行离线单元测试和脚本测试，并检查 iOS 16 兼容性。贡献者无需准备账号、签名证书或 Duo 模拟器。合并到 `main` 后还会构建 Release 版并检查包内文件。
+
+在 GitHub Actions 的 **iOS CI** 中选「Run workflow」，选择 `standard` 可运行以上检查和 iPhone、iPad 界面测试。
+
 ### iOS 27 验证
 
-在 GitHub Actions 的 **iOS CI** 里选「Run workflow」。选择 `iphone` 检查普通 iPhone 的首页刷新和导航，`duo` 检查内外屏切换，`ipa` 仅生成未签名包，`candidate` 同时执行三项。推送到主分支和提交 PR 时仍运行常规检查。
+同一菜单里，`iphone` 检查普通 iPhone 的首页刷新和导航，`duo` 检查内外屏切换，`ipa` 仅生成未签名包，`candidate` 同时执行这三项。
 
 Duo 测试使用新建的模拟器和本地样本。每轮先检查视频播放和前后台切换，再测试内外屏开合，最后检查反向横屏。三个阶段使用同一台模拟器，分别核对 XCTest 的运行结果。如果有用例被跳过、没有运行或关键截图缺失，这轮检查就会失败。
 
 普通 iPhone 使用 iOS 27.2。Duo 默认也从 iOS 27.2 开始。由于 [GitHub 构建机的模拟器启动问题](https://github.com/actions/runner-images/issues/15553)，只有 `candidate` 在镜像 `20261216.0451.1` 上会优先选择 iOS 27.1。单独选择 `duo` 仍会先试 27.2。
+
+屏幕姿态未改变时，脚本在同一块屏幕重新截图并检查尺寸。截图记录里的 `sameDisplayAs` 标出沿用的屏幕信息。开合、转屏或开始新用例时，脚本会重新确认屏幕。
 
 如果 Duo 模拟器在测试开始前无法启动或屏幕服务没有响应，流水线会换一台构建机，在 iOS 27.1 上用同一份测试包运行。日志会标明实际验证的系统。编译失败和断言失败会直接报告。脚本会核对 [duoctl](https://github.com/skarol/duoctl/tree/c6ff3e961a9858fb061907448e702d7d1617dc4a) 的固定版本和文件摘要，借助它操作铰链和屏幕方向。工具和截图都不会打进应用。测试完成后可以从运行页面下载截图及对应的屏幕尺寸和开合角度，保留 3 天。
 

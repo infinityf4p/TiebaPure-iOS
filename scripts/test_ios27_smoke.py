@@ -258,6 +258,37 @@ class SimulatorTests(unittest.TestCase):
                     self.assertIn(name, (root / "poses.json").read_text())
                     self.assertEqual(output.read_text(), "has-fixtures=true\n")
 
+    def test_stationary_frames_reuse_only_the_display_and_still_validate_each_png(self):
+        with tempfile.TemporaryDirectory() as folder, redirect_stdout(StringIO()):
+            root = Path(folder)
+            driver = ci.DuoDriver("fixture", "cli", root)
+            cover = dict(udid="fixture", displayId=1, activeScreen="cover", orientation="portrait",
+                         hingeAngle=0, sizePoints=[466, 678])
+            with patch.object(ci, "RESULTS", root), patch.object(ci, "mark_output"), \
+                    patch.object(driver, "move", return_value=cover) as move, \
+                    patch.object(ci.time, "sleep"), patch.object(ci, "sim") as capture:
+                png = fixture_png()
+                capture.side_effect = lambda *args, **kwargs: args[-1].write_bytes(png)
+                driver.snapshot("cover", "start")
+                driver.snapshot("stay", "scrolled")
+                driver.snapshot("stay", "returned")
+                move.assert_called_once_with("cover")
+                self.assertEqual(capture.call_count, 3)
+                self.assertEqual(driver.records[-1]["sameDisplayAs"], "scrolled")
+
+                png = fixture_png(2034, 1398)
+                with self.assertRaisesRegex(RuntimeError, "dimensions"):
+                    driver.snapshot("stay", "rotated")
+                self.assertFalse((root / "rotated.png").exists())
+                self.assertIsNone(driver.last_display)
+                png = fixture_png()
+                driver.snapshot("stay", "rechecked")
+                driver.snapshot("prepareCover", "next-test")
+                driver.snapshot("stay", "next-frame")
+                self.assertEqual([c.args[0] for c in move.call_args_list],
+                                 ["cover", "stay", "cover", "stay"])
+                self.assertNotIn("sameDisplayAs", driver.records[-1])
+
     def test_only_timed_out_capture_is_retried_on_the_same_display(self):
         with tempfile.TemporaryDirectory() as tmp, redirect_stdout(StringIO()):
             root = Path(tmp)

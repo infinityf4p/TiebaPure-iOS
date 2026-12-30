@@ -2385,7 +2385,7 @@ final class TiebaPureUITests: XCTestCase {
         XCTAssertTrue(app.buttons["下拉刷新已更新"].isHittable)
     }
 
-    func testHomeTabReselectAfterScrollingRefreshesContent() {
+    func testHomeTabReselectAfterScrollingRefreshesContent() throws {
         let app = launchApp(
             scenario: "refreshUpdate",
             additionalArguments: ["UITEST_RESELECT_REFRESH_HOLD"]
@@ -2415,28 +2415,32 @@ final class TiebaPureUITests: XCTestCase {
             "重复点击首页后应通过统一刷新状态机显示顶部动画"
         )
         XCTAssertTrue(app.buttons["下拉刷新已更新"].waitForExistence(timeout: 5))
-        XCTAssertTrue(app.buttons["确定性主帖：回复筛选与媒体布局"].exists)
+        // Resolving separate elements can span the end of the ten-second
+        // fixture hold. Measure the row and indicator in the same UI frame.
+        func frame(_ identifier: String, in node: XCUIElementSnapshot) -> CGRect? {
+            if node.identifier == identifier { return node.frame }
+            for child in node.children {
+                if let rect = frame(identifier, in: child) { return rect }
+            }
+            return nil
+        }
+        func heldRowFrame() throws -> CGRect {
+            let snapshot = try app.snapshot()
+            let row = try XCTUnwrap(frame("thread-row", in: snapshot), "刷新期间首页首行应可见")
+            let indicator = try XCTUnwrap(frame("home-refresh-animation", in: snapshot), "刷新保持期间加载符号应可见")
+            XCTAssertFalse(row.isEmpty)
+            XCTAssertFalse(indicator.isEmpty)
+            XCTAssertGreaterThanOrEqual(row.minY, indicator.maxY - 1, "刷新中的内容不能覆盖顶部加载符号")
+            return row
+        }
 
-        let refreshedFirstRow = threadRows(in: app).firstMatch
         RunLoop.current.run(until: Date().addingTimeInterval(0.35))
-        let heldFrame = refreshedFirstRow.frame
-        let refreshFrame = refreshAnimation.frame
-        XCTAssertFalse(heldFrame.isEmpty, "首页刷新期间首行必须保持可见")
-        XCTAssertGreaterThanOrEqual(
-            heldFrame.minY,
-            refreshFrame.maxY - 1,
-            "刷新中的内容不能覆盖顶部加载符号"
-        )
-
+        _ = try heldRowFrame()
         RunLoop.current.run(until: Date().addingTimeInterval(0.5))
-        XCTAssertTrue(refreshAnimation.exists, "扩展测试窗口内刷新符号不应提前消失")
-        let laterHeldFrame = refreshedFirstRow.frame
-        XCTAssertGreaterThanOrEqual(
-            laterHeldFrame.minY,
-            refreshFrame.maxY - 1,
-            "刷新保持期间内容始终不能覆盖顶部加载符号"
-        )
+        let laterHeldFrame = try heldRowFrame()
 
+        XCTAssertTrue(app.buttons["确定性主帖：回复筛选与媒体布局"].exists)
+        let refreshedFirstRow = threadRows(in: app).firstMatch
         XCTAssertTrue(
             refreshAnimation.waitForNonExistence(timeout: 12),
             "刷新完成后顶部加载动画应收起"

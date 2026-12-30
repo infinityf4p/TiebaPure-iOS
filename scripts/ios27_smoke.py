@@ -58,6 +58,7 @@ class DuoDriver:
         self.controller = controller
         self.apps = data / "Containers/Data/Application"
         self.records = []
+        self.last_display = None
 
     def wait_for_display(self):
         # bootstatus can finish before CoreSimulator and the display service
@@ -184,6 +185,9 @@ class DuoDriver:
     def snapshot(self, pose, label):
         require(re.fullmatch(r"[a-z0-9-]+", label), "Bad capture name")
         print("Duo request", label, pose)
+        # Invalidate before any change or failed request. Only a successful
+        # capture can supply a display for another frame in the same pose.
+        previous, self.last_display = self.last_display, None
         if pose == "prepareCover":
             # Do not capture SpringBoard or another app between tests.
             state = self.move("cover")
@@ -191,10 +195,16 @@ class DuoDriver:
             return f"ok {width} {height}"
         # Leave time for the response before XCTest's 290-second request limit.
         deadline = time.monotonic() + 265
-        state = self.move(pose)
+        # A "stay" request changes neither hinge nor orientation. Requerying
+        # the controller after foregrounding can block for minutes. Still
+        # capture the actual display and check this frame's PNG dimensions.
+        reuse = pose == "stay" and previous is not None
+        state = previous if reuse else self.move(pose)
         time.sleep(1.2)
         self.capture(state, label, deadline)
         record = {k: state[k] for k in ("hingeAngle", "activeScreen", "sizePoints", "orientation")}
+        if reuse:
+            record["sameDisplayAs"] = self.records[-1]["name"]
         print("Duo pose", label, record)
         self.records.append(dict(name=label, **record))
         (RESULTS / "poses.json").write_text(json.dumps(self.records, indent=2) + "\n")
@@ -202,10 +212,12 @@ class DuoDriver:
         # Signal the first complete capture, even if a later assertion fails.
         if len(self.records) == 1:
             mark_output("has-fixtures")
+        self.last_display = state
         width, height = record["sizePoints"]
         return f"ok {width} {height}"
 
     def run(self, command, deadline):
+        self.last_display = None
         processed = set()
         with subprocess.Popen(command, env=dict(os.environ, TEST_RUNNER_TIEBAPURE_DUO="1")) as test:
             while test.poll() is None:

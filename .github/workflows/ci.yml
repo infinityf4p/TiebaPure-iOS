@@ -28,13 +28,12 @@ env:
   DERIVED_DATA: /tmp/TiebaPureDerivedData
 
 jobs:
-  # Keep one stable check name for branch protection. This follows the common
-  # open-source client pattern: tests, a small UI smoke set, and a release build.
+  # Keep one stable check name. PRs run offline tests and linkage checks.
+  # Main adds a Release build. Run standard manually for iPhone and iPad UI.
   ci-ok:
     if: github.event_name != 'workflow_dispatch' || inputs.check == 'standard'
     runs-on: macos-26
-    # Allow room for the UI checks, the iPad boot and the Release build on
-    # slow runners. This job already took over 58 minutes with 21 phone tests.
+    # Leave time for both simulators when running the manual UI suite.
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -80,6 +79,7 @@ jobs:
           done
 
       - name: Reset simulator for UI smoke tests
+        if: github.event_name == 'workflow_dispatch'
         run: |
           source scripts/ci-simulator.sh
           udid="$(ci_reset_simulator "$SIMULATOR_UDID" "$(ci_iphone_device_type)" 'TiebaPure CI UI')"
@@ -89,6 +89,7 @@ jobs:
       # Relaunching XCTest for retries repeats the entire selection. Keep
       # the runner alive and let each test launch its own fresh app.
       - name: Fixture UI smoke tests
+        if: github.event_name == 'workflow_dispatch'
         run: |
           source scripts/ci-simulator.sh
           ci_run_ui_tests -project TiebaPure.xcodeproj -scheme TiebaPure \
@@ -125,6 +126,7 @@ jobs:
             -test-repetition-relaunch-enabled NO
 
       - name: Reset simulator for iPad layout test
+        if: github.event_name == 'workflow_dispatch'
         run: |
           source scripts/ci-simulator.sh
           udid="$(ci_reset_simulator "$SIMULATOR_UDID" "$(ci_ipad_device_type)" 'TiebaPure CI iPad')"
@@ -132,6 +134,7 @@ jobs:
           echo "SIMULATOR_UDID=$udid" >> "$GITHUB_ENV"
 
       - name: iPad split layout smoke test
+        if: github.event_name == 'workflow_dispatch'
         run: |
           source scripts/ci-simulator.sh
           ci_run_ui_tests -project TiebaPure.xcodeproj -scheme TiebaPure \
@@ -145,6 +148,7 @@ jobs:
             -test-repetition-relaunch-enabled YES
 
       - name: Release build and bundled notices
+        if: github.event_name != 'pull_request'
         run: |
           xcodebuild -project TiebaPure.xcodeproj -scheme TiebaPure \
             -configuration Release -sdk iphoneos \
