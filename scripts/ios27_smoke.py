@@ -498,6 +498,14 @@ def phone_cases():
     ]
 
 
+def phone_batches():
+    # Keep each XCTest runner short. On iOS 27 a long chain of relaunches
+    # can stall the first accessibility snapshot of an unrelated test.
+    cases = phone_cases()
+    size = 9
+    return [cases[start:start + size] for start in range(0, len(cases), size)]
+
+
 def exercise(model, runtime, folder):
     products = Path(os.environ["RUNNER_TEMP"]) / "simulator-tests.tar.gz"
     subprocess.run(["tar", "-xzf", products, "-C", folder], check=True, timeout=180)
@@ -505,7 +513,7 @@ def exercise(model, runtime, folder):
     require(len(plans) == 1, "Expected one shared simulator test plan")
     xcode = ["xcodebuild", "-xctestrun", str(plans[0]), "-parallel-testing-enabled", "NO"]
     duo = model == DUO
-    batches = duo_batches() if duo else [phone_cases()]
+    batches = duo_batches() if duo else phone_batches()
     controller = fetch_controller(folder) if duo else None
     wait_for_host()
     device, driver = new_device(model, runtime, controller)
@@ -514,7 +522,7 @@ def exercise(model, runtime, folder):
         count = 0
         # Use the same simulator and binaries throughout. No batch or
         # failed assertion is retried. Keep a single overall time limit.
-        deadline = time.monotonic() + 4600
+        deadline = time.monotonic() + (4600 if duo else 2700)
         for number, cases in enumerate(batches, start=1):
             results = folder / f"Test-{number}.xcresult"
             print(f"Batch {number}/{len(batches)}:", ", ".join(case.split("/")[-1] for case in cases))
@@ -527,7 +535,9 @@ def exercise(model, runtime, folder):
             else:
                 # Include the cold install and the timed reading checks
                 # without charging simulator startup against XCTest.
-                subprocess.run(command, check=True, timeout=2700)
+                remaining = deadline - time.monotonic()
+                require(remaining > 0, "iPhone test plan timed out")
+                subprocess.run(command, check=True, timeout=remaining)
             report = read("xcrun", "xcresulttool", "get", "test-results", "tests", "--path", results)
             count += verify_cases(json.loads(report), cases)
         if driver:

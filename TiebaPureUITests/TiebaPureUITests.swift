@@ -167,6 +167,8 @@ final class TiebaPureUITests: XCTestCase {
                 timeout: 5
             )
         )
+        XCTAssertTrue(waitForAnyLabel(["重新播放语音"], on: success, timeout: 12))
+        success.tap()
 
         let failure = app.descendants(matching: .any)[failureIdentifier]
         let detailScrollView = app.scrollViews["thread-detail-scroll-view"]
@@ -5704,10 +5706,18 @@ final class TiebaPureUITests: XCTestCase {
     private func movieState(_ expected: String, player: XCUIElement) -> Bool {
         let deadline = Date().addingTimeInterval(4)
         repeat {
-            if player.value as? String == expected { return true }
+            if let value = player.value as? String,
+               value == expected || value.hasPrefix(expected + ":") {
+                return true
+            }
             RunLoop.current.run(until: Date().addingTimeInterval(0.12))
         } while Date() < deadline
         return false
+    }
+
+    private func pausedMovieTime(in player: XCUIElement) -> Double? {
+        guard let value = player.value as? String, value.hasPrefix("paused:") else { return nil }
+        return Double(value.dropFirst("paused:".count))
     }
 
     private func pauseFixture(_ app: XCUIApplication) {
@@ -5799,9 +5809,24 @@ final class TiebaPureUITests: XCTestCase {
         }
         XCTAssertEqual(play.frame.midX, rotated.midX, accuracy: 4)
         attachScreenshot(named: "fixture-video-wide-landscape")
-        let advance = playerButton(["go forward 10 seconds", "快进10秒", "快进 10 秒", "前进10秒"], in: app)
+        let advance = playerButton(
+            ["go forward 10 seconds", "Go Forward 10 Seconds", "快进10秒", "快进 10 秒", "前进10秒"],
+            in: app
+        )
         guard advance.isHittable else { return XCTFail("未找到前进十秒") }
-        advance.tap()
+        if #available(iOS 17, *) {
+            let before = try XCTUnwrap(pausedMovieTime(in: player))
+            advance.tap()
+            let deadline = Date().addingTimeInterval(4)
+            var after = pausedMovieTime(in: player)
+            while Date() < deadline, (after ?? 0) < before + 9 {
+                RunLoop.current.run(until: Date().addingTimeInterval(0.1))
+                after = pausedMovieTime(in: player)
+            }
+            XCTAssertEqual(try XCTUnwrap(after) - before, 10, accuracy: 1)
+        } else {
+            advance.tap()
+        }
         XCTAssertTrue(play.isHittable)
         play.tap()
         let pause = playerButton(["Pause", "暂停"], in: app)

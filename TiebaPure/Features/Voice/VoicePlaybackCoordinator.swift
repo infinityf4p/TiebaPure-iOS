@@ -83,10 +83,10 @@ struct VoicePlaybackState: Equatable, Sendable {
 protocol VoiceAudioPlayer: AnyObject {
     var currentTime: TimeInterval { get set }
     var duration: TimeInterval { get }
-    var isPlaying: Bool { get }
     var onCompletion: ((Bool) -> Void)? { get set }
 
-    @discardableResult func play() -> Bool
+    func play(completion: @escaping (Result<Void, Error>) -> Void)
+    func updateTime() async
     func pause()
     func stop()
 }
@@ -98,8 +98,8 @@ protocol VoiceAudioPlayerCreating {
 
 @MainActor
 protocol VoiceAudioSessionControlling {
-    func activate() throws
-    func deactivate() throws
+    func activate(completion: @escaping (Result<Void, Error>) -> Void)
+    func deactivate(completion: @escaping (Bool) -> Void)
     func relinquish()
 }
 
@@ -126,44 +126,79 @@ final class SystemVoiceAudioPlayerFactory: VoiceAudioPlayerCreating {
 
 @MainActor
 private final class SystemVoiceAudioPlayer: NSObject, VoiceAudioPlayer, AVAudioPlayerDelegate {
-    private let player: AVAudioPlayer
+    // AVAudioPlayer can activate the session implicitly from both prepareToPlay
+    // and play. Its callbacks carry only the result back to the UI.
+    @AudioSessionActor
+    private final class Output {
+        private let data: Data
+        private var player: AVAudioPlayer?
+
+        nonisolated init(data: Data) {
+            self.data = data
+        }
+
+        func start(delegate: SystemVoiceAudioPlayer) throws -> (TimeInterval, TimeInterval) {
+            if player == nil {
+                do {
+                    player = try AVAudioPlayer(data: data)
+                } catch {
+                    throw VoicePlaybackEngineError.invalidAudioData
+                }
+                player?.delegate = delegate
+            }
+            guard let player, player.play() else { throw VoicePlaybackEngineError.unableToStartPlayback }
+            return (player.currentTime, player.duration)
+        }
+
+        var time: TimeInterval { player?.currentTime ?? 0 }
+        func seek(to time: TimeInterval) { player?.currentTime = time }
+        func pause() { player?.pause() }
+        func stop() {
+            player?.delegate = nil
+            player?.stop()
+            player = nil
+        }
+    }
+
+    private let output: Output
+    private var position: TimeInterval = 0
+    private(set) var duration: TimeInterval = 0
     var onCompletion: ((Bool) -> Void)?
 
     var currentTime: TimeInterval {
-        get { player.currentTime }
-        set { player.currentTime = newValue }
+        get { position }
+        set {
+            position = newValue
+            AudioSessionCommands.submit({ [output] in output.seek(to: newValue) }) { _ in }
+        }
     }
-
-    var duration: TimeInterval { player.duration }
-    var isPlaying: Bool { player.isPlaying }
 
     init(data: Data) throws {
-        guard data.isEmpty == false else {
-            throw VoicePlaybackEngineError.invalidAudioData
-        }
-        do {
-            player = try AVAudioPlayer(data: data)
-        } catch {
-            throw VoicePlaybackEngineError.invalidAudioData
-        }
+        guard !data.isEmpty else { throw VoicePlaybackEngineError.invalidAudioData }
+        output = Output(data: data)
         super.init()
-        player.delegate = self
-        guard player.prepareToPlay() else {
-            throw VoicePlaybackEngineError.invalidAudioData
+    }
+
+    func play(completion: @escaping (Result<Void, Error>) -> Void) {
+        AudioSessionCommands.submit({ [self, output] in try output.start(delegate: self) }) { [self] result in
+            completion(result.map { time, duration in
+                position = time
+                self.duration = duration
+            })
         }
     }
 
-    @discardableResult
-    func play() -> Bool {
-        player.play()
+    func updateTime() async {
+        let value = await output.time
+        if !Task.isCancelled { position = value }
     }
 
     func pause() {
-        player.pause()
+        AudioSessionCommands.submit({ [output] in output.pause() }) { _ in }
     }
 
     func stop() {
-        player.stop()
+        AudioSessionCommands.submit({ [output] in output.stop() }) { _ in }
     }
 
     nonisolated func audioPlayerDidFinishPlaying(_ player: AVAudioPlayer, successfully flag: Bool) {
@@ -181,36 +216,21 @@ private final class SystemVoiceAudioPlayer: NSObject, VoiceAudioPlayer, AVAudioP
 
 @MainActor
 final class SystemVoiceAudioSessionController: VoiceAudioSessionControlling {
-    private let coordinator: any MediaAudioSessionCoordinating
-    private var lease: MediaAudioSessionLease?
+    private let session = MediaAudioSessionHandle(owner: .voice)
 
-    init(coordinator: (any MediaAudioSessionCoordinating)? = nil) {
-        self.coordinator = coordinator ?? MediaAudioSessionCoordinator.shared
-    }
-
-    func activate() throws {
-        lease = try coordinator.acquire(
-            owner: .voice,
-            configuration: .voicePlayback
-        )
-    }
-
-    func deactivate() throws {
-        guard let lease else { return }
-        guard coordinator.release(lease) else {
-            throw MediaAudioSessionReleaseError.deactivationFailed
-        }
-        self.lease = nil
+    func activate(completion: @escaping (Result<Void, Error>) -> Void) {
+        AudioSessionCommands.submit({ [session] in try session.activate() }, completion: completion)
     }
 
     func relinquish() {
-        guard let lease, coordinator.isCurrent(lease) == false else { return }
-        self.lease = nil
+        AudioSessionCommands.submit({ [session] in session.relinquishIfTransferred() }) { _ in }
     }
-}
 
-private enum MediaAudioSessionReleaseError: Error {
-    case deactivationFailed
+    func deactivate(completion: @escaping (Bool) -> Void) {
+        AudioSessionCommands.submit({ [session] in session.release() }) { result in
+            completion((try? result.get()) == true)
+        }
+    }
 }
 
 @MainActor
@@ -233,6 +253,7 @@ final class VoicePlaybackCoordinator: ObservableObject {
     private var isAudioSessionInterrupted = false
     private var isApplicationInBackground = false
     private var ownsAudioSession = false
+    private var activationPending = false
     private var audioSessionLeaseGeneration: UInt64 = 0
 
     init(
@@ -326,6 +347,7 @@ final class VoicePlaybackCoordinator: ObservableObject {
 
     func handleInterruptionBegan(reason: AVAudioSession.InterruptionReason? = nil) {
         isAudioSessionInterrupted = true
+        if activationPending, state.phase != .loading { deactivateOwnedAudioSession() }
         let preventsAutomaticResume: Bool
         if #available(iOS 17.0, *) {
             preventsAutomaticResume = reason == .routeDisconnected
@@ -393,14 +415,11 @@ final class VoicePlaybackCoordinator: ObservableObject {
         wasPlayingBeforeInterruption = false
     }
 
-    @discardableResult
-    func handleVideoPlaybackWillStart() -> Bool {
+    func handleVideoPlaybackWillStart(completion: @escaping (Bool) -> Void = { _ in }) {
         generation &+= 1
-        let didReleaseAudioSession = tearDownCurrentPlayback(
-            releasePolicy: .transferToExternalPlayback
-        )
+        stopPlayer()
         state = .idle
-        return didReleaseAudioSession
+        deactivateOwnedAudioSession(transferring: true, completion: completion)
     }
 
     private func beginLoading(
@@ -462,20 +481,7 @@ final class VoicePlaybackCoordinator: ObservableObject {
                     )
                 }
                 player = newPlayer
-                notificationCenter.post(name: .tiebaVoicePlaybackWillStart, object: self)
-                try activateOwnedAudioSession()
-                guard newPlayer.play() else {
-                    throw VoicePlaybackEngineError.unableToStartPlayback
-                }
-                isAudioSessionInterrupted = false
-                wasPlayingBeforeInterruption = false
-                state = .playback(
-                    key: key,
-                    phase: .playing,
-                    currentTime: safeTime(newPlayer.currentTime),
-                    duration: safeTime(newPlayer.duration)
-                )
-                startProgressUpdates(key: key, generation: requestGeneration)
+                playWhenReady(newPlayer, key: key, generation: requestGeneration)
             } catch is CancellationError {
                 receiveCancellation(key: key, generation: requestGeneration)
             } catch let error as URLError where error.code == .cancelled {
@@ -559,33 +565,57 @@ final class VoicePlaybackCoordinator: ObservableObject {
     }
 
     private func resumeCurrent(preservingPauseOnActivationFailure: Bool = false) {
-        guard let key = state.key, let player else { return }
-        do {
-            notificationCenter.post(name: .tiebaVoicePlaybackWillStart, object: self)
-            try activateOwnedAudioSession()
-        } catch {
-            if preservingPauseOnActivationFailure {
-                deactivateOwnedAudioSession()
+        guard let key = state.key, let player, !activationPending else { return }
+        playWhenReady(player, key: key, generation: generation, preservePause: preservingPauseOnActivationFailure)
+    }
+
+    private func playWhenReady(
+        _ player: any VoiceAudioPlayer,
+        key: String,
+        generation: UInt64,
+        preservePause: Bool = false
+    ) {
+        cancelAudioSessionReleaseRetry()
+        audioSessionLeaseGeneration &+= 1
+        let request = audioSessionLeaseGeneration
+        activationPending = true
+        notificationCenter.post(name: .tiebaVoicePlaybackWillStart, object: self)
+        guard request == audioSessionLeaseGeneration, isCurrent(key: key, generation: generation) else { return }
+        ownsAudioSession = true
+        audioSession.activate { [weak self, audioSession] result in
+            guard let self else {
+                audioSession.deactivate { _ in }
                 return
             }
-            receiveFailure(error, key: key, generation: generation)
-            return
-        }
-        do {
-            guard player.play() else {
-                throw VoicePlaybackEngineError.unableToStartPlayback
+            guard request == self.audioSessionLeaseGeneration,
+                  self.isCurrent(key: key, generation: generation) else { return }
+            if case let .failure(error) = result {
+                self.activationPending = false
+                if preservePause {
+                    self.deactivateOwnedAudioSession()
+                } else {
+                    self.receiveFailure(error, key: key, generation: generation)
+                }
+                return
             }
-            isAudioSessionInterrupted = false
-            wasPlayingBeforeInterruption = false
-            state = .playback(
-                key: key,
-                phase: .playing,
-                currentTime: safeTime(player.currentTime),
-                duration: safeTime(player.duration)
-            )
-            startProgressUpdates(key: key, generation: generation)
-        } catch {
-            receiveFailure(error, key: key, generation: generation)
+            player.play { [weak self] started in
+                guard let self, request == self.audioSessionLeaseGeneration,
+                      self.isCurrent(key: key, generation: generation) else { return }
+                self.activationPending = false
+                if case let .failure(error) = started {
+                    self.receiveFailure(error, key: key, generation: generation)
+                    return
+                }
+                self.isAudioSessionInterrupted = false
+                self.wasPlayingBeforeInterruption = false
+                self.state = .playback(
+                    key: key,
+                    phase: .playing,
+                    currentTime: self.safeTime(player.currentTime),
+                    duration: self.safeTime(player.duration)
+                )
+                self.startProgressUpdates(key: key, generation: generation)
+            }
         }
     }
 
@@ -613,6 +643,9 @@ final class VoicePlaybackCoordinator: ObservableObject {
                       let player else {
                     return
                 }
+                await player.updateTime()
+                guard !Task.isCancelled, isCurrent(key: key, generation: generation),
+                      state.phase == .playing else { return }
                 state = .playback(
                     key: key,
                     phase: .playing,
@@ -627,15 +660,12 @@ final class VoicePlaybackCoordinator: ObservableObject {
         self.generation == generation && state.key == key
     }
 
-    private enum AudioSessionReleasePolicy {
-        case retry
-        case transferToExternalPlayback
+    private func tearDownCurrentPlayback() {
+        stopPlayer()
+        deactivateOwnedAudioSession()
     }
 
-    @discardableResult
-    private func tearDownCurrentPlayback(
-        releasePolicy: AudioSessionReleasePolicy = .retry
-    ) -> Bool {
+    private func stopPlayer() {
         loadTask?.cancel()
         loadTask = nil
         progressTask?.cancel()
@@ -644,63 +674,34 @@ final class VoicePlaybackCoordinator: ObservableObject {
         player?.stop()
         player = nil
         wasPlayingBeforeInterruption = false
-        switch releasePolicy {
-        case .retry:
-            deactivateOwnedAudioSession()
-            return true
-        case .transferToExternalPlayback:
-            return relinquishAudioSessionToExternalPlayback()
-        }
     }
 
-    private func activateOwnedAudioSession() throws {
+    private func deactivateOwnedAudioSession(
+        transferring: Bool = false,
+        completion: @escaping (Bool) -> Void = { _ in }
+    ) {
         cancelAudioSessionReleaseRetry()
+        if activationPending { player?.pause() }
+        activationPending = false
         audioSessionLeaseGeneration &+= 1
-        ownsAudioSession = true
-        try audioSession.activate()
-    }
-
-    private func relinquishAudioSessionToExternalPlayback() -> Bool {
-        audioSessionLeaseGeneration &+= 1
-        cancelAudioSessionReleaseRetry()
+        let request = audioSessionLeaseGeneration
         guard ownsAudioSession else {
-            audioSession.relinquish()
-            return true
+            if transferring { audioSession.relinquish() }
+            return completion(true)
         }
-        do {
-            try audioSession.deactivate()
-            audioSession.relinquish()
-            ownsAudioSession = false
-            return true
-        } catch {
-            scheduleAudioSessionReleaseRetry()
-            return false
-        }
-    }
-
-    private func deactivateOwnedAudioSession() {
-        guard ownsAudioSession else {
-            cancelAudioSessionReleaseRetry()
-            return
-        }
-        guard tryDeactivateOwnedAudioSession() == false else { return }
-        scheduleAudioSessionReleaseRetry()
-    }
-
-    private func tryDeactivateOwnedAudioSession() -> Bool {
-        do {
-            try audioSession.deactivate()
-            ownsAudioSession = false
-            cancelAudioSessionReleaseRetry()
-            return true
-        } catch {
-            return false
+        audioSession.deactivate { [weak self] released in
+            guard let self, request == self.audioSessionLeaseGeneration else { return completion(false) }
+            if released {
+                self.ownsAudioSession = false
+                if transferring { self.audioSession.relinquish() }
+            } else {
+                self.scheduleAudioSessionReleaseRetry(request: request)
+            }
+            completion(released)
         }
     }
 
-    private func scheduleAudioSessionReleaseRetry() {
-        guard ownsAudioSession, audioSessionReleaseRetryTask == nil else { return }
-        let leaseGeneration = audioSessionLeaseGeneration
+    private func scheduleAudioSessionReleaseRetry(request: UInt64) {
         audioSessionReleaseRetryTask = Task { @MainActor [weak self] in
             for delay in [100_000_000, 300_000_000, 900_000_000] as [UInt64] {
                 do {
@@ -708,20 +709,19 @@ final class VoicePlaybackCoordinator: ObservableObject {
                 } catch {
                     return
                 }
-                guard let self else { return }
-                guard self.audioSessionLeaseGeneration == leaseGeneration else {
-                    self.audioSessionReleaseRetryTask = nil
-                    return
+                guard let self, self.audioSessionLeaseGeneration == request else { return }
+                let released = await withCheckedContinuation { response in
+                    self.audioSession.deactivate { response.resume(returning: $0) }
                 }
-                guard self.ownsAudioSession else {
-                    self.audioSessionReleaseRetryTask = nil
-                    return
-                }
-                if self.tryDeactivateOwnedAudioSession() {
-                    return
+                guard self.audioSessionLeaseGeneration == request else { return }
+                if released {
+                    self.ownsAudioSession = false
+                    break
                 }
             }
-            self?.audioSessionReleaseRetryTask = nil
+            if self?.audioSessionLeaseGeneration == request {
+                self?.audioSessionReleaseRetryTask = nil
+            }
         }
     }
 

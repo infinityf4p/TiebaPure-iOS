@@ -2,7 +2,7 @@ import AVFoundation
 import XCTest
 @testable import TiebaPure
 
-@MainActor
+@AudioSessionActor
 final class VideoAudioSessionTests: XCTestCase {
     private let hostConfiguration = MediaAudioSessionConfiguration(
         category: .ambient,
@@ -10,10 +10,10 @@ final class VideoAudioSessionTests: XCTestCase {
         options: [.mixWithOthers]
     )
 
-    func testMoviePlaybackIgnoresSilentSwitchAndRestoresHostConfiguration() throws {
+    func testMoviePlaybackIgnoresSilentSwitchAndRestoresHostConfiguration() async throws {
         let backend = FakeMediaAudioSessionBackend(configuration: hostConfiguration)
         let coordinator = MediaAudioSessionCoordinator(backend: backend)
-        let lifecycle = VideoAudioSessionLifecycle(coordinator: coordinator)
+        let lifecycle = MediaAudioSessionHandle(owner: .video, coordinator: coordinator)
 
         try lifecycle.activate()
 
@@ -21,7 +21,7 @@ final class VideoAudioSessionTests: XCTestCase {
         XCTAssertEqual(backend.configuration, .moviePlayback)
         XCTAssertEqual(backend.activeCalls.map(\.active), [true])
 
-        lifecycle.deactivate()
+        lifecycle.release()
 
         XCTAssertFalse(lifecycle.hasActiveLease)
         XCTAssertEqual(backend.configuration, hostConfiguration)
@@ -29,13 +29,13 @@ final class VideoAudioSessionTests: XCTestCase {
         XCTAssertTrue(backend.activeCalls[1].options.contains(.notifyOthersOnDeactivation))
     }
 
-    func testActivationFailureRollsBackHostConfigurationBeforeRetry() throws {
+    func testActivationFailureRollsBackHostConfigurationBeforeRetry() async throws {
         let backend = FakeMediaAudioSessionBackend(
             configuration: hostConfiguration,
             activationFailuresRemaining: 1
         )
         let coordinator = MediaAudioSessionCoordinator(backend: backend)
-        let lifecycle = VideoAudioSessionLifecycle(coordinator: coordinator)
+        let lifecycle = MediaAudioSessionHandle(owner: .video, coordinator: coordinator)
 
         XCTAssertThrowsError(try lifecycle.activate())
         XCTAssertFalse(lifecycle.hasActiveLease)
@@ -47,17 +47,17 @@ final class VideoAudioSessionTests: XCTestCase {
         XCTAssertEqual(backend.configuration, .moviePlayback)
     }
 
-    func testLifecycleActivationAndExitReleaseAreIdempotent() throws {
+    func testLifecycleActivationAndExitReleaseAreIdempotent() async throws {
         let backend = FakeMediaAudioSessionBackend(configuration: hostConfiguration)
         let coordinator = MediaAudioSessionCoordinator(backend: backend)
-        let lifecycle = VideoAudioSessionLifecycle(coordinator: coordinator)
+        let lifecycle = MediaAudioSessionHandle(owner: .video, coordinator: coordinator)
 
         try lifecycle.activate()
         try lifecycle.activate()
         XCTAssertEqual(backend.activeCalls.map(\.active), [true])
 
-        lifecycle.deactivate()
-        lifecycle.deactivate()
+        lifecycle.release()
+        lifecycle.release()
         XCTAssertEqual(backend.activeCalls.map(\.active), [true, false])
         XCTAssertEqual(backend.configuration, hostConfiguration)
     }
@@ -68,11 +68,11 @@ final class VideoAudioSessionTests: XCTestCase {
             backend: backend,
             releaseRetryDelays: [1_000_000]
         )
-        let lifecycle = VideoAudioSessionLifecycle(coordinator: coordinator)
+        let lifecycle = MediaAudioSessionHandle(owner: .video, coordinator: coordinator)
         try lifecycle.activate()
         backend.failNextDeactivations(1)
 
-        lifecycle.deactivate()
+        lifecycle.release()
 
         XCTAssertFalse(lifecycle.hasActiveLease)
         try await waitUntil {
@@ -82,7 +82,7 @@ final class VideoAudioSessionTests: XCTestCase {
         XCTAssertEqual(backend.configurationCalls.filter { $0 == hostConfiguration }.count, 1)
     }
 
-    func testStaleVideoLeaseCannotDeactivateNewVoiceOwner() throws {
+    func testStaleVideoLeaseCannotDeactivateNewVoiceOwner() async throws {
         let backend = FakeMediaAudioSessionBackend(configuration: hostConfiguration)
         let coordinator = MediaAudioSessionCoordinator(backend: backend)
         let videoLease = try coordinator.acquire(
@@ -106,7 +106,7 @@ final class VideoAudioSessionTests: XCTestCase {
         XCTAssertEqual(backend.configurationCalls.filter { $0 == hostConfiguration }.count, 1)
     }
 
-    func testSameOwnerReacquisitionIssuesNewTokenAndMakesOldVideoLeaseStale() throws {
+    func testSameOwnerReacquisitionIssuesNewTokenAndMakesOldVideoLeaseStale() async throws {
         let backend = FakeMediaAudioSessionBackend(configuration: hostConfiguration)
         let coordinator = MediaAudioSessionCoordinator(backend: backend)
         let firstLease = try coordinator.acquire(
@@ -129,7 +129,7 @@ final class VideoAudioSessionTests: XCTestCase {
         XCTAssertEqual(backend.configuration, hostConfiguration)
     }
 
-    func testFailedOwnerHandoffKeepsPreviousLeaseCurrentUntilReleaseSucceeds() throws {
+    func testFailedOwnerHandoffKeepsPreviousLeaseCurrentUntilReleaseSucceeds() async throws {
         let backend = FakeMediaAudioSessionBackend(configuration: hostConfiguration)
         let coordinator = MediaAudioSessionCoordinator(
             backend: backend,
@@ -178,33 +178,33 @@ final class VideoAudioSessionTests: XCTestCase {
         XCTAssertEqual(backend.configuration, hostConfiguration)
     }
 
-    func testVideoAndVoiceControllersShareTokenizedProcessCoordinator() throws {
+    func testVideoAndVoiceControllersShareTokenizedProcessCoordinator() async throws {
         let backend = FakeMediaAudioSessionBackend(configuration: hostConfiguration)
         let coordinator = MediaAudioSessionCoordinator(backend: backend)
-        let video = VideoAudioSessionLifecycle(coordinator: coordinator)
-        let voice = SystemVoiceAudioSessionController(coordinator: coordinator)
+        let video = MediaAudioSessionHandle(owner: .video, coordinator: coordinator)
+        let voice = MediaAudioSessionHandle(owner: .voice, coordinator: coordinator)
 
         try video.activate()
         try voice.activate()
         XCTAssertEqual(backend.configuration, .voicePlayback)
 
-        video.deactivate()
+        video.release()
         XCTAssertEqual(backend.configuration, .voicePlayback)
 
-        try voice.deactivate()
+        XCTAssertTrue(voice.release())
         XCTAssertEqual(backend.configuration, hostConfiguration)
 
         try voice.activate()
         try video.activate()
         XCTAssertEqual(backend.configuration, .moviePlayback)
 
-        XCTAssertNoThrow(try voice.deactivate())
+        XCTAssertTrue(voice.release())
         XCTAssertEqual(backend.configuration, .moviePlayback)
-        video.deactivate()
+        video.release()
         XCTAssertEqual(backend.configuration, hostConfiguration)
     }
 
-    func testWaitingAndPlayingRequireSessionButPausedDoesNotReleaseByStatusAlone() {
+    func testWaitingAndPlayingRequireSessionButPausedDoesNotReleaseByStatusAlone() async {
         XCTAssertTrue(VideoAudioSessionPlaybackPolicy.requiresActiveSession(for: .playing))
         XCTAssertTrue(VideoAudioSessionPlaybackPolicy.requiresActiveSession(
             for: .waitingToPlayAtSpecifiedRate
@@ -212,7 +212,7 @@ final class VideoAudioSessionTests: XCTestCase {
         XCTAssertFalse(VideoAudioSessionPlaybackPolicy.requiresActiveSession(for: .paused))
     }
 
-    func testOnlyHeadphoneStyleRouteLossRequiresProtectivePause() {
+    func testOnlyHeadphoneStyleRouteLossRequiresProtectivePause() async {
         XCTAssertTrue(VideoAudioSessionPlaybackPolicy.shouldPauseForRouteChange(
             .oldDeviceUnavailable
         ))
@@ -222,7 +222,7 @@ final class VideoAudioSessionTests: XCTestCase {
 
     private func waitUntil(
         timeoutNanoseconds: UInt64 = 500_000_000,
-        condition: @escaping @MainActor () -> Bool
+        condition: @escaping @AudioSessionActor () -> Bool
     ) async throws {
         let deadline = DispatchTime.now().uptimeNanoseconds + timeoutNanoseconds
         while condition() == false {
@@ -235,10 +235,86 @@ final class VideoAudioSessionTests: XCTestCase {
 }
 
 @MainActor
+final class MediaAudioSessionCommandTests: XCTestCase {
+    private func finishCommands() async {
+        await withCheckedContinuation { continuation in
+            AudioSessionCommands.submit({}) { _ in continuation.resume() }
+        }
+    }
+
+    func testClosingBeforeVoiceHandoffCompletesCannotStartTheMovie() async {
+        let backend = await FakeMediaAudioSessionBackend(configuration: .voicePlayback)
+        let coordinator = await MediaAudioSessionCoordinator(backend: backend)
+        let session = MediaAudioSessionHandle(owner: .video, coordinator: coordinator)
+        let video = VideoAudioSessionLifecycle(session: session)
+        var release: ((Bool) -> Void)?
+        video.activate(afterReleasingVoice: { release = $0 }) { _ in
+            XCTFail("A dismissed movie cannot consume a late handoff")
+        }
+        video.deactivate()
+        XCTAssertNotNil(release)
+        release?(true)
+        await finishCommands()
+        let calls = await backend.activeCalls
+        XCTAssertTrue(calls.isEmpty)
+        XCTAssertFalse(video.hasActiveLease)
+    }
+
+    func testRapidCloseAndReopenPreservesOrderAndRunsOffMainThread() async {
+        let backend = await FakeMediaAudioSessionBackend(configuration: .voicePlayback)
+        let coordinator = await MediaAudioSessionCoordinator(backend: backend)
+        let session = MediaAudioSessionHandle(owner: .video, coordinator: coordinator)
+        let video = VideoAudioSessionLifecycle(session: session)
+        video.activate(afterReleasingVoice: { $0(true) }) { _ in
+            XCTFail("The old request cannot start playback")
+        }
+        video.deactivate()
+        var starts = 0
+        video.activate(afterReleasingVoice: { $0(true) }) { result in
+            if case .success = result { starts += 1 }
+        }
+        await finishCommands()
+        XCTAssertTrue(video.hasActiveLease)
+        XCTAssertEqual(starts, 1)
+        video.deactivate()
+        await finishCommands()
+        let calls = await backend.activeCalls
+        XCTAssertEqual(calls.map(\.active), [true, false, true, false])
+        XCTAssertFalse(calls.contains(where: \.onMainThread))
+        let restored = await backend.configuration
+        XCTAssertEqual(restored, .voicePlayback)
+    }
+
+    func testFailedHandoffAndActivationAllowRetry() async {
+        let backend = await FakeMediaAudioSessionBackend(configuration: .voicePlayback, activationFailuresRemaining: 1)
+        let coordinator = await MediaAudioSessionCoordinator(backend: backend)
+        let handle = MediaAudioSessionHandle(owner: .video, coordinator: coordinator)
+        let video = VideoAudioSessionLifecycle(session: handle)
+        var results: [Bool] = []
+        for ready in [false, true, true] {
+            video.activate(afterReleasingVoice: { $0(ready) }) { result in
+                switch result {
+                case .success: results.append(true)
+                case .failure: results.append(false)
+                }
+            }
+            await finishCommands()
+        }
+        XCTAssertEqual(results, [false, false, true])
+        XCTAssertTrue(video.hasActiveLease)
+        video.deactivate()
+        await finishCommands()
+        let calls = await backend.activeCalls
+        XCTAssertEqual(calls.map(\.active), [true, false, true, false])
+    }
+}
+
+@AudioSessionActor
 private final class FakeMediaAudioSessionBackend: MediaAudioSessionBackend {
     struct ActiveCall {
         let active: Bool
         let options: AVAudioSession.SetActiveOptions
+        let onMainThread = Thread.isMainThread
     }
 
     var configuration: MediaAudioSessionConfiguration

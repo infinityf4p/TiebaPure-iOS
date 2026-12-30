@@ -222,6 +222,98 @@ final class VoicePlaybackCoordinatorTests: XCTestCase {
         XCTAssertEqual(requestedKeys, [])
     }
 
+    func testPendingVoiceActivationCannotPlayAfterBackgroundOrVideoTakeover() async throws {
+        for takeover in [false, true] {
+            let loader = ControlledVoiceAudioLoader()
+            let factory = FakeVoiceAudioPlayerFactory()
+            let session = FakeVoiceAudioSessionController()
+            session.delaysActivation = true
+            let playback = makeCoordinator(loader: loader, playerFactory: factory, audioSession: session)
+            playback.toggle(md5: firstMD5)
+            try await waitForRequest(firstMD5, count: 1, loader: loader)
+            await loader.succeed(md5: firstMD5, data: Data([1]))
+            try await waitUntil { session.pendingActivation != nil }
+            let player = try XCTUnwrap(factory.players.first)
+            XCTAssertFalse(player.isPlaying)
+            if takeover {
+                playback.handleVideoPlaybackWillStart()
+            } else {
+                playback.handleApplicationDidEnterBackground()
+            }
+            session.finishActivation()
+            XCTAssertEqual(playback.state, .idle)
+            XCTAssertTrue(player.didStop)
+            XCTAssertFalse(player.isPlaying)
+            XCTAssertEqual(session.deactivationCount, 1)
+        }
+    }
+
+    func testPendingVoiceResumeCannotPlayAfterHeadphonesDisconnect() async throws {
+        let loader = ControlledVoiceAudioLoader()
+        let factory = FakeVoiceAudioPlayerFactory()
+        let session = FakeVoiceAudioSessionController()
+        let playback = makeCoordinator(loader: loader, playerFactory: factory, audioSession: session)
+        playback.toggle(md5: firstMD5)
+        try await waitForRequest(firstMD5, count: 1, loader: loader)
+        await loader.succeed(md5: firstMD5, data: Data([1]))
+        try await waitForPhase(.playing, key: firstMD5, coordinator: playback)
+        playback.toggle(md5: firstMD5)
+        session.delaysActivation = true
+        playback.toggle(md5: firstMD5)
+        XCTAssertNotNil(session.pendingActivation)
+        playback.handleRouteChange(reason: .oldDeviceUnavailable)
+        session.finishActivation()
+        XCTAssertEqual(playback.state.phase, .paused)
+        XCTAssertFalse(try XCTUnwrap(factory.players.first).isPlaying)
+    }
+
+    func testLatePlayerStartCannotResumeVoiceAfterBackgrounding() async throws {
+        let loader = ControlledVoiceAudioLoader()
+        let factory = FakeVoiceAudioPlayerFactory()
+        let session = FakeVoiceAudioSessionController()
+        let playback = makeCoordinator(loader: loader, playerFactory: factory, audioSession: session)
+        playback.toggle(md5: firstMD5)
+        try await waitForRequest(firstMD5, count: 1, loader: loader)
+        await loader.succeed(md5: firstMD5, data: Data([1]))
+        try await waitForPhase(.playing, key: firstMD5, coordinator: playback)
+        let player = try XCTUnwrap(factory.players.first)
+        playback.toggle(md5: firstMD5)
+        player.delaysStartCallback = true
+        playback.toggle(md5: firstMD5)
+        let started = try XCTUnwrap(player.pendingStart)
+        player.pendingStart = nil
+        XCTAssertTrue(player.isPlaying)
+        playback.handleApplicationDidEnterBackground()
+        started(.success(()))
+        XCTAssertEqual(playback.state.phase, .paused)
+        XCTAssertFalse(player.isPlaying)
+        XCTAssertEqual(session.deactivationCount, 2)
+        playback.handleApplicationWillEnterForeground()
+        player.delaysStartCallback = false
+        playback.toggle(md5: firstMD5)
+        XCTAssertEqual(playback.state.phase, .playing)
+        XCTAssertTrue(player.isPlaying)
+        playback.cancel()
+    }
+
+    func testInterruptedLoadReleasesOnceAndIgnoresPendingActivation() async throws {
+        let loader = ControlledVoiceAudioLoader()
+        let factory = FakeVoiceAudioPlayerFactory()
+        let session = FakeVoiceAudioSessionController()
+        session.delaysActivation = true
+        let playback = makeCoordinator(loader: loader, playerFactory: factory, audioSession: session)
+        playback.toggle(md5: firstMD5)
+        try await waitForRequest(firstMD5, count: 1, loader: loader)
+        await loader.succeed(md5: firstMD5, data: Data([1]))
+        try await waitUntil { session.pendingActivation != nil }
+        playback.handleInterruptionBegan()
+        session.finishActivation()
+        playback.handleInterruptionEnded(shouldResume: true)
+        XCTAssertEqual(playback.state, .idle)
+        XCTAssertFalse(try XCTUnwrap(factory.players.first).isPlaying)
+        XCTAssertEqual(session.deactivationCount, 1)
+    }
+
     func testBackgroundCancelsLoadingAndLateResponseCannotStartPlayback() async throws {
         let loader = ControlledVoiceAudioLoader()
         let playerFactory = FakeVoiceAudioPlayerFactory()
@@ -454,7 +546,9 @@ final class VoicePlaybackCoordinatorTests: XCTestCase {
         XCTAssertEqual(coordinator.state.phase, .paused)
         XCTAssertEqual(audioSession.deactivationCount, 1)
 
-        XCTAssertFalse(coordinator.handleVideoPlaybackWillStart())
+        var transferred: Bool?
+        coordinator.handleVideoPlaybackWillStart { transferred = $0 }
+        XCTAssertEqual(transferred, false)
         XCTAssertEqual(coordinator.state, .idle)
         XCTAssertEqual(audioSession.deactivationCount, 2)
         XCTAssertEqual(audioSession.relinquishCount, 0)
@@ -462,7 +556,8 @@ final class VoicePlaybackCoordinatorTests: XCTestCase {
         try await waitUntil {
             audioSession.deactivationCount == 3
         }
-        XCTAssertTrue(coordinator.handleVideoPlaybackWillStart())
+        coordinator.handleVideoPlaybackWillStart { transferred = $0 }
+        XCTAssertEqual(transferred, true)
         XCTAssertEqual(audioSession.deactivationCount, 3)
         XCTAssertEqual(audioSession.relinquishCount, 1)
     }
@@ -1127,10 +1222,19 @@ private final class FakeVoiceAudioPlayer: VoiceAudioPlayer {
         self.sourceData = sourceData
     }
 
-    func play() -> Bool {
+    var delaysStartCallback = false
+    var pendingStart: ((Result<Void, Error>) -> Void)?
+
+    func play(completion: @escaping (Result<Void, Error>) -> Void) {
         isPlaying = true
-        return true
+        if delaysStartCallback {
+            pendingStart = completion
+        } else {
+            completion(.success(()))
+        }
     }
+
+    func updateTime() async {}
 
     func pause() {
         isPlaying = false
@@ -1164,20 +1268,35 @@ private final class FakeVoiceAudioSessionController: VoiceAudioSessionControllin
         self.deactivationFailuresRemaining = deactivationFailuresRemaining
     }
 
-    func activate() throws {
-        activationCount += 1
-        if activationFailuresRemaining > 0 {
-            activationFailuresRemaining -= 1
-            throw FakeVoiceAudioSessionError.activationFailed
-        }
+    var delaysActivation = false
+    private(set) var pendingActivation: ((Result<Void, Error>) -> Void)?
+
+    func finishActivation() {
+        let pending = pendingActivation
+        pendingActivation = nil
+        pending?(.success(()))
     }
 
-    func deactivate() throws {
+    func activate(completion: @escaping (Result<Void, Error>) -> Void) {
+        activationCount += 1
+        if delaysActivation {
+            pendingActivation = completion
+            return
+        }
+        if activationFailuresRemaining > 0 {
+            activationFailuresRemaining -= 1
+            return completion(.failure(FakeVoiceAudioSessionError.activationFailed))
+        }
+        completion(.success(()))
+    }
+
+    func deactivate(completion: @escaping (Bool) -> Void) {
         deactivationCount += 1
         if deactivationFailuresRemaining > 0 {
             deactivationFailuresRemaining -= 1
-            throw FakeVoiceAudioSessionError.deactivationFailed
+            return completion(false)
         }
+        completion(true)
     }
 
     func relinquish() {
@@ -1191,5 +1310,4 @@ private final class FakeVoiceAudioSessionController: VoiceAudioSessionControllin
 
 private enum FakeVoiceAudioSessionError: Error {
     case activationFailed
-    case deactivationFailed
 }

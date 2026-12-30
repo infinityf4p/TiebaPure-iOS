@@ -496,7 +496,7 @@ private final class VideoPreviewController: UIViewController,
                 guard time > 0, time < item.duration.seconds else { return nil }
                 switch player.timeControlStatus {
                 case .playing: return "playing"
-                case .paused: return "paused"
+                case .paused: return "paused:\(time)"
                 default: return nil
                 }
             }
@@ -937,9 +937,7 @@ private final class VideoPreviewController: UIViewController,
         playbackObservers = [
             MainQueueObservation(.tiebaVoicePlaybackWillStart) { [weak self] in
                 guard let self else { return }
-                self.autoplayRequested = false
-                self.player.pause()
-                _ = self.audioSessionLifecycle.relinquishForExternalPlayback()
+                self.pauseAndDeactivateAudio()
             },
             MainQueueObservation(UIApplication.didEnterBackgroundNotification) { [weak self] in
                 self?.pauseAndDeactivateAudio()
@@ -970,7 +968,7 @@ private final class VideoPreviewController: UIViewController,
     private func handleTimeControlStatus(_ status: AVPlayer.TimeControlStatus) {
         guard didReleasePlayer == false else { return }
         if VideoAudioSessionPlaybackPolicy.requiresActiveSession(for: status) {
-            _ = activateAudioSessionIfNeeded()
+            activateAudioSessionIfNeeded()
         }
     }
 
@@ -1026,32 +1024,37 @@ private final class VideoPreviewController: UIViewController,
             audioSessionLifecycle.deactivate()
             return
         }
-        guard activateAudioSessionIfNeeded() else { return }
-        autoplayRequested = false
-        player.play()
+        activateAudioSessionIfNeeded()
     }
 
-    @discardableResult
-    private func activateAudioSessionIfNeeded() -> Bool {
-        guard didReleasePlayer == false,
-              dismissalLifecycle.dismissalStarted == false,
+    private func activateAudioSessionIfNeeded() {
+        guard !didReleasePlayer, !dismissalLifecycle.dismissalStarted,
               UIApplication.shared.applicationState == .active,
-              player.currentItem != nil else {
-            player.pause()
-            audioSessionLifecycle.deactivate()
-            return false
+              let item = player.currentItem else {
+            pauseAndDeactivateAudio()
+            return
         }
-        guard audioSessionLifecycle.hasActiveLease == false else { return true }
-        guard VoicePlaybackCoordinator.shared.handleVideoPlaybackWillStart() else {
-            showPlaybackFailure(message: "无法切换视频声音\n请稍后重试")
-            return false
-        }
-        do {
-            try audioSessionLifecycle.activate()
-            return true
-        } catch {
-            showPlaybackFailure(message: "无法启用视频声音\n请稍后重试")
-            return false
+        audioSessionLifecycle.activate(
+            afterReleasingVoice: VoicePlaybackCoordinator.shared.handleVideoPlaybackWillStart
+        ) { [weak self] result in
+            guard let self, !self.didReleasePlayer, !self.dismissalLifecycle.dismissalStarted,
+                  self.player.currentItem === item, !self.hasPlaybackFailure else { return }
+            guard UIApplication.shared.applicationState == .active else {
+                self.pauseAndDeactivateAudio()
+                return
+            }
+            switch result {
+            case .failure(VideoAudioSessionLifecycle.ActivationError.voiceReleaseFailed):
+                self.showPlaybackFailure(message: "无法切换视频声音\n请稍后重试")
+            case .failure:
+                self.showPlaybackFailure(message: "无法启用视频声音\n请稍后重试")
+            case .success:
+                // AVKit may already be playing after a manual tap. Only a
+                // still-pending autoplay request should initiate playback.
+                guard self.didFinishPresentation, self.autoplayRequested else { return }
+                self.autoplayRequested = false
+                self.player.play()
+            }
         }
     }
 

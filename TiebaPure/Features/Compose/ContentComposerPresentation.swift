@@ -9,8 +9,6 @@ final class ContentComposerRoute: ObservableObject, Identifiable, Equatable {
     let target: ContentSubmissionTarget
     let editor = ContentComposerEditor()
     @Published var draftLoadState: ContentComposerDraftLoadState = .loading
-    @Published var showsRiskConfirmation = false
-    @Published var showsDamagedDraftDeletionConfirmation = false
     var draft: ContentDraft?
 #if DEBUG
     var fixtureDraftLoadAttempts = 0
@@ -118,6 +116,10 @@ struct ContentComposerPresentation: View {
 
     let account: Account
     @ObservedObject var route: ContentComposerRoute
+    // SwiftUI writes the alert binding while dismissing it. Keep visibility
+    // in the sheet, and recheck consent if a fold recreates that sheet.
+    @State private var showsRiskConfirmation = false
+    @State private var showsDamagedDraftDeletionConfirmation = false
     private var target: ContentSubmissionTarget { route.target }
     let onDismiss: () -> Void
     var onSent: (ContentSubmissionReceipt) -> Void = { _ in }
@@ -176,10 +178,17 @@ struct ContentComposerPresentation: View {
                 )
             }
         }
-        .task(id: route.draftLoadState == .loading) {
-            if route.draftLoadState == .loading { await loadDraft() }
+        .task(id: route.draftLoadState) {
+            switch route.draftLoadState {
+            case .loading:
+                await loadDraft()
+            case .loaded, .temporary:
+                showsRiskConfirmation = !ContentSubmissionRiskPolicy.hasAcknowledged()
+            case .unavailable, .damaged, .deletingDamaged, .damagedDeleteFailed:
+                break
+            }
         }
-        .alert("实验性发布功能", isPresented: $route.showsRiskConfirmation) {
+        .alert("实验性发布功能", isPresented: $showsRiskConfirmation) {
             Button("取消", role: .cancel) {
                 close()
             }
@@ -191,7 +200,7 @@ struct ContentComposerPresentation: View {
         }
         .confirmationDialog(
             "删除损坏草稿？",
-            isPresented: $route.showsDamagedDraftDeletionConfirmation,
+            isPresented: $showsDamagedDraftDeletionConfirmation,
             titleVisibility: .visible
         ) {
             Button("删除草稿并继续", role: .destructive) {
@@ -224,7 +233,6 @@ struct ContentComposerPresentation: View {
         Button("临时编辑，不保存草稿") {
             route.draft = nil
             route.draftLoadState = .temporary
-            presentRiskConfirmationIfNeeded()
         }
         .accessibilityIdentifier("content-composer-temporary-edit")
         .minTouchTarget()
@@ -250,7 +258,7 @@ struct ContentComposerPresentation: View {
                 : damage.userFacingMessage,
             actionTitle: deletionFailed ? "重试删除" : "删除草稿并继续",
             action: {
-                route.showsDamagedDraftDeletionConfirmation = true
+                showsDamagedDraftDeletionConfirmation = true
             }
         )
         .accessibilityIdentifier(
@@ -274,14 +282,8 @@ struct ContentComposerPresentation: View {
             accountID: account.id,
             target: target
         )
-        guard !Task.isCancelled, route.finishDraftLoad(outcome) else { return }
-        presentRiskConfirmationIfNeeded()
-    }
-
-    private func presentRiskConfirmationIfNeeded() {
-        if ContentSubmissionRiskPolicy.hasAcknowledged() == false {
-            route.showsRiskConfirmation = true
-        }
+        guard !Task.isCancelled else { return }
+        route.finishDraftLoad(outcome)
     }
 
     private func retryDraftLoad() {
@@ -311,9 +313,6 @@ struct ContentComposerPresentation: View {
                 damage: damage,
                 succeeded: didDelete
             )
-            if didDelete {
-                presentRiskConfirmationIfNeeded()
-            }
         }
     }
 

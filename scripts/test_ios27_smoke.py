@@ -565,6 +565,25 @@ class SimulatorTests(unittest.TestCase):
             driver.verify_captures.assert_not_called()
             self.assertEqual(dispose.call_count, 2)
 
+    def test_phone_batches_keep_all_selectors_and_share_one_timeout(self):
+        batches = ci.phone_batches()
+        self.assertGreater(len(batches), 1)
+        self.assertEqual([case for batch in batches for case in batch], ci.phone_cases())
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(ci.os.environ, {"RUNNER_TEMP": "tmp"}), \
+                patch.object(ci, "wait_for_host"), patch.object(ci.subprocess, "run") as run, \
+                patch.object(ci, "read", return_value="{}"), patch.object(ci, "verify_cases", return_value=1), \
+                patch.object(ci, "new_device", return_value=("one", None)), patch.object(ci, "dispose") as dispose, \
+                patch.object(ci.time, "monotonic", side_effect=[100, 105, 2801]), redirect_stdout(StringIO()):
+            folder = Path(tmp)
+            (folder / "TiebaPure.xctestrun").touch()
+            with self.assertRaisesRegex(RuntimeError, "iPhone test plan timed out"):
+                ci.exercise(ci.PHONE, ci.RUNTIME, folder)
+            calls = [call for call in run.call_args_list if call.args[0][0] == "xcodebuild"]
+            self.assertEqual(len(calls), 1)
+            self.assertEqual(calls[0].kwargs["timeout"], 2695)
+            self.assertTrue(calls[0].kwargs["check"])
+            dispose.assert_called_once_with("one")
+
     def test_scenarios_requiring_the_duo_driver_are_included(self):
         # A normal phone skips Duo-only tests, so missing a selector here
         # would leave the scenario untested on both devices.
