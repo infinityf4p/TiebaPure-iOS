@@ -4410,6 +4410,38 @@ final class TiebaPureUITests: XCTestCase {
         XCTAssertTrue(app.descendants(matching: .any)["thread-subpost-metadata"].exists)
     }
 
+    func testDraggingFromReplyAvatarScrollsWithoutOpeningProfile() throws {
+        let app = launchApp(scenario: "unnumberedSubposts", account: "loggedIn", disableAnimations: false)
+        openFirstThread(in: app)
+        XCTAssertTrue(waitForElement(named: "查看全部35条回复", in: app, maxSwipes: 12))
+        app.buttons["查看全部35条回复"].firstMatch.tap()
+        let done = app.buttons["thread-subpost-done"]
+        XCTAssertTrue(waitForHittable(done, expected: true, timeout: 8))
+
+        // Start over a visible author, not the gap between rows. A plain
+        // button can otherwise follow the finger and treat release as a tap.
+        let first = app.buttons["thread-subpost-like-button-3999"]
+        let before = try XCTUnwrap(waitForStableFrame(of: first, consecutiveSamples: 3))
+        let bounds = app.frame
+        let authors = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "thread-user-button-"))
+        let frame = try XCTUnwrap(authors.allElementsBoundByAccessibilityElement.map(\.frame).first {
+            $0.midY > bounds.midY && $0.maxY < bounds.maxY - 60 && $0.width > 34
+        })
+        let drag = app.coordinate(withNormalizedOffset: .zero).withOffset(
+            CGVector(dx: frame.minX - bounds.minX + 17, dy: frame.midY - bounds.minY)
+        )
+        drag.press(
+            forDuration: 0.1, thenDragTo: drag.withOffset(CGVector(dx: 0, dy: -200)),
+            withVelocity: 410, thenHoldForDuration: 0.22
+        )
+        XCTAssertFalse(app.descendants(matching: .any)["user-profile-screen"].exists)
+        let after = try XCTUnwrap(waitForStableFrame(of: first, consecutiveSamples: 3))
+        XCTAssertLessThan(after.minY, before.minY - 100)
+        XCTAssertTrue(done.isHittable)
+        done.tap()
+        XCTAssertTrue(done.waitForNonExistence(timeout: 6))
+    }
+
     func testNestedRepliesWithoutFloorNumbersScrollPastFirst29ToLastChild() {
         let app = launchApp(scenario: "unnumberedSubposts", account: "loggedIn")
         openFirstThread(in: app)

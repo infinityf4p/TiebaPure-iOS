@@ -91,6 +91,7 @@ private extension EnvironmentValues {
 }
 
 private struct SubpostSheetScrollTelemetryAction {
+    var isDragging = false
     let onAtTopChange: (Bool) -> Void
     let onPanChange: (LegacyScrollPanEvent) -> Void
 }
@@ -105,6 +106,16 @@ private extension EnvironmentValues {
     var subpostSheetScrollTelemetryAction: SubpostSheetScrollTelemetryAction {
         get { self[SubpostSheetScrollTelemetryActionKey.self] }
         set { self[SubpostSheetScrollTelemetryActionKey.self] = newValue }
+    }
+}
+
+/// The row follows the finger during a scroll. Suppress accidental button
+/// actions inside it while keeping the enclosing scroll view interactive.
+struct SubpostSheetRowInteraction: ViewModifier {
+    @Environment(\.subpostSheetScrollTelemetryAction) private var interaction
+
+    func body(content: Content) -> some View {
+        content.disabled(interaction.isDragging)
     }
 }
 
@@ -226,6 +237,7 @@ struct SubpostSheetInteractiveDismissSurface<Content: View>: View {
                 .environment(
                     \.subpostSheetScrollTelemetryAction,
                     SubpostSheetScrollTelemetryAction(
+                        isDragging: dismissGestureIsActive,
                         onAtTopChange: { isContentAtTop = $0 },
                         onPanChange: { event in
                             handleLegacyScrollPan(

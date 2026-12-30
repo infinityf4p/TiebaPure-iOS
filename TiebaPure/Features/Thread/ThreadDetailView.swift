@@ -2943,6 +2943,7 @@ private struct SubpostListSheet: View {
                                 .frame(height: 24)
                                 .accessibilityHidden(true)
                         }
+                        .modifier(SubpostSheetRowInteraction())
                         .readableWidth()
                     }
                     .subpostSheetScrollTelemetry()
