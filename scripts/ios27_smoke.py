@@ -226,6 +226,22 @@ def dispose(device):
                 return False
 
 
+def requested_runtime(model):
+    if model == PHONE:
+        return RUNTIME
+    version = os.getenv("DUO_RUNTIME", "27.2")
+    if version == "auto":
+        # runner-images#15553. On this image only 1 of 12 Duo 27.2
+        # jobs reached XCTest. Keep the dedicated Duo run on 27.2.
+        if os.getenv("ImageVersion") == "20261216.0451.1":
+            print("::notice::Using iOS 27.1 for Duo on image 20261216.0451.1 (runner-images#15553)")
+            version = "27.1"
+        else:
+            version = "27.2"
+    require(version in ("27.1", "27.2"), "Unsupported simulator runtime")
+    return "com.apple.CoreSimulator.SimRuntime.iOS-" + version.replace(".", "-")
+
+
 def runtime_for(state, model, runtime=RUNTIME):
     # iOS 27.2 ships a second runtime dedicated to the inner and cover displays.
     available = [r for r in state["runtimes"] if r["isAvailable"] and
@@ -357,6 +373,7 @@ def phone_cases():
     return [
         "TiebaPureTests/HomeNavigationTests",
         ui + "testHomeReselectAtTopRefreshesOnlyAfterReturningFromAnotherTab",
+        ui + "testSwitchingToHomeDoesNotTriggerReselectRefresh",
         ui + "testForegroundBackgroundKeepsFixtureContent",
         ui + "testForegroundKeepsTheHotCategoryUntilManualRefresh",
         ui + "testHomeTabReselectWithNormalAnimations",
@@ -374,6 +391,10 @@ def phone_cases():
         ui + "testReplyActionsFitAboveKeyboardAtLargestTextSize",
         ui + "testForumInputCanDismissTheKeyboardWithoutEnteringTheForum",
         ui + "testScrollingThreadRecordsAndRestoresReadingPosition",
+        ui + "testSavedReadingBannerExpiresWithoutReturningToTop",
+        ui + "testSavedReadingBannerExpiresAtEndOfThread",
+        ui + "testSavedReadingBannerFitsLargestTextAndReturnsToTop",
+        ui + "testSavedReadingBannerClearsReplyBarAndHidesOnScroll",
         ui + "testDeepReplyLinksLandOnTheRequestedFloorWithoutSwiping",
         ui + "testForumThreadUserProfileRightSwipeNeverSkipsThread",
         ui + "testRepeatedUserProfileRightSwipesNeverSkipTheThread",
@@ -407,7 +428,9 @@ def exercise(model, runtime, folder):
             if driver:
                 driver.run(command, deadline)
             else:
-                subprocess.run(command, check=True, timeout=2100)
+                # Include the cold install and the timed reading checks
+                # without charging simulator startup against XCTest.
+                subprocess.run(command, check=True, timeout=2700)
             report = read("xcrun", "xcresulttool", "get", "test-results", "tests", "--path", results)
             count += verify_cases(json.loads(report), cases)
         if driver:
@@ -458,9 +481,7 @@ def main():
     if model == DUO:
         RESULTS.mkdir(parents=True, exist_ok=True)
     print(read("xcodebuild", "-version"))
-    version = os.environ.get("DUO_RUNTIME", "27.2") if model == DUO else "27.2"
-    require(version in ("27.1", "27.2"), "Unsupported simulator runtime")
-    target = "com.apple.CoreSimulator.SimRuntime.iOS-" + version.replace(".", "-")
+    target = requested_runtime(model)
     runtime = runtime_for(json.loads(sim("list", "runtimes", "-j", timeout=180)), model, target)
     print("Using", runtime, model)
     with tempfile.TemporaryDirectory(prefix="tieba-ios27-") as tmp:

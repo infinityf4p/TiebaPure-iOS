@@ -2954,13 +2954,40 @@ final class TiebaPureUITests: XCTestCase {
         XCTAssertFalse(banner.exists)
     }
 
-    func testScrollingThreadRecordsAndRestoresReadingPosition() {
+    func testSavedReadingBannerFitsLargestTextAndReturnsToTop() {
+        let app = launchApp(
+            scenario: "imageGesture",
+            additionalArguments: [
+                "UITEST_SEED_LOCAL_THREAD_LIBRARY",
+                "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"
+            ]
+        )
+        openFirstThread(in: app)
+        let banner = app.otherElements["restored-reading-banner"]
+        XCTAssertTrue(banner.waitForExistence(timeout: 8))
+        XCTAssertEqual(banner.value as? String, "2楼")
+        let button = app.buttons["restored-reading-return-top"]
+        XCTAssertEqual(button.label, "回到顶部")
+        assertMinimumTapTarget(button)
+        XCTAssertTrue(app.frame.insetBy(dx: -1, dy: -1).contains(banner.frame))
+        XCTAssertTrue(button.isHittable)
+        attachScreenshot(named: "fixture-reading-banner-largest")
+        let author = app.buttons.matching(identifier: "thread-user-button-2").firstMatch
+        XCTAssertTrue(author.isHittable)
+        XCTAssertLessThanOrEqual(author.frame.maxY, banner.frame.minY, "提示不应遮住目标回复的作者")
+        button.tap()
+        XCTAssertTrue(banner.waitForNonExistence(timeout: 5))
+        let main = app.descendants(matching: .any).matching(identifier: "thread-main-text").firstMatch
+        XCTAssertTrue(waitForHittable(main, expected: true, timeout: 8))
+    }
+
+    private func reopenThreadAfterScrolling(_ swipes: Int) -> (XCUIApplication, XCUIElement) {
         let app = launchApp(scenario: "readingPosition")
         openFirstThread(in: app)
 
         let scrollView = app.scrollViews["thread-detail-scroll-view"]
         XCTAssertTrue(scrollView.waitForExistence(timeout: 8))
-        for _ in 0..<5 {
+        for _ in 0..<swipes {
             scrollView.swipeUp(velocity: .fast)
         }
 
@@ -2975,12 +3002,78 @@ final class TiebaPureUITests: XCTestCase {
             restoredBanner.waitForExistence(timeout: 8),
             "实际滚动后再次进入同帖时应恢复最近阅读位置"
         )
+        return (app, restoredBanner)
+    }
+
+    func testSavedReadingBannerExpiresWithoutReturningToTop() throws {
+        let (app, banner) = reopenThreadAfterScrolling(2)
+        let floorText = try XCTUnwrap(banner.value as? String)
+        let floor = try XCTUnwrap(Int(floorText.prefix(while: \.isNumber)))
+        XCTAssertGreaterThan(floor, 1)
+        assertReadingPositionAfterTimeout(app, banner: banner, postID: 4_000 + floor - 2, sample: "regular")
+    }
+
+    func testSavedReadingBannerClearsReplyBarAndHidesOnScroll() {
+        let app = launchApp(
+            scenario: "imageGesture",
+            account: "loggedIn",
+            additionalArguments: ["UITEST_SEED_LOCAL_THREAD_LIBRARY", "UITEST_RESET_CONTENT_SUBMISSION"]
+        )
+        openFirstThread(in: app)
+        let banner = app.otherElements["restored-reading-banner"]
+        let entry = app.buttons["thread-compose-reply-button"]
+        XCTAssertTrue(banner.waitForExistence(timeout: 8))
+        XCTAssertTrue(entry.isHittable)
+        XCTAssertLessThanOrEqual(banner.frame.maxY, entry.frame.minY, "提示不能挡住回复按钮")
+        attachScreenshot(named: "fixture-reading-banner-reply")
+        app.scrollViews["thread-detail-scroll-view"].swipeDown()
+        XCTAssertTrue(banner.waitForNonExistence(timeout: 3))
+        XCTAssertTrue(entry.isHittable)
+    }
+
+    func testSavedReadingBannerExpiresAtEndOfThread() {
+        let app = launchApp(
+            scenario: "imageGesture",
+            additionalArguments: ["UITEST_SEED_LOCAL_THREAD_LIBRARY"]
+        )
+        openFirstThread(in: app)
+        let banner = app.otherElements["restored-reading-banner"]
+        XCTAssertTrue(banner.waitForExistence(timeout: 8))
+        XCTAssertEqual(banner.value as? String, "2楼")
+        assertReadingPositionAfterTimeout(app, banner: banner, postID: 2002, sample: "last")
+    }
+
+    private func assertReadingPositionAfterTimeout(
+        _ app: XCUIApplication, banner: XCUIElement, postID: Int, sample: String,
+        file: StaticString = #filePath, line: UInt = #line
+    ) {
+        // Track the same row. The first accessible text can change as the
+        // lazy stack mounts rows outside the visible portion of a thread.
+        let button = app.buttons["restored-reading-return-top"]
+        assertMinimumTapTarget(button, file: file, line: line)
+        XCTAssertTrue(button.isHittable, file: file, line: line)
+        let bannerTop = banner.frame.minY
+        let header = app.descendants(matching: .any)["thread-like-button-\(postID)"]
+        XCTAssertTrue(waitForHittable(header, expected: true, timeout: 5), file: file, line: line)
+        let restoredMinY = header.frame.minY
+        XCTAssertLessThanOrEqual(header.frame.maxY, bannerTop, "提示不应盖住目标楼层", file: file, line: line)
+        attachScreenshot(named: "fixture-reading-banner-\(sample)")
+        XCTAssertTrue(banner.waitForNonExistence(timeout: 13), file: file, line: line)
+        XCTAssertFalse(button.exists, file: file, line: line)
+        XCTAssertTrue(header.isHittable, file: file, line: line)
+        attachScreenshot(named: "fixture-reading-hidden-\(sample)")
+        XCTAssertEqual(header.frame.minY, restoredMinY, accuracy: 4, file: file, line: line)
+    }
+
+    func testScrollingThreadRecordsAndRestoresReadingPosition() {
+        let (app, restoredBanner) = reopenThreadAfterScrolling(5)
         XCTAssertFalse(
             (restoredBanner.value as? String)?.isEmpty ?? true,
             "恢复提示必须携带已保存的具体楼层"
         )
         let returnToTop = app.buttons["restored-reading-return-top"]
         XCTAssertTrue(returnToTop.isHittable)
+        assertMinimumTapTarget(returnToTop)
         returnToTop.tap()
         XCTAssertTrue(restoredBanner.waitForNonExistence(timeout: 5))
         let post = app.descendants(matching: .any).matching(identifier: "thread-main-text").firstMatch
@@ -3500,6 +3593,23 @@ final class TiebaPureUITests: XCTestCase {
         XCTAssertFalse(app.navigationBars["首页"].exists)
     }
 
+    private func assertProfileSwipeReturnsToThread(
+        _ profile: XCUIElement, in app: XCUIApplication, iteration: Int,
+        file: StaticString = #filePath, line: UInt = #line
+    ) {
+        // A single accessibility snapshot can take over five seconds on
+        // a busy simulator. Wait for both route markers after ONE gesture.
+        XCTAssertTrue(
+            profile.waitForNonExistence(timeout: 15),
+            "第\(iteration + 1)次返回时用户主页没有关闭", file: file, line: line
+        )
+        let favorite = app.buttons["thread-favorite-button"]
+        XCTAssertTrue(
+            waitForHittable(favorite, expected: true, timeout: 12),
+            "第\(iteration + 1)次返回后应仍在可操作的帖子详情页", file: file, line: line
+        )
+    }
+
     func testRepeatedUserProfileRightSwipesNeverSkipTheThread() {
         let app = launchApp()
         openFirstThread(in: app)
@@ -3513,19 +3623,7 @@ final class TiebaPureUITests: XCTestCase {
             XCTAssertTrue(profileScreen.waitForExistence(timeout: 8))
             middleSwipeRight(in: app)
 
-            let profileDismissed = XCTNSPredicateExpectation(
-                predicate: NSPredicate(format: "exists == false"),
-                object: profileScreen
-            )
-            XCTAssertEqual(
-                XCTWaiter.wait(for: [profileDismissed], timeout: 5),
-                .completed,
-                "第\(iteration + 1)次返回时用户主页没有关闭"
-            )
-            XCTAssertTrue(
-                app.descendants(matching: .any)["thread-favorite-button"].waitForExistence(timeout: 5),
-                "第\(iteration + 1)次返回越过帖子直接回到了首页"
-            )
+            assertProfileSwipeReturnsToThread(profileScreen, in: app, iteration: iteration)
             XCTAssertFalse(app.navigationBars["首页"].exists)
         }
     }
@@ -3671,19 +3769,7 @@ final class TiebaPureUITests: XCTestCase {
             XCTAssertTrue(profileScreen.waitForExistence(timeout: 8))
             middleSwipeRight(in: app)
 
-            let profileDismissed = XCTNSPredicateExpectation(
-                predicate: NSPredicate(format: "exists == false"),
-                object: profileScreen
-            )
-            XCTAssertEqual(
-                XCTWaiter.wait(for: [profileDismissed], timeout: 5),
-                .completed,
-                "第\(iteration + 1)次从用户主页返回时，用户主页没有关闭"
-            )
-            XCTAssertTrue(
-                app.buttons["thread-favorite-button"].waitForExistence(timeout: 5),
-                "第\(iteration + 1)次从用户主页返回越过了帖子详情，直接落到贴吧列表"
-            )
+            assertProfileSwipeReturnsToThread(profileScreen, in: app, iteration: iteration)
         }
 
         middleSwipeRight(in: app)
@@ -6886,14 +6972,20 @@ final class TiebaPureUITests: XCTestCase {
     }
 
     func testSwitchingToHomeDoesNotTriggerReselectRefresh() {
-        let app = launchApp()
-        XCTAssertTrue(threadRows(in: app).firstMatch.waitForExistence(timeout: 8))
-        rootTab("进吧", in: app).tap()
-        XCTAssertTrue(app.navigationBars["进吧"].waitForExistence(timeout: 8))
-
-        rootTab("首页", in: app).tap()
-        XCTAssertTrue(threadRows(in: app).firstMatch.waitForExistence(timeout: 8))
-        XCTAssertFalse(app.descendants(matching: .any)["home-refresh-animation"].exists)
+        let app = launchApp(scenario: "refreshUpdate", account: "loggedIn", disableAnimations: false)
+        let original = app.buttons["确定性主帖：回复筛选与媒体布局"]
+        XCTAssertTrue(original.waitForExistence(timeout: 30))
+        for _ in 0..<3 {
+            // One tap per switch, including the first interaction after launch.
+            rootTab("进吧", in: app).tap()
+            XCTAssertTrue(app.navigationBars["进吧"].waitForExistence(timeout: 8))
+            XCTAssertTrue(app.buttons.matching(identifier: "forum-hub-forum-row").firstMatch.waitForExistence(timeout: 8))
+            rootTab("首页", in: app).tap()
+            XCTAssertTrue(original.waitForExistence(timeout: 8))
+            XCTAssertTrue(original.isHittable)
+            XCTAssertFalse(app.descendants(matching: .any)["home-refresh-animation"].exists)
+            XCTAssertFalse(app.buttons["下拉刷新已更新"].exists)
+        }
     }
 
     func testIPadTabBarBlankSpaceDoesNotSelectOrRefreshHome() throws {
@@ -7489,9 +7581,14 @@ final class TiebaPureUITests: XCTestCase {
     }
 
     private func openFirstFollowedForum(in app: XCUIApplication) {
-        rootTab("进吧", in: app).tap()
+        XCTAssertTrue(threadRows(in: app).firstMatch.waitForExistence(timeout: 30), "启动后首页未完成加载")
+        let hub = rootTab("进吧", in: app)
+        XCTAssertNotNil(waitForStableFrame(of: hub, consecutiveSamples: 3), "进吧标签尚未完成布局")
+        XCTAssertTrue(waitForHittable(hub, expected: true, timeout: 8), "进吧标签不可点击")
+        hub.tap()
+        XCTAssertTrue(app.textFields["输入吧名"].waitForExistence(timeout: 12), "点进吧后未进入吧列表")
         let forumRow = app.buttons.matching(identifier: "forum-hub-forum-row").firstMatch
-        XCTAssertTrue(forumRow.waitForExistence(timeout: 8))
+        XCTAssertTrue(forumRow.waitForExistence(timeout: 12), "已进入进吧页，但未显示关注的吧")
         XCTAssertTrue(waitForHittable(forumRow, expected: true, timeout: 5))
         forumRow.tap()
         XCTAssertTrue(app.navigationBars["测试吧"].waitForExistence(timeout: 8))
@@ -7540,11 +7637,12 @@ final class TiebaPureUITests: XCTestCase {
         let firstOpenArea = app.descendants(matching: .any).matching(identifier: "thread-open-area").firstMatch
         XCTAssertTrue(firstOpenArea.waitForExistence(timeout: 45))
         firstOpenArea.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.2)).tap()
-        if app.buttons["更多"].waitForExistence(timeout: 5) == false, firstOpenArea.exists {
-            firstOpenArea.tap()
-        }
-        let didOpenDetail = app.buttons["更多"].waitForExistence(timeout: 8)
-        XCTAssertTrue(didOpenDetail)
+        // Don't spend a second polling cycle on an already visible detail.
+        // The return-to-top banner is already counting down at this point.
+        let more = app.buttons["更多"]
+        if more.waitForExistence(timeout: 5) { return }
+        if firstOpenArea.exists { firstOpenArea.tap() }
+        XCTAssertTrue(more.waitForExistence(timeout: 8))
     }
 
     private func visibleThreadAuthorButton(in app: XCUIApplication) -> XCUIElement {

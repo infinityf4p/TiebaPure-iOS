@@ -100,6 +100,7 @@ jobs:
             -only-testing:TiebaPureUITests/TiebaPureUITests/testForegroundBackgroundKeepsFixtureContent \
             -only-testing:TiebaPureUITests/TiebaPureUITests/testForegroundKeepsTheHotCategoryUntilManualRefresh \
             -only-testing:TiebaPureUITests/TiebaPureUITests/testHomeTabReselectWithNormalAnimations \
+            -only-testing:TiebaPureUITests/TiebaPureUITests/testSwitchingToHomeDoesNotTriggerReselectRefresh \
             -only-testing:TiebaPureUITests/TiebaPureUITests/testScrollingThreadRecordsAndRestoresReadingPosition \
             -only-testing:TiebaPureUITests/TiebaPureUITests/testHomeTabReselectFromDetailOnlyReturnsToFeed \
             -only-testing:TiebaPureUITests/TiebaPureUITests/testHomeTabReselectFromSearchOnlyReturnsToFeed \
@@ -221,6 +222,7 @@ jobs:
     env:
       DEVELOPER_DIR: /Applications/Xcode_27.3.app/Contents/Developer
       ALLOW_DUO_HANDOFF: "1"
+      DUO_RUNTIME: ${{ inputs.check == 'candidate' && 'auto' || '27.2' }}
     steps: &duo-checks
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -241,7 +243,7 @@ jobs:
           retention-days: 3
 
   # A failed CoreSimulator migration can stall the whole VM. Transfer only
-  # a suite which never started to the other installed Duo runtime (27.1).
+  # a suite which never started to a fresh VM with the 27.1 runtime.
   # A build error or failed assertion stays red.
   duo-fresh-host:
     needs: duo

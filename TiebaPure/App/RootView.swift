@@ -359,13 +359,16 @@ private struct MainTabView: View {
     }
 
     private var tabSelection: Binding<RootTab> {
-        Binding(
+        // The delegate already handles reselection on older systems. Keep
+        // SwiftUI's original binding and transaction for ordinary tab changes.
+        guard #available(iOS 27.0, *) else { return $selectedTab }
+        return Binding(
             get: { selectedTab },
-            set: { newValue in
-                if #available(iOS 27.0, *), selectedTab == .home, newValue == .home {
+            set: { newValue, transaction in
+                if selectedTab == .home, newValue == .home {
                     homeRefreshToken += 1
                 } else {
-                    selectedTab = newValue
+                    $selectedTab.transaction(transaction).wrappedValue = newValue
                 }
             }
         )

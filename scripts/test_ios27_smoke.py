@@ -11,6 +11,26 @@ import ios27_smoke as ci
 
 
 class SimulatorTests(unittest.TestCase):
+    def test_only_candidates_on_the_affected_image_prefer_the_earlier_duo_runtime(self):
+        earlier = "com.apple.CoreSimulator.SimRuntime.iOS-27-1"
+        with patch.dict(ci.os.environ, {"DUO_RUNTIME": "auto"}, clear=True):
+            self.assertEqual(ci.requested_runtime(ci.DUO), ci.RUNTIME)
+            ci.os.environ["ImageVersion"] = "20261216.0451.1"
+            with redirect_stdout(StringIO()) as output:
+                self.assertEqual(ci.requested_runtime(ci.DUO), earlier)
+            self.assertIn("27.1", output.getvalue())
+            self.assertEqual(ci.requested_runtime(ci.PHONE), ci.RUNTIME)
+            ci.os.environ["DUO_RUNTIME"] = "27.2"
+            self.assertEqual(ci.requested_runtime(ci.DUO), ci.RUNTIME)
+            ci.os.environ.update(ImageVersion="20261216.0451.2", DUO_RUNTIME="auto")
+            self.assertEqual(ci.requested_runtime(ci.DUO), ci.RUNTIME)
+            ci.os.environ["DUO_RUNTIME"] = "27.1"
+            self.assertEqual(ci.requested_runtime(ci.DUO), earlier)
+            self.assertEqual(ci.requested_runtime(ci.PHONE), ci.RUNTIME)
+            ci.os.environ["DUO_RUNTIME"] = "unknown"
+            with self.assertRaisesRegex(RuntimeError, "Unsupported simulator runtime"):
+                ci.requested_runtime(ci.DUO)
+
     def test_selects_compatible_display_runtime(self):
         def runtime(identifier, model):
             return {"identifier": identifier, "isAvailable": True,

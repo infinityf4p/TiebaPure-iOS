@@ -57,7 +57,7 @@ struct ThreadDetailView: View {
     @State private var showsInlineRefreshAnimation = false
     @State private var inlineRefreshAnimationToken = 0
     @State private var restoredReadingFloor: Int?
-    @State private var restoredBannerHideTask: Task<Void, Never>?
+    @State private var readingBannerClearance: CGFloat = 0
     @State private var readingTrackingState = ThreadReadingTrackingState()
     @State private var legacyReadingViewportState = ThreadLegacyReadingViewportState()
     @State private var didResolveSavedReadingPosition = false
@@ -148,6 +148,27 @@ struct ThreadDetailView: View {
                     .zIndex(2)
                 }
             }
+            .overlay(alignment: .bottom) {
+                if let restoredReadingFloor {
+                    RestoredReadingBanner(
+                        floor: restoredReadingFloor,
+                        onReturnToTop: returnToTopFromRestoredPosition,
+                        onTimeout: hideRestoredReadingBanner
+                    )
+                    .padding(.horizontal, TiebaPureTheme.Spacing.sm)
+                    .padding(.vertical, TiebaPureTheme.Spacing.xs)
+                    .frame(maxWidth: .infinity)
+                    .background {
+                        Rectangle()
+                            .fill(.regularMaterial)
+                            .allowsHitTesting(false)
+                    }
+                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height in
+                        readingBannerClearance = height
+                    }
+                    .transition(.move(edge: .bottom).combined(with: .opacity))
+                }
+            }
             .safeAreaInset(edge: .bottom, spacing: 0) {
                 if threadPage != nil,
                    selectedSubpostPost == nil,
@@ -157,18 +178,6 @@ struct ThreadDetailView: View {
                         accessibilityIdentifier: "thread-compose-reply-button",
                         action: openThreadReplyComposer
                     )
-                }
-            }
-            .overlay(alignment: .top) {
-                if let restoredReadingFloor {
-                    RestoredReadingBanner(
-                        floor: restoredReadingFloor,
-                        onReturnToTop: returnToTopFromRestoredPosition
-                    )
-                    .padding(.horizontal, TiebaPureTheme.Spacing.sm)
-                    .padding(.top, TiebaPureTheme.Spacing.xs)
-                    .transition(.move(edge: .top).combined(with: .opacity))
-                    .zIndex(3)
                 }
             }
             .navigationTitle(threadNavigationTitle)
@@ -420,6 +429,7 @@ struct ThreadDetailView: View {
         pendingPostTarget = initialPostID.map(ThreadPostTarget.explicit)
         pendingInitialDestination = initialDestination
         didResolveSavedReadingPosition = false
+        readingBannerClearance = 0
         hideRestoredReadingBanner()
         cancelPreciseScroll()
         scrollRequest = nil
@@ -541,8 +551,10 @@ struct ThreadDetailView: View {
             LazyVStack(spacing: 0) {
                 mainPostContent
                 replySection
+                // Keep the last reply clear of the floating action. Removing
+                // this space on timeout would move the text at the end of a thread.
                 Color.clear
-                    .frame(height: 32)
+                    .frame(height: max(32, readingBannerClearance))
                     .accessibilityHidden(true)
             }
             .readableWidth()
@@ -1468,20 +1480,13 @@ struct ThreadDetailView: View {
     }
 
     private func showRestoredReadingBanner(floor: Int) {
-        restoredBannerHideTask?.cancel()
         withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.2)) {
             restoredReadingFloor = floor
-        }
-        restoredBannerHideTask = Task {
-            try? await Task.sleep(nanoseconds: 6_000_000_000)
-            guard Task.isCancelled == false else { return }
-            hideRestoredReadingBanner()
         }
     }
 
     private func hideRestoredReadingBanner() {
-        restoredBannerHideTask?.cancel()
-        restoredBannerHideTask = nil
+        guard restoredReadingFloor != nil else { return }
         withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.2)) {
             restoredReadingFloor = nil
         }
@@ -1611,6 +1616,7 @@ struct ThreadDetailView: View {
     ) {
         if isDirectInteraction {
             cancelPreciseScroll()
+            hideRestoredReadingBanner()
         }
         readingTrackingState.isScrollIdle = isIdle
         if isIdle {
@@ -1626,6 +1632,7 @@ struct ThreadDetailView: View {
         let isIdle = snapshot.phase == .idle
         if isDirectInteraction {
             cancelPreciseScroll()
+            hideRestoredReadingBanner()
         }
         readingTrackingState.isScrollIdle = isIdle
         if isIdle == false {
@@ -2505,38 +2512,53 @@ private struct ThreadDetailScrollTelemetryModifier: ViewModifier {
 }
 
 private struct RestoredReadingBanner: View {
-    let floor: Int?
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @Environment(\.accessibilityVoiceOverEnabled) private var voiceOver
+    @Environment(\.accessibilitySwitchControlEnabled) private var switchControl
+    let floor: Int
     let onReturnToTop: () -> Void
+    let onTimeout: () -> Void
 
     private var title: String {
-        if let floor, floor > 1 {
-            return "\u{5df2}\u{6062}\u{590d}\u{5230}\u{7b2c} \(floor) \u{697c}"
-        }
-        return "\u{5df2}\u{6062}\u{590d}\u{4e0a}\u{6b21}\u{9605}\u{8bfb}\u{4f4d}\u{7f6e}"
+        floor > 1 ? "已恢复到第 \(floor) 楼" : "已恢复上次阅读位置"
     }
 
     var body: some View {
-        HStack(spacing: TiebaPureTheme.Spacing.sm) {
-            Image(systemName: "clock.arrow.circlepath")
-                .font(.footnote.weight(.semibold))
-                .foregroundStyle(Color.accentColor)
-                .accessibilityHidden(true)
-
-            Text(title)
-                .font(.footnote.weight(.medium))
-                .foregroundStyle(.primary)
-                .lineLimit(1)
-
-            Button(action: onReturnToTop) {
-                Text("\u{56de}\u{5230}\u{9876}\u{90e8}")
+        let largeText = dynamicTypeSize.isAccessibilitySize
+        HStack(spacing: TiebaPureTheme.Spacing.xs) {
+            if !largeText {
+                Image(systemName: "clock.arrow.circlepath")
                     .font(.footnote.weight(.semibold))
                     .foregroundStyle(Color.accentColor)
+                    .accessibilityHidden(true)
+            }
+
+            Text(largeText && floor > 1 ? "第 \(floor) 楼" : title)
+                .font(.footnote.weight(.medium))
+                .foregroundStyle(.primary)
+                .lineLimit(2)
+                .accessibilityLabel(title)
+
+            Button(action: onReturnToTop) {
+                Group {
+                    if largeText {
+                        Image(systemName: "arrow.up.to.line")
+                    } else {
+                        Text("回到顶部")
+                    }
+                }
+                .font(.footnote.weight(.semibold))
+                .foregroundStyle(Color.accentColor)
+                .padding(.horizontal, TiebaPureTheme.Spacing.xxs)
+                .minTouchTarget()
+                .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            .accessibilityLabel("回到顶部")
             .accessibilityIdentifier("restored-reading-return-top")
         }
-        .padding(.horizontal, TiebaPureTheme.Spacing.md)
-        .padding(.vertical, TiebaPureTheme.Spacing.xs)
+        .padding(.leading, TiebaPureTheme.Spacing.md)
+        .padding(.trailing, TiebaPureTheme.Spacing.sm)
         .background(
             Capsule(style: .continuous)
                 .fill(TiebaPureTheme.ColorToken.readerSecondarySurface)
@@ -2544,8 +2566,19 @@ private struct RestoredReadingBanner: View {
         )
         .accessibilityElement(children: .contain)
         .accessibilityLabel(title)
-        .accessibilityValue(floor.map { $0 > 1 ? "\($0)\u{697c}" : "" } ?? "")
+        .accessibilityValue(floor > 1 ? "\(floor)楼" : "")
         .accessibilityIdentifier("restored-reading-banner")
+        .task(id: floor) {
+            // Count from presentation. Removing or replacing the banner
+            // must cancel the old deadline before another floor is shown.
+            let duration: Duration = (largeText || voiceOver || switchControl) ? .seconds(16) : .seconds(8)
+            do {
+                try await Task.sleep(for: duration)
+            } catch {
+                return
+            }
+            onTimeout()
+        }
     }
 }
 
