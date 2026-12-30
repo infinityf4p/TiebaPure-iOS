@@ -1,6 +1,26 @@
 import SwiftUI
 import UIKit
 
+/// While snapshotting an expanded Duo, iOS 27 can briefly propose the cover
+/// width. Rewrapping rows then shortens the feed and clamps its scroll offset.
+/// Use the last visible width only while inactive. Real resizes stay automatic.
+struct HomeFeedSnapshotWidth: ViewModifier {
+    @Environment(\.scenePhase) private var scenePhase
+    @State private var activeWidth: CGFloat?
+
+    func body(content: Content) -> some View {
+        if #available(iOS 27, *) {
+            content
+                .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width in
+                    if scenePhase == .active, width > 0 { activeWidth = width }
+                }
+                .frame(width: scenePhase == .active ? nil : activeWidth)
+        } else {
+            content
+        }
+    }
+}
+
 struct HomeView: View {
     @EnvironmentObject private var environment: AppEnvironment
     @EnvironmentObject private var contentSubmissionSettingsStore: ContentSubmissionSettingsStore
@@ -613,6 +633,7 @@ struct HomeView: View {
             }
             .frame(maxWidth: .infinity)
             .contentShape(Rectangle())
+            .modifier(HomeFeedSnapshotWidth())
         }
         .scrollBounceBehavior(.always, axes: .vertical)
         .accessibilityIdentifier("home-feed-scroll-view")

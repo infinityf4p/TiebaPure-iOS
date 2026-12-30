@@ -95,6 +95,46 @@ class SimulatorTests(unittest.TestCase):
             self.assertEqual(sim.call_args_list[2].args, ("bootstatus", device, "-b"))
             ready.assert_called_once_with()
 
+    def test_duo_progress_window_incident_still_checks_launch_and_display(self):
+        device = "AAAAAAAA-AAAA-AAAA-AAAA-AAAAAAAAAAAA"
+        devices = {ci.RUNTIME: [{"udid": device, "dataPath": "/fixture/data"}]}
+        incident = "Reporting migration failure due to migration progress window incident"
+        with patch.object(ci, "sim") as sim, patch.object(ci, "wait_for_host"), \
+                patch.object(ci.DuoDriver, "wait_for_display") as ready, redirect_stdout(StringIO()) as log:
+            sim.side_effect = [device, json.dumps({"devices": devices}), "Data Migration Failed",
+                               "data migration: " + incident, "com.apple.Preferences: 314", ""]
+            selected, driver = ci.new_device(ci.DUO, ci.RUNTIME, "controller")
+            self.assertEqual(selected, device)
+            self.assertEqual(driver.device, device)
+            self.assertEqual(sim.call_args_list[3].args[:4], ("spawn", device, "log", "show"))
+            self.assertEqual(sim.call_args_list[4].args, ("launch", device, "com.apple.Preferences"))
+            self.assertEqual(sim.call_args_list[5].args, ("terminate", device, "com.apple.Preferences"))
+            ready.assert_called_once_with()
+            self.assertIn("::warning::", log.getvalue())
+
+    def test_missing_or_mixed_migration_reports_do_not_start_tests(self):
+        incident = "Reporting migration failure due to migration progress window incident"
+        for report in ("", "Reporting migration failure due to invalid data",
+                       incident + "\nReporting migration failure due to invalid data"):
+            with self.subTest(report=report), patch.object(ci, "sim", return_value=report) as sim:
+                self.assertFalse(ci.duo_progress_window_incident("fixture"))
+                sim.assert_called_once()
+
+    def test_unresponsive_duo_is_disposed_before_xctest(self):
+        device = "AAAAAAAA-AAAA-AAAA-AAAA-AAAAAAAAAAAA"
+        devices = {ci.RUNTIME: [{"udid": device, "dataPath": "/fixture/data"}]}
+        incident = "Reporting migration failure due to migration progress window incident"
+        for launch in ("", "com.apple.Preferences: 0", subprocess.TimeoutExpired(["launch"], 60)):
+            with self.subTest(launch=launch), patch.object(ci, "sim") as sim, \
+                    patch.object(ci, "dispose", return_value=False) as dispose, \
+                    patch.object(ci.DuoDriver, "wait_for_display") as ready:
+                sim.side_effect = [device, json.dumps({"devices": devices}),
+                                   "Data Migration Failed", incident, launch]
+                with self.assertRaises(ci.SimulatorBootFailure):
+                    ci.new_device(ci.DUO, ci.RUNTIME, "controller")
+                dispose.assert_called_once_with(device)
+                ready.assert_not_called()
+
     def test_failed_initial_screen_is_removed_before_the_second_boot(self):
         first = "AAAAAAAA-AAAA-AAAA-AAAA-AAAAAAAAAAAA"
         second = "BBBBBBBB-BBBB-BBBB-BBBB-BBBBBBBBBBBB"

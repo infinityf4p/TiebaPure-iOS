@@ -335,6 +335,29 @@ def wait_for_host(seconds=240):
         time.sleep(min(30, remaining))
 
 
+def duo_progress_window_incident(device):
+    # A fresh Duo can report a terminal migration error even when the
+    # only reported incident is the progress window. Never infer this from
+    # "Booted" alone. Check this simulator's migration log and SpringBoard.
+    reason = "Reporting migration failure due to migration progress window incident"
+    log = sim("spawn", device, "log", "show", "--style", "compact", "--last", "5m",
+              "--predicate", 'process == "com.apple.datamigrator" AND '
+              'eventMessage CONTAINS[c] "Reporting migration failure"',
+              stderr=subprocess.PIPE, timeout=60)
+    failures = [line.strip() for line in log.splitlines() if "reporting migration failure" in line.lower()]
+    if not failures or not all(line.endswith(reason) for line in failures):
+        return False
+
+    bundle = "com.apple.Preferences"
+    launched = sim("launch", device, bundle, timeout=60)
+    if not re.fullmatch(re.escape(bundle) + r": [1-9]\d*", launched):
+        return False
+    sim("terminate", device, bundle, timeout=30)
+    print("::warning::Duo reported a migration progress window incident. "
+          "Settings launched. Verifying the display and all test cases.")
+    return True
+
+
 def new_device(model, runtime, controller=None):
     # Bound the combined attempts for migration and initial screen startup.
     # Once a test starts, neither this function nor handoff can run again.
@@ -358,11 +381,14 @@ def new_device(model, runtime, controller=None):
             # can return before migration fails and hide its terminal status.
             status = sim("bootstatus", device, "-b", timeout=600)
             print(status[-500:], "load", os.getloadavg())
+            ready = status.endswith("Finished") or "Device already booted" in status
+            if "data migration failed" in status.lower():
+                ready = (model == DUO and status.endswith("Data Migration Failed")
+                         and duo_progress_window_incident(device))
         except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as exc:
             print("Simulator boot error", str(exc)[:250])
         else:
-            ready = status.endswith("Finished") or "Device already booted" in status
-            if ready and "data migration failed" not in status.lower():
+            if ready:
                 if model == PHONE:
                     return device, None
                 driver = DuoDriver(device, controller, data)

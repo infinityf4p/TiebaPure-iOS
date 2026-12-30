@@ -6081,19 +6081,31 @@ final class TiebaPureUITests: XCTestCase {
 
         // A second page-one request inserts a distinct title in this fixture.
         // Repeated activation must leave both data and the visible row alone.
-        for cycle in 1...2 {
+        func verifyReturn(to frame: CGRect, capture: String? = nil) throws {
             returnFromBackground(app)
             XCTAssertFalse(changed.waitForExistence(timeout: 2))
             XCTAssertFalse(app.descendants(matching: .any)["home-refresh-animation"].exists)
             // runningForeground may precede the end of the app switch animation.
             let canTap = waitForHittable(last, expected: true, timeout: 8)
             #if targetEnvironment(simulator)
-            if usesDuoDriver { try duo(app, .stay, "foreground-return-\(cycle)") }
+            if usesDuoDriver, let capture { try duo(app, .stay, capture) }
             #endif
-            XCTAssertTrue(canTap, "第\(cycle)次返回后原来的帖子不可点击")
+            XCTAssertTrue(canTap, "返回后原来的帖子不可点击")
             let after = try XCTUnwrap(waitForStableFrame(of: last, consecutiveSamples: 3))
-            XCTAssertEqual(after.minY, before.minY, accuracy: 2)
+            XCTAssertEqual(after.minY, frame.minY, accuracy: 2)
         }
+
+        for cycle in 1...2 {
+            try verifyReturn(to: before, capture: "foreground-return-\(cycle)")
+        }
+        #if targetEnvironment(simulator)
+        if usesDuoDriver {
+            // The temporary cover width can also clamp the expanded feed at the bottom.
+            scroll.swipeUp()
+            let bottom = try XCTUnwrap(waitForStableFrame(of: last, consecutiveSamples: 3))
+            try verifyReturn(to: bottom)
+        }
+        #endif
 
         let home = rootTab("首页", in: app)
         XCTAssertTrue(waitForHittable(home, expected: true, timeout: 5))

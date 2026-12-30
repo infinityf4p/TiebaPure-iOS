@@ -436,6 +436,7 @@ struct HotThreadsView: View {
                         .readableWidth()
                     }
                     .frame(maxWidth: .infinity)
+                    .modifier(HomeFeedSnapshotWidth())
                 }
                 .accessibilityIdentifier("hot-thread-scroll-view")
                 .shortPullRefresh(
