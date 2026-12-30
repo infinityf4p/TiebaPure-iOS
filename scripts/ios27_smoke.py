@@ -59,6 +59,7 @@ class DuoDriver:
         self.apps = data / "Containers/Data/Application"
         self.records = []
         self.last_display = None
+        self.prepared_cover = None
 
     def wait_for_display(self):
         # bootstatus can finish before CoreSimulator and the display service
@@ -81,42 +82,46 @@ class DuoDriver:
     def control(self, *args, timeout=115):
         # During a hinge hand-off CoreSimulator briefly has no active screen.
         # Only retry this specific transient state, never an assertion or a tap.
+        deadline = time.monotonic() + timeout
         for attempt in range(3):
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise subprocess.TimeoutExpired(args, timeout)
             try:
                 response = read(sys.executable, self.controller, "-d", self.device,
-                                *map(str, args), stderr=subprocess.PIPE, timeout=timeout)
+                                *map(str, args), stderr=subprocess.PIPE, timeout=remaining)
                 return json.loads(response)
             except subprocess.CalledProcessError as exc:
                 print("Duo driver:", exc.stderr.strip(), file=sys.stderr)
                 if attempt == 2 or "no display is active" not in exc.stderr:
                     raise
-                time.sleep(1 + attempt)
+                time.sleep(min(1 + attempt, max(0, deadline - time.monotonic())))
+
+    def hinge_matches(self, state, action):
+        require(state.get("udid") == self.device, "Hinge reported a different simulator")
+        angle = state.get("hingeAngle")
+        if angle is None:
+            return False
+        if action == "half":
+            return 45 <= angle <= 135
+        if action == "open":
+            return state["activeScreen"] == "inner" and 175 <= angle <= 180
+        return state["activeScreen"] == "cover" and 0 <= angle <= 5
 
     def set_hinge(self, action):
         # A command can move the hinge and then hang while collecting
         # display info. Verify the physical state before sending it again.
-        def reached(state):
-            require(state.get("udid") == self.device, "Hinge reported a different simulator")
-            angle = state.get("hingeAngle")
-            if angle is None:
-                return False
-            if action == "half":
-                return 45 <= angle <= 135
-            if action == "open":
-                return state["activeScreen"] == "inner" and 175 <= angle <= 180
-            return state["activeScreen"] == "cover" and 0 <= angle <= 5
-
         try:
             state = self.control(action)
         except subprocess.TimeoutExpired:
             print(f"Duo {action} timed out. Checking hinge and display before continuing.")
             state = self.control("state", timeout=30)
-            if not reached(state):
+            if not self.hinge_matches(state, action):
                 state = self.control(action, timeout=60)
-        require(reached(state), "Wrong display or hinge angle after " + action)
+        require(self.hinge_matches(state, action), "Wrong display or hinge angle after " + action)
         return state
 
-    def move(self, pose):
+    def move(self, pose, previous=None):
         if pose == "stay":
             return self.control("state")
         if pose == "half":
@@ -124,15 +129,15 @@ class DuoDriver:
         if pose == "cycle":
             for _ in range(2):
                 self.set_hinge("open")
-                self.set_hinge("close")
+                previous = self.set_hinge("close")
             pose = "cover"
         positions = {"cover": ("close", "portrait"), "wide": ("open", "landscape"),
                      "tall": ("open", "portrait"), "side": ("close", "landscape"),
                      "flipped": ("open", "landscape-flipped")}
         hinge, orientation = positions[pose]
-        state = self.set_hinge(hinge)
-        # A hinge command already returns the resulting screen and orientation.
-        # Avoid driving the rotation sensor again when it is in position.
+        # Do not sweep an already open hinge on a wide-to-tall rotation,
+        # or close it again immediately after preparing the cover for launch.
+        state = previous if previous and self.hinge_matches(previous, hinge) else self.set_hinge(hinge)
         if state["orientation"] != orientation:
             try:
                 state = self.control("rotate", orientation)
@@ -146,6 +151,7 @@ class DuoDriver:
         screen = "cover" if hinge == "close" else "inner"
         require(state["activeScreen"] == screen, "Wrong display for " + pose)
         require(state["orientation"] == orientation, "Wrong orientation for " + pose)
+        require(self.hinge_matches(state, hinge), "Wrong hinge angle after rotation for " + pose)
         return state
 
     def capture(self, state, label, deadline):
@@ -159,9 +165,13 @@ class DuoDriver:
             try:
                 sim(*command, image, timeout=min(90, remaining))
             except subprocess.TimeoutExpired:
-                if deadline - time.monotonic() <= 30:
+                remaining = deadline - time.monotonic()
+                if remaining <= 30:
                     raise
-                current = self.control("state", timeout=30)
+                # A stalled simctl can also stall the next display query.
+                # Share the original request budget and leave time to recapture.
+                print(f"::warning::Screenshot of {label} timed out. Verifying display before retry.")
+                current = self.control("state", timeout=min(90, remaining - 20))
                 keys = ("activeScreen", "displayId", "orientation", "sizePoints", "hingeAngle")
                 require(current["udid"] == self.device and all(current[key] == state[key] for key in keys),
                         f"Duo display changed while capturing {label}")
@@ -188,10 +198,12 @@ class DuoDriver:
         # Invalidate before any change or failed request. Only a successful
         # capture can supply a display for another frame in the same pose.
         previous, self.last_display = self.last_display, None
+        prepared, self.prepared_cover = self.prepared_cover, None
         if pose == "prepareCover":
             # Do not capture SpringBoard or another app between tests.
             state = self.move("cover")
             width, height = state["sizePoints"]
+            self.prepared_cover = state
             return f"ok {width} {height}"
         # Leave time for the response before XCTest's 290-second request limit.
         deadline = time.monotonic() + 265
@@ -199,7 +211,14 @@ class DuoDriver:
         # the controller after foregrounding can block for minutes. Still
         # capture the actual display and check this frame's PNG dimensions.
         reuse = pose == "stay" and previous is not None
-        state = previous if reuse else self.move(pose)
+        if reuse:
+            state = previous
+        elif pose == "cover" and prepared is not None:
+            state = self.move(pose, prepared)
+        elif previous and pose in ("wide", "tall", "flipped", "side"):
+            state = self.move(pose, previous)
+        else:
+            state = self.move(pose)
         time.sleep(1.2)
         self.capture(state, label, deadline)
         record = {k: state[k] for k in ("hingeAngle", "activeScreen", "sizePoints", "orientation")}
@@ -217,7 +236,7 @@ class DuoDriver:
         return f"ok {width} {height}"
 
     def run(self, command, deadline):
-        self.last_display = None
+        self.last_display = self.prepared_cover = None
         processed = set()
         with subprocess.Popen(command, env=dict(os.environ, TEST_RUNNER_TIEBAPURE_DUO="1")) as test:
             while test.poll() is None:

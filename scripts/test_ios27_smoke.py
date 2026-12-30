@@ -198,6 +198,57 @@ class SimulatorTests(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "hinge angle"):
                 driver.move("half")
 
+    def test_missing_display_retries_share_one_controller_deadline(self):
+        driver = ci.DuoDriver("fixture", "cli", Path("."))
+        unavailable = subprocess.CalledProcessError(1, "state", stderr="no display is active")
+        with patch.object(ci, "read", side_effect=[unavailable, unavailable]) as read, \
+                patch.object(ci.time, "monotonic", side_effect=[0, 0, 7, 8, 9.5, 10]), \
+                patch.object(ci.time, "sleep") as sleep:
+            with self.assertRaises(subprocess.TimeoutExpired):
+                driver.control("state", timeout=10)
+            self.assertEqual([c.kwargs["timeout"] for c in read.call_args_list], [10, 2])
+            self.assertEqual([c.args for c in sleep.call_args_list], [(1,), (0.5,)])
+
+    def test_movie_rotates_the_open_screen_without_replaying_the_hinge(self):
+        with tempfile.TemporaryDirectory() as folder:
+            driver = ci.DuoDriver("fixture", "cli", Path(folder))
+            cover = dict(udid="fixture", activeScreen="cover", orientation="portrait",
+                         hingeAngle=0, displayId=1, sizePoints=[466, 678])
+            wide = dict(cover, activeScreen="inner", orientation="landscape",
+                        hingeAngle=180, displayId=2, sizePoints=[951, 669])
+            tall = dict(wide, orientation="portrait", sizePoints=[669, 951])
+            with patch.object(ci, "RESULTS", Path(folder)), patch.object(ci, "mark_output"), \
+                    patch.object(driver, "control", side_effect=[cover, wide, tall, cover]) as control, \
+                    patch.object(driver, "capture") as capture, patch.object(ci.time, "sleep"):
+                driver.snapshot("prepareCover", "prepare")
+                driver.snapshot("cover", "movie-cover")
+                driver.snapshot("wide", "movie-wide")
+                driver.snapshot("tall", "movie-tall")
+                driver.snapshot("cover", "movie-return")
+                self.assertEqual([c.args for c in control.call_args_list],
+                                 [("close",), ("open",), ("rotate", "portrait"), ("close",)])
+                self.assertEqual([c.args[0] for c in capture.call_args_list], [cover, wide, tall, cover])
+                self.assertIsNone(driver.prepared_cover)
+
+    def test_reusing_a_display_never_skips_a_required_hinge_change(self):
+        driver = ci.DuoDriver("fixture", "cli", Path("."))
+        closed = dict(udid="fixture", activeScreen="cover", orientation="portrait", hingeAngle=0)
+        opened = dict(closed, activeScreen="inner", orientation="landscape", hingeAngle=180)
+        half = dict(opened, hingeAngle=90)
+        with patch.object(driver, "control", return_value=opened) as control:
+            self.assertEqual(driver.move("wide", half), opened)
+            control.assert_called_once_with("open")
+            control.reset_mock()
+            control.side_effect = [opened, closed, opened, closed]
+            self.assertEqual(driver.move("cycle", opened), closed)
+            self.assertEqual([c.args for c in control.call_args_list],
+                             [("open",), ("close",), ("open",), ("close",)])
+            control.side_effect = [half, dict(opened, udid="another")]
+            with self.assertRaisesRegex(RuntimeError, "hinge angle"):
+                driver.move("wide", dict(opened, orientation="portrait"))
+            with self.assertRaisesRegex(RuntimeError, "different simulator"):
+                driver.move("wide", dict(opened, orientation="portrait"))
+
     def test_only_an_unsettled_sensor_gets_another_rotation(self):
         driver = ci.DuoDriver("fixture", "cli", Path("."))
         initial = dict(udid="fixture", activeScreen="cover", orientation="landscape", hingeAngle=0)
@@ -311,7 +362,7 @@ class SimulatorTests(unittest.TestCase):
                     patch.object(ci.time, "sleep"), patch.object(ci, "sim", side_effect=timeout_then_capture) as take:
                 self.assertEqual(device.snapshot("cover", "fixture-cover"), "ok 466 678")
                 move.assert_called_once_with("cover")
-                control.assert_called_once_with("state", timeout=30)
+                control.assert_called_once_with("state", timeout=90)
                 self.assertEqual(take.call_count, 2)
                 self.assertNotEqual(paths[0], paths[1])
                 self.assertFalse(any(p.exists() for p in paths))
@@ -337,6 +388,7 @@ class SimulatorTests(unittest.TestCase):
                     device.capture(state, "hung", 160)
                 self.assertEqual(take.call_count, 3)
                 self.assertEqual(take.call_args.kwargs["timeout"], 60)
+                self.assertEqual(control.call_args.kwargs["timeout"], 40)
                 with self.assertRaises(subprocess.TimeoutExpired):
                     device.capture(state, "budget", 120)
                 self.assertEqual(take.call_count, 4)
