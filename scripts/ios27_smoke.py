@@ -374,6 +374,7 @@ def phone_cases():
         ui + "testReplyActionsFitAboveKeyboardAtLargestTextSize",
         ui + "testForumInputCanDismissTheKeyboardWithoutEnteringTheForum",
         ui + "testScrollingThreadRecordsAndRestoresReadingPosition",
+        ui + "testDeepReplyLinksLandOnTheRequestedFloorWithoutSwiping",
         ui + "testForumThreadUserProfileRightSwipeNeverSkipsThread",
         ui + "testRepeatedUserProfileRightSwipesNeverSkipTheThread",
     ]

@@ -485,6 +485,23 @@ private final class VideoPreviewController: UIViewController,
         playerController.showsPlaybackControls = true
         playerController.videoGravity = .resizeAspect
         playerController.view.accessibilityIdentifier = "full-screen-video-player"
+#if DEBUG
+        // With an offline test movie the system button can have an empty
+        // accessibility label. Report real playback, including the distinction
+        // between a user pause and the movie simply reaching the end.
+        if #available(iOS 17, *), ProcessInfo.processInfo.environment["TIEBAPURE_FIXTURE_MOVIE"] != nil {
+            playerController.view.accessibilityValueBlock = { [weak player] in
+                guard let player, let item = player.currentItem else { return nil }
+                let time = player.currentTime().seconds
+                guard time > 0, time < item.duration.seconds else { return nil }
+                switch player.timeControlStatus {
+                case .playing: return "playing"
+                case .paused: return "paused"
+                default: return nil
+                }
+            }
+        }
+#endif
         addChild(playerController)
         view.addSubview(playerController.view)
         playerController.didMove(toParent: self)

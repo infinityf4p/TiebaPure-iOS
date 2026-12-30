@@ -5575,14 +5575,40 @@ final class TiebaPureUITests: XCTestCase {
         app.buttons.matching(NSPredicate(format: "label IN %@", names)).firstMatch
     }
 
+    private func pausedMovieButton(in app: XCUIApplication) -> XCUIElement {
+        if #available(iOS 17, *) {
+            // On Duo the symbol remains visible when AVKit omits its label.
+            // Check the player's state separately before accepting this button.
+            return app.buttons.matching(NSPredicate(
+                format: "label IN %@ OR (identifier == %@ AND label == '')",
+                ["Play", "播放"], "Play/Pause"
+            )).firstMatch
+        }
+        return playerButton(["Play", "播放"], in: app)
+    }
+
+    @available(iOS 17, *)
+    private func movieState(_ expected: String, player: XCUIElement) -> Bool {
+        let deadline = Date().addingTimeInterval(4)
+        repeat {
+            if player.value as? String == expected { return true }
+            RunLoop.current.run(until: Date().addingTimeInterval(0.12))
+        } while Date() < deadline
+        return false
+    }
+
     private func pauseFixture(_ app: XCUIApplication) {
         let player = app.descendants(matching: .any)["full-screen-video-player"]
+        if #available(iOS 17, *) {
+            XCTAssertTrue(movieState("playing", player: player), "暂停前视频必须已在播放")
+        }
         // AVKit hides its controls while XCTest resolves a label-based tap on
         // a busy simulator. Locate the actual Pause button in one snapshot,
         // then send a touch without resolving that transient button again.
         func pauseFrame(in node: XCUIElementSnapshot) -> CGRect? {
-            if node.elementType == .button, ["Pause", "暂停"].contains(node.label),
-               !node.frame.isEmpty {
+            let unlabeledToggle = node.identifier == "Play/Pause" && node.label.isEmpty
+            if node.elementType == .button, !node.frame.isEmpty,
+               ["Pause", "暂停"].contains(node.label) || unlabeledToggle {
                 return node.frame
             }
             for child in node.children {
@@ -5606,7 +5632,7 @@ final class TiebaPureUITests: XCTestCase {
             } while Date() < deadline
             return nil
         }
-        let play = playerButton(["Play", "播放"], in: app)
+        let play = pausedMovieButton(in: app)
         var paused = false
         for _ in 0..<2 {
             var control = pauseControl()
@@ -5617,6 +5643,9 @@ final class TiebaPureUITests: XCTestCase {
             guard let control else { continue }
             control.tap()
             if play.waitForExistence(timeout: 3) {
+                if #available(iOS 17, *) {
+                    guard movieState("paused", player: player) else { continue }
+                }
                 paused = true
                 break
             }
@@ -6216,6 +6245,32 @@ final class TiebaPureUITests: XCTestCase {
         XCTAssertTrue(waitForHittable(allFilter, expected: true, timeout: 5))
         allFilter.tap()
         XCTAssertTrue(threadRows(in: app).firstMatch.waitForExistence(timeout: 8))
+    }
+
+    func testDeepReplyLinksLandOnTheRequestedFloorWithoutSwiping() {
+        let app = launchApp(scenario: "deepReplyLinks", disableAnimations: false)
+        openFirstThread(in: app)
+        let close = app.buttons["external-route-close"]
+        for (floor, postID) in [(18, 4016), (26, 4024)] {
+            let link = app.links["打开第 \(floor) 楼"].firstMatch
+            XCTAssertTrue(waitForHittable(link, expected: true, timeout: 6))
+            link.tap()
+            XCTAssertTrue(close.waitForExistence(timeout: 8))
+            let target = app.descendants(matching: .any)
+                .matching(identifier: "thread-like-button-\(postID)").firstMatch
+            XCTAssertTrue(target.waitForExistence(timeout: 8))
+            // Lazy rows may exist even if the target is far outside the window.
+            // Allow the image above the reply to load before checking its header.
+            RunLoop.current.run(until: Date().addingTimeInterval(1.8))
+            let frame = target.frame
+            let viewport = app.scrollViews["thread-detail-scroll-view"].firstMatch.frame
+            attachScreenshot(named: "fixture-deep-link-\(floor)")
+            XCTAssertGreaterThanOrEqual(frame.minY, close.frame.maxY)
+            XCTAssertTrue(viewport.contains(frame), "第 \(floor) 楼不可见 \(frame)，视口 \(viewport)")
+            XCTAssertLessThan(frame.minY, viewport.minY + viewport.height * 0.35)
+            close.tap()
+            XCTAssertTrue(close.waitForNonExistence(timeout: 6))
+        }
     }
 
     func testReaderLinksOpenNativeThreadAndBrowserThenReturnToPost() {
@@ -8085,12 +8140,15 @@ extension TiebaPureUITests {
         let app = try startFixtureMovie("wide")
         pauseFixture(app)
         let player = app.descendants(matching: .any)["full-screen-video-player"]
-        let play = playerButton(["Play", "播放"], in: app)
+        let play = pausedMovieButton(in: app)
         for (pose, label) in [(DuoPose.cover, "movie-cover"), (.wide, "movie-wide"),
                               (.tall, "movie-tall"), (.cover, "movie-return")] {
             let screen = try duo(app, pose, label)
             XCTAssertTrue(player.waitForExistence(timeout: 8))
             XCTAssertTrue(waitForHittable(play, expected: true, timeout: 5), label)
+            if #available(iOS 17, *) {
+                XCTAssertTrue(movieState("paused", player: player), "开合时应保留用户暂停状态 " + label)
+            }
             XCTAssertTrue(screen.contains(play.frame))
         }
         let close = playerButton(["Close", "关闭", "完成"], in: app)

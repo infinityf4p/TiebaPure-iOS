@@ -63,8 +63,7 @@ struct ThreadDetailView: View {
     @State private var didResolveSavedReadingPosition = false
     @State private var scrollRequest: ThreadPostScrollRequest?
     @State private var preciseScrollSession: ThreadPreciseScrollSession?
-    @State private var preciseScrollRetryCount = 0
-    @State private var preciseScrollTimeoutTask: Task<Void, Never>?
+    @State private var preciseScrollTask: Task<Void, Never>?
     @State private var updatingPostLikeIDs = Set<UInt64>()
     @State private var postLikeTasks: [UInt64: Task<Void, Never>] = [:]
     @State private var likeActionError: String?
@@ -1545,22 +1544,29 @@ struct ThreadDetailView: View {
         cancelPreciseScroll()
         let session = ThreadPreciseScrollSession(postID: request.postID)
         preciseScrollSession = session
-        preciseScrollRetryCount = 0
         if scrollRequest?.id == request.id {
             scrollRequest = nil
         }
-        preciseScrollTimeoutTask = Task { @MainActor in
+        preciseScrollTask = Task { @MainActor in
+            // A tall main post can leave the first reply outside the lazy
+            // stack's measured area. No frame change will arrive to correct
+            // the initial jump until we ask for that row again.
+            let clock = ContinuousClock()
+            let start = clock.now
             do {
-                try await Task.sleep(for: .milliseconds(1_500))
+                for delay in [0, 120, 350, 800] {
+                    try await clock.sleep(until: start + .milliseconds(delay))
+                    guard let current = preciseScrollSession, current.id == session.id else { return }
+                    if current.needsMeasurement {
+                        proxy.scrollTo(session.postID, anchor: .top)
+                    }
+                }
+                try await clock.sleep(until: start + .milliseconds(1_500))
             } catch {
                 return
             }
-            guard preciseScrollSession == session else { return }
+            guard preciseScrollSession?.id == session.id else { return }
             cancelPreciseScroll()
-        }
-        DispatchQueue.main.async {
-            guard preciseScrollSession == session else { return }
-            proxy.scrollTo(session.postID, anchor: .top)
         }
     }
 
@@ -1572,29 +1578,20 @@ struct ThreadDetailView: View {
         entries: [UInt64: ThreadPostViewportEntry],
         proxy: ScrollViewProxy
     ) {
-        guard let session = preciseScrollSession else { return }
-        let target = session.postID
-        guard preciseScrollRetryCount < 12 else {
-            cancelPreciseScroll()
-            return
-        }
-        guard let entry = entries[target], entry.minY.isFinite else { return }
-        // Being aligned once is not terminal: content above the target can
-        // still settle and move it again. Keep the single target anchor alive
-        // until the independent timeout or a direct user interaction ends it.
-        guard abs(entry.minY) > 4 else { return }
-        preciseScrollRetryCount += 1
-        DispatchQueue.main.async {
+        guard var session = preciseScrollSession else { return }
+        let needsCorrection = session.observe(minY: entries[session.postID]?.minY)
+        if preciseScrollSession != session { preciseScrollSession = session }
+        guard needsCorrection else { return }
+        DispatchQueue.main.async { [session] in
             guard preciseScrollSession == session else { return }
-            proxy.scrollTo(target, anchor: .top)
+            proxy.scrollTo(session.postID, anchor: .top)
         }
     }
 
     private func cancelPreciseScroll() {
-        preciseScrollTimeoutTask?.cancel()
-        preciseScrollTimeoutTask = nil
+        preciseScrollTask?.cancel()
+        preciseScrollTask = nil
         preciseScrollSession = nil
-        preciseScrollRetryCount = 0
     }
 
     private func readingPostVisibilityChanged(_ postID: UInt64, isVisible: Bool) {
@@ -2320,10 +2317,25 @@ final class ThreadReadingTrackingState {
 struct ThreadPreciseScrollSession: Equatable, Sendable {
     let id: UUID
     let postID: UInt64
+    private(set) var needsMeasurement = true
+    private var corrections = 0
 
     init(id: UUID = UUID(), postID: UInt64) {
         self.id = id
         self.postID = postID
+    }
+
+    // Aligned once does not mean finished. Images above the target can
+    // change its position or push it out of the measured rows again.
+    mutating func observe(minY: CGFloat?) -> Bool {
+        guard let minY, minY.isFinite else {
+            needsMeasurement = true
+            return false
+        }
+        needsMeasurement = false
+        guard abs(minY) > 4, corrections < 12 else { return false }
+        corrections += 1
+        return true
     }
 }
 

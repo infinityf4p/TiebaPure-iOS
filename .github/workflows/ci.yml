@@ -107,6 +107,7 @@ jobs:
             -only-testing:TiebaPureUITests/TiebaPureUITests/testFailedValidationCanRestartLoginInTheSameSheet \
             -only-testing:TiebaPureUITests/TiebaPureUITests/testNestedRepliesWithoutFloorNumbersScrollPastFirst29ToLastChild \
             -only-testing:TiebaPureUITests/TiebaPureUITests/testSearchResultRoutesToMatchedReply \
+            -only-testing:TiebaPureUITests/TiebaPureUITests/testDeepReplyLinksLandOnTheRequestedFloorWithoutSwiping \
             -only-testing:TiebaPureUITests/TiebaPureUITests/testForumLatestMenuSwitchesReplyPublishAndFeaturedCategories \
             -only-testing:TiebaPureUITests/TiebaPureUITests/testLoggedInUserCanToggleProfileFollowState \
             -only-testing:TiebaPureUITests/TiebaPureUITests/testOwnProfileFollowingCountTracksNestedUnfollow \
