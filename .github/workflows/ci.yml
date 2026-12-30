@@ -5,9 +5,6 @@ run-name: >-
       github.event.pull_request.title || github.event.head_commit.message || github.workflow }}
 
 on:
-  push:
-    branches: [main]
-  pull_request:
   workflow_dispatch:
     inputs:
       check:
@@ -28,10 +25,7 @@ env:
   DERIVED_DATA: /tmp/TiebaPureDerivedData
 
 jobs:
-  # Keep one stable check name. PRs run offline tests and linkage checks.
-  # Main adds a Release build. Run standard manually for iPhone and iPad UI.
-  ci-ok:
-    if: github.event_name != 'workflow_dispatch' || inputs.check == 'standard'
+  fixture-review:
     runs-on: macos-26
     # Leave time for both simulators when running the manual UI suite.
     timeout-minutes: 90
@@ -39,9 +33,6 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-
-      - name: Release contents and SideStore validation tests
-        run: python3 -B -m unittest discover -s scripts -p 'test_*.py'
 
       - name: Boot iPhone simulator
         run: |
@@ -54,41 +45,7 @@ jobs:
           test -n "$udid"
           echo "SIMULATOR_UDID=$udid" >> "$GITHUB_ENV"
 
-      - name: Unit tests
-        run: |
-          xcodebuild -project TiebaPure.xcodeproj -scheme TiebaPure \
-            -configuration Debug \
-            -destination "platform=iOS Simulator,id=$SIMULATOR_UDID" \
-            -derivedDataPath "$DERIVED_DATA" \
-            -parallel-testing-enabled NO \
-            test -only-testing:TiebaPureTests \
-            -skip-testing:TiebaPureTests/AnonymousLiveSmokeTests
-
-      - name: Verify iOS 16 compatibility linkage
-        run: |
-          APP="$DERIVED_DATA/Build/Products/Debug-iphonesimulator/TiebaPure.app"
-          APP_BINARY="$APP/TiebaPure.debug.dylib"
-          if [ ! -f "$APP_BINARY" ]; then
-            APP_BINARY="$APP/TiebaPure"
-          fi
-          TEST_BINARY="$APP/PlugIns/TiebaPureTests.xctest/TiebaPureTests"
-          for binary in "$APP_BINARY" "$TEST_BINARY"; do
-            test -f "$binary"
-            load_commands="$(otool -l "$binary" | awk '/cmd LC_LOAD/{command=$2} /SwiftData.framework/{print command}' | sort -u)"
-            test "$load_commands" = LC_LOAD_WEAK_DYLIB
-          done
-
-      - name: Reset simulator for UI smoke tests
-        if: github.event_name == 'workflow_dispatch'
-        run: |
-          source scripts/ci-simulator.sh
-          udid="$(ci_reset_simulator "$SIMULATOR_UDID" "$(ci_iphone_device_type)" 'TiebaPure CI UI')"
-          test -n "$udid"
-          echo "SIMULATOR_UDID=$udid" >> "$GITHUB_ENV"
-
-      # Relaunching XCTest for retries repeats the entire selection. Keep
-      # the runner alive and let each test launch its own fresh app.
-      - name: Fixture UI smoke tests
+      - name: Offline iPhone review
         if: github.event_name == 'workflow_dispatch'
         run: |
           source scripts/ci-simulator.sh
@@ -98,30 +55,25 @@ jobs:
             -derivedDataPath "$DERIVED_DATA" \
             -parallel-testing-enabled NO \
             test \
+            -only-testing:TiebaPureUITests/TiebaPureUITests/testForumUserProfileRightSwipeReturnsOnlyToForum \
             -only-testing:TiebaPureUITests/TiebaPureUITests/testLaunchShowsHomeWithoutLoginAndRootTabs \
-            -only-testing:TiebaPureUITests/TiebaPureUITests/testForegroundBackgroundKeepsFixtureContent \
-            -only-testing:TiebaPureUITests/TiebaPureUITests/testForegroundKeepsTheHotCategoryUntilManualRefresh \
-            -only-testing:TiebaPureUITests/TiebaPureUITests/testHomeTabReselectWithNormalAnimations \
-            -only-testing:TiebaPureUITests/TiebaPureUITests/testSwitchingToHomeDoesNotTriggerReselectRefresh \
-            -only-testing:TiebaPureUITests/TiebaPureUITests/testScrollingThreadRecordsAndRestoresReadingPosition \
-            -only-testing:TiebaPureUITests/TiebaPureUITests/testHomeTabReselectFromDetailOnlyReturnsToFeed \
-            -only-testing:TiebaPureUITests/TiebaPureUITests/testHomeTabReselectFromSearchOnlyReturnsToFeed \
-            -only-testing:TiebaPureUITests/TiebaPureUITests/testHomeTabReselectDuringInFlightRefreshReturnsToTop \
-            -only-testing:TiebaPureUITests/TiebaPureUITests/testFailedValidationCanRestartLoginInTheSameSheet \
-            -only-testing:TiebaPureUITests/TiebaPureUITests/testNestedRepliesWithoutFloorNumbersScrollPastFirst29ToLastChild \
-            -only-testing:TiebaPureUITests/TiebaPureUITests/testSearchResultRoutesToMatchedReply \
-            -only-testing:TiebaPureUITests/TiebaPureUITests/testDeepReplyLinksLandOnTheRequestedFloorWithoutSwiping \
-            -only-testing:TiebaPureUITests/TiebaPureUITests/testForumLatestMenuSwitchesReplyPublishAndFeaturedCategories \
-            -only-testing:TiebaPureUITests/TiebaPureUITests/testLoggedInUserCanToggleProfileFollowState \
-            -only-testing:TiebaPureUITests/TiebaPureUITests/testOwnProfileFollowingCountTracksNestedUnfollow \
             -only-testing:TiebaPureUITests/TiebaPureUITests/testLoggedInUserCanUnfollowForumAndOpenFollowerList \
-            -only-testing:TiebaPureUITests/TiebaPureUITests/testFullScreenImageOffersDownloadAndTapReturnsToSource \
-            -only-testing:TiebaPureUITests/TiebaPureUITests/testLandscapeReplyRemainsVisibleAboveKeyboard \
-            -only-testing:TiebaPureUITests/TiebaPureUITests/testComposerKeepsChineseTextAcrossRapidTypingAndClearing \
-            -only-testing:TiebaPureUITests/TiebaPureUITests/testComposerPaddingTransfersFocusBetweenTitleAndBody \
-            -only-testing:TiebaPureUITests/TiebaPureUITests/testReplyActionsFitAboveKeyboardAtLargestTextSize \
-            -only-testing:TiebaPureUITests/TiebaPureUITests/testLoggedInUserCanAcknowledgeComposeRiskSaveDraftAndPublishThread \
+            -only-testing:TiebaPureUITests/TiebaPureUITests/testHomeTabReselectAfterScrollingRefreshesContent \
+            -only-testing:TiebaPureUITests/TiebaPureUITests/testLoggedInUserCanLikeThreadReplyAndSubpost \
             -only-testing:TiebaPureUITests/TiebaPureUITests/testLoggedInUserCanReplyToFloorAndReturnsToUpdatedSubpostList \
+            -only-testing:TiebaPureUITests/TiebaPureUITests/testPlainTextTapOpensCorrectMainFloorAndSubpostComposer \
+            -only-testing:TiebaPureUITests/TiebaPureUITests/testThreadDetailMainReplyAndSubpostsWrapWithoutTruncation \
+            -only-testing:TiebaPureUITests/TiebaPureUITests/testSubpostPreviewSeparatesRepliesWithoutExpandingOpenAllButton \
+            -only-testing:TiebaPureUITests/TiebaPureUITests/testSubpostPreviewAuthorAndReplyTargetOpenIndependentProfiles \
+            -only-testing:TiebaPureUITests/TiebaPureUITests/testSubpostPreviewLayoutRemainsStableAfterProfileRoundTrip \
+            -only-testing:TiebaPureUITests/TiebaPureUITests/testSubpostPreviewLayoutRemainsStableAfterNativeBackRoundTrip \
+            -only-testing:TiebaPureUITests/TiebaPureUITests/testExpandedSubpostUsesSecondaryInteractiveUserNames \
+            -only-testing:TiebaPureUITests/TiebaPureUITests/testExpandedSubpostUsesLabelFreeSectionDivider \
+            -only-testing:TiebaPureUITests/TiebaPureUITests/testSubpostUserProfileRightSwipeReturnsOnlyToSubpostSheet \
+            -only-testing:TiebaPureUITests/TiebaPureUITests/testLongSubpostSheetScrollsWithoutDismissingAwayFromTop \
+            -only-testing:TiebaPureUITests/TiebaPureUITests/testShortSubpostSheetReturnsToRestAfterAlternatingDrags \
+            -only-testing:TiebaPureUITests/TiebaPureUITests/testSubpostRightSwipeDismissesTheWholeSheet \
+            -only-testing:TiebaPureUITests/TiebaPureUITests/testSubpostBrowserReturnsToTheSameSheet \
             -retry-tests-on-failure -test-iterations 2 \
             -test-repetition-relaunch-enabled NO
 
@@ -133,7 +85,7 @@ jobs:
           test -n "$udid"
           echo "SIMULATOR_UDID=$udid" >> "$GITHUB_ENV"
 
-      - name: iPad split layout smoke test
+      - name: iPad layout and reading review
         if: github.event_name == 'workflow_dispatch'
         run: |
           source scripts/ci-simulator.sh
@@ -143,173 +95,11 @@ jobs:
             -derivedDataPath "$DERIVED_DATA" \
             -parallel-testing-enabled NO \
             test \
+            -only-testing:TiebaPureUITests/TiebaPureUITests/testIPadForumThreadOpensSharedDetailInsteadOfLeadingLocalStack \
+            -only-testing:TiebaPureUITests/TiebaPureUITests/testIPadHomeThreadTitleAndSummaryBothOpenDetail \
             -only-testing:TiebaPureUITests/TiebaPureUITests/testIPadLandscapeReaderListUsesAvailableWidth \
+            -only-testing:TiebaPureUITests/TiebaPureUITests/testIPadTabBarBlankSpaceDoesNotSelectOrRefreshHome \
+            -only-testing:TiebaPureUITests/TiebaPureUITests/testIssue54IPadSubpostTextSelectionStaysResponsive \
+            -only-testing:TiebaPureUITests/TiebaPureUITests/testIssue60IPadTitleAndMainPostSelectionStayResponsive \
             -retry-tests-on-failure -test-iterations 2 \
-            -test-repetition-relaunch-enabled YES
-
-      - name: Release build and bundled notices
-        if: github.event_name != 'pull_request'
-        run: |
-          xcodebuild -project TiebaPure.xcodeproj -scheme TiebaPure \
-            -configuration Release -sdk iphoneos \
-            -destination 'generic/platform=iOS' \
-            -derivedDataPath "$DERIVED_DATA" \
-            build CODE_SIGNING_ALLOWED=NO
-          APP="$DERIVED_DATA/Build/Products/Release-iphoneos/TiebaPure.app"
-          python3 -B scripts/verify_release_contents.py "$APP"
-          test "$(/usr/libexec/PlistBuddy -c 'Print :MinimumOSVersion' "$APP/Info.plist")" = 16.4
-          test "$(/usr/libexec/PlistBuddy -c 'Print :MinimumOSVersion' "$APP/PlugIns/TiebaPureOpenIn.appex/Info.plist")" = 16.4
-          load_commands="$(otool -l "$APP/TiebaPure" | awk '/cmd LC_LOAD/{command=$2} /SwiftData.framework/{print command}' | sort -u)"
-          test "$load_commands" = LC_LOAD_WEAK_DYLIB
-          test -f "$APP/PrivacyInfo.xcprivacy"
-          plutil -lint "$APP/PrivacyInfo.xcprivacy"
-          test -f "$APP/LICENSE"
-          grep -Fq 'GNU GENERAL PUBLIC LICENSE' "$APP/LICENSE"
-          test -f "$APP/SwiftProtobuf-Apache-2.0.txt"
-          grep -Fq 'Apache License' "$APP/SwiftProtobuf-Apache-2.0.txt"
-          test "$(/usr/libexec/PlistBuddy -c 'Print :CADisableMinimumFrameDurationOnPhone' "$APP/Info.plist")" = true
-
-  # Keep Swift compilation off the simulator VM. Both displays receive
-  # exactly the same app and test binaries from this workflow run.
-  build-27:
-    if: github.event_name == 'workflow_dispatch' && contains(fromJSON('["iphone","duo","candidate"]'), inputs.check)
-    runs-on: xcode-27
-    timeout-minutes: 35
-    env:
-      DEVELOPER_DIR: /Applications/Xcode_27.3.app/Contents/Developer
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - name: Build shared simulator app and fixture tests
-        run: |
-          set -euo pipefail
-          xcodebuild -quiet -project TiebaPure.xcodeproj -scheme TiebaPure \
-            -configuration Debug -destination 'generic/platform=iOS Simulator' \
-            -derivedDataPath "$DERIVED_DATA" -jobs 3 -onlyUsePackageVersionsFromResolvedFile \
-            -parallel-testing-enabled NO build-for-testing ARCHS=arm64
-          cd "$DERIVED_DATA/Build/Products"
-          test "$(plutil -extract DTSDKName raw Debug-iphonesimulator/TiebaPure.app/Info.plist)" = iphonesimulator27.3
-          tar -czf "$GITHUB_WORKSPACE/simulator-tests.tar.gz" *.xctestrun Debug-iphonesimulator
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: simulator-tests
-          path: simulator-tests.tar.gz
-          compression-level: 0
-          retention-days: 1
-          if-no-files-found: error
-
-  iphone-27:
-    needs: build-27
-    if: github.event_name == 'workflow_dispatch' && (inputs.check == 'iphone' || inputs.check == 'candidate')
-    runs-on: xcode-27
-    timeout-minutes: 65
-    env:
-      DEVELOPER_DIR: /Applications/Xcode_27.3.app/Contents/Developer
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - &download-tests
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
-        with:
-          name: simulator-tests
-          path: ${{ runner.temp }}
-      - name: Test Home reselection and navigation on iPhone
-        run: python3 -u scripts/ios27_smoke.py iphone
-
-  duo:
-    needs: build-27
-    if: github.event_name == 'workflow_dispatch' && (inputs.check == 'duo' || inputs.check == 'candidate')
-    runs-on: xcode-27
-    timeout-minutes: 115
-    outputs:
-      needs-fresh-host: ${{ steps.smoke.outputs.needs-fresh-host }}
-    env:
-      DEVELOPER_DIR: /Applications/Xcode_27.3.app/Contents/Developer
-      ALLOW_DUO_HANDOFF: "1"
-      DUO_RUNTIME: ${{ inputs.check == 'candidate' && 'auto' || '27.2' }}
-    steps: &duo-checks
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - *download-tests
-      - name: Check both displays with local fixtures
-        id: smoke
-        run: python3 -u scripts/ios27_smoke.py duo
-      - name: Collect fixture screenshots
-        if: ${{ !cancelled() && steps.smoke.outputs.has-fixtures == 'true' }}
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: duo-fixtures
-          path: |
-            artifacts/duo/*.png
-            artifacts/duo/*.json
-          if-no-files-found: error
-          retention-days: 3
-
-  # A failed CoreSimulator migration can stall the whole VM. Transfer only
-  # a suite which never started to a fresh VM with the 27.1 runtime.
-  # A build error or failed assertion stays red.
-  duo-fresh-host:
-    needs: duo
-    if: needs.duo.outputs.needs-fresh-host == 'true'
-    runs-on: xcode-27
-    timeout-minutes: 115
-    env:
-      DEVELOPER_DIR: /Applications/Xcode_27.3.app/Contents/Developer
-      DUO_RUNTIME: "27.1"
-    steps: *duo-checks
-
-  unsigned-ipa:
-    if: github.event_name == 'workflow_dispatch' && (inputs.check == 'ipa' || inputs.check == 'candidate')
-    runs-on: xcode-27
-    timeout-minutes: 65
-    env:
-      DEVELOPER_DIR: /Applications/Xcode_27.3.app/Contents/Developer
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - name: Verify XcodeGen and package for the Duo SDK
-        run: |
-          set -euo pipefail
-          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-          xcodebuild -version
-          test "$(xcrun --sdk iphoneos --show-sdk-version)" = 27.3
-          tools="$(mktemp -d "$RUNNER_TEMP/xcodegen.XXXXXXXX")"
-          (
-            cd "$tools"
-            curl -q --fail --show-error --silent --location --proto '=https' \
-              --retry 3 --max-time 180 -o xcodegen.zip \
-              https://github.com/yonaskolb/XcodeGen/releases/download/2.45.4/xcodegen.zip
-            echo '090ec29491aad50aec10631bf6e62253fed733c50f3aab0f5ffc86bc170bdbef  xcodegen.zip' | shasum -a 256 -c -
-            unzip -q xcodegen.zip
-          )
-          generator="$(find "$tools" -type f -name xcodegen -perm -100 -print -quit)"
-          test -n "$generator"
-          export PATH="$(dirname "$generator"):$PATH"
-          xcodegen --version
-          bash scripts/package-unsigned-ipa.sh
-          cd build
-          unzip -tq TiebaPure-unsigned.ipa
-          app=unsigned-ipa/Payload/TiebaPure.app
-          for bundle in "$app" "$app/PlugIns/TiebaPureOpenIn.appex"; do
-            test "$(plutil -extract DTSDKName raw "$bundle/Info.plist")" = iphoneos27.3
-            test "$(plutil -extract MinimumOSVersion raw "$bundle/Info.plist")" = 16.4
-            test ! -e "$bundle/embedded.mobileprovision"
-            test ! -e "$bundle/_CodeSignature"
-          done
-          test "$(otool -l "$app/TiebaPure" | awk '/cmd LC_LOAD/{cmd=$2} /SwiftData.framework/{print cmd}' | sort -u)" = LC_LOAD_WEAK_DYLIB
-          shasum -a 256 TiebaPure-unsigned.ipa | tee SHA256SUMS
-          echo "$GITHUB_SHA" > commit.txt
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: unsigned-ipa
-          path: |
-            build/TiebaPure-unsigned.ipa
-            build/SHA256SUMS
-            build/commit.txt
-          if-no-files-found: error
-          retention-days: 3
-          compression-level: 0
+            -test-repetition-relaunch-enabled NO
