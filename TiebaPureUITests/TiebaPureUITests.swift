@@ -1665,7 +1665,23 @@ final class TiebaPureUITests: XCTestCase {
         attachScreenshot(named: "fixture-composer-padded-edges")
     }
 
-    func testComposerKeepsChineseTextAcrossRapidTypingAndClearing() {
+    private func assertCleared(_ field: XCUIElement, afterDeleting text: String) throws {
+        // A single accessibility snapshot keeps the value and placeholder
+        // in sync. Allow the final key event to reach SwiftUI without ever
+        // sending more deletes or changing the selection.
+        let deadline = Date().addingTimeInterval(3)
+        while true {
+            let snapshot = try field.snapshot()
+            let remaining = snapshot.value as? String ?? ""
+            if remaining.isEmpty || remaining == snapshot.placeholderValue { return }
+            if Date() >= deadline {
+                return XCTFail("删除「\(text)」后，\(snapshot.identifier) 仍显示「\(remaining)」")
+            }
+            RunLoop.current.run(until: Date().addingTimeInterval(0.1))
+        }
+    }
+
+    func testComposerKeepsChineseTextAcrossRapidTypingAndClearing() throws {
         let app = launchApp(
             account: "loggedIn",
             additionalArguments: ["UITEST_RESET_CONTENT_SUBMISSION"]
@@ -1683,8 +1699,7 @@ final class TiebaPureUITests: XCTestCase {
                 field.typeText(text)
                 XCTAssertEqual(field.value as? String, text)
                 field.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: text.count))
-                let remaining = field.value as? String ?? ""
-                XCTAssertTrue(remaining.isEmpty || remaining == field.placeholderValue)
+                try assertCleared(field, afterDeleting: text)
             }
             field.typeText(finalText)
             XCTAssertEqual(field.value as? String, finalText)
@@ -2127,19 +2142,24 @@ final class TiebaPureUITests: XCTestCase {
     }
 
     private func returnFromBackground(_ app: XCUIApplication) {
-        if usesDuoDriver {
-            // The Duo simulator can ignore the simulated Home key. Switch
-            // to a system app on this disposable device without changing it.
+        if !usesDuoDriver {
+            XCUIDevice.shared.press(.home)
+        }
+        #if targetEnvironment(simulator)
+        // Both Duo and regular simulated phones can ignore the Home key.
+        // When the app is still foregrounded, switch to Settings without
+        // changing anything. Never relaunch a terminated app to pass a check.
+        if usesDuoDriver || app.state == .runningForeground {
+            print("Switching to Settings to exercise a real background transition")
             let settings = XCUIApplication(bundleIdentifier: "com.apple.Preferences")
             settings.activate()
             XCTAssertTrue(settings.wait(for: .runningForeground, timeout: 20))
-        } else {
-            XCUIDevice.shared.press(.home)
         }
-        // The app may already have been suspended before XCTest observes it.
+        #endif
+        // Suspension may precede the first state sample.
         let deadline = Date().addingTimeInterval(15)
         var state = app.state
-        while state != .runningBackground && state != .runningBackgroundSuspended && Date() < deadline {
+        while state == .runningForeground && Date() < deadline {
             RunLoop.current.run(until: Date().addingTimeInterval(0.1))
             state = app.state
         }
@@ -2466,9 +2486,7 @@ final class TiebaPureUITests: XCTestCase {
 
     func testForumInputCanDismissTheKeyboardWithoutEnteringTheForum() {
         let app = launchApp(disableAnimations: false)
-        rootTab("进吧", in: app).tap()
-        let field = app.textFields["输入吧名"]
-        XCTAssertTrue(field.waitForExistence(timeout: 8))
+        let field = enterForumHubFromHome(app)
         field.tap()
         field.typeText("test")
         let dismiss = app.buttons["forum-input-dismiss-keyboard"]
@@ -3720,15 +3738,7 @@ final class TiebaPureUITests: XCTestCase {
 
     func testForumUserProfileRightSwipeReturnsOnlyToForum() {
         let app = launchApp()
-        rootTab("进吧", in: app).tap()
-
-        let forumField = app.textFields["输入吧名"]
-        XCTAssertTrue(forumField.waitForExistence(timeout: 10))
-        forumField.tap()
-        forumField.typeText("测试")
-        app.buttons["进入贴吧"].tap()
-
-        XCTAssertTrue(app.navigationBars["测试吧"].waitForExistence(timeout: 10))
+        openTestForumFromHome(app)
         let userButton = app.buttons
             .matching(NSPredicate(format: "identifier BEGINSWITH %@", "feed-user-button-"))
             .firstMatch
@@ -3749,15 +3759,7 @@ final class TiebaPureUITests: XCTestCase {
 
     func testForumThreadUserProfileRightSwipeNeverSkipsThread() {
         let app = launchApp()
-        rootTab("进吧", in: app).tap()
-
-        let forumField = app.textFields["输入吧名"]
-        XCTAssertTrue(forumField.waitForExistence(timeout: 10))
-        forumField.tap()
-        forumField.typeText("测试")
-        app.buttons["进入贴吧"].tap()
-
-        XCTAssertTrue(app.navigationBars["测试吧"].waitForExistence(timeout: 10))
+        openTestForumFromHome(app)
         openFirstThread(in: app)
 
         for iteration in 0..<8 {
@@ -5647,10 +5649,7 @@ final class TiebaPureUITests: XCTestCase {
         XCTAssertTrue(player.waitForExistence(timeout: 8))
         if waitForForeground {
             XCTAssertTrue(app.buttons["video-unavailable-close"].waitForExistence(timeout: 5))
-            XCUIDevice.shared.press(.home)
-            XCTAssertTrue(app.wait(for: .runningBackground, timeout: 8))
-            app.activate()
-            XCTAssertTrue(app.wait(for: .runningForeground, timeout: 8))
+            returnFromBackground(app)
         }
         XCTAssertTrue(app.descendants(matching: .any)["video-loading-indicator"].waitForNonExistence(timeout: 8))
         XCTAssertFalse(app.descendants(matching: .any)["video-playback-failure"].exists)
@@ -7580,13 +7579,28 @@ final class TiebaPureUITests: XCTestCase {
         return searchField
     }
 
-    private func openFirstFollowedForum(in app: XCUIApplication) {
+    private func openTestForumFromHome(_ app: XCUIApplication) {
+        let forumField = enterForumHubFromHome(app)
+        forumField.tap()
+        forumField.typeText("测试")
+        app.buttons["进入贴吧"].tap()
+        XCTAssertTrue(app.navigationBars["测试吧"].waitForExistence(timeout: 10))
+    }
+
+    private func enterForumHubFromHome(_ app: XCUIApplication) -> XCUIElement {
+        XCTAssertTrue(app.wait(for: .runningForeground, timeout: 8))
         XCTAssertTrue(threadRows(in: app).firstMatch.waitForExistence(timeout: 30), "启动后首页未完成加载")
         let hub = rootTab("进吧", in: app)
         XCTAssertNotNil(waitForStableFrame(of: hub, consecutiveSamples: 3), "进吧标签尚未完成布局")
         XCTAssertTrue(waitForHittable(hub, expected: true, timeout: 8), "进吧标签不可点击")
         hub.tap()
-        XCTAssertTrue(app.textFields["输入吧名"].waitForExistence(timeout: 12), "点进吧后未进入吧列表")
+        let field = app.textFields["输入吧名"]
+        XCTAssertTrue(field.waitForExistence(timeout: 12), "点进吧后未进入吧列表")
+        return field
+    }
+
+    private func openFirstFollowedForum(in app: XCUIApplication) {
+        _ = enterForumHubFromHome(app)
         let forumRow = app.buttons.matching(identifier: "forum-hub-forum-row").firstMatch
         XCTAssertTrue(forumRow.waitForExistence(timeout: 12), "已进入进吧页，但未显示关注的吧")
         XCTAssertTrue(waitForHittable(forumRow, expected: true, timeout: 5))

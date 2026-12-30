@@ -319,17 +319,22 @@ def new_device(model, runtime, controller=None):
     raise SimulatorBootFailure(reason)
 
 
-def verify_cases(report, cases):
-    # -only-testing can silently ignore a renamed test. A zero exit alone
-    # is insufficient, especially for Duo tests gated on a runner variable.
-    passed = set()
+def iter_cases(report):
     pending = list(report["testNodes"])
     while pending:
         node = pending.pop()
         pending.extend(node.get("children", []))
         if node.get("nodeType") == "Test Case":
-            require(node.get("result") == "Passed", "Not passed: " + node["name"])
-            passed.add(node["nodeIdentifier"].removesuffix("()"))
+            yield node
+
+
+def verify_cases(report, cases):
+    # -only-testing can silently ignore a renamed test. A zero exit alone
+    # is insufficient, especially for Duo tests gated on a runner variable.
+    passed = set()
+    for node in iter_cases(report):
+        require(node.get("result") == "Passed", "Not passed: " + node["name"])
+        passed.add(node["nodeIdentifier"].removesuffix("()"))
     for case in cases:
         name = case.split("/", 1)[1]
         require(any(t == name or t.startswith(name + "/") for t in passed), "Missing test: " + case)
@@ -450,6 +455,19 @@ def summarize(model, runtime, result):
             print(f"### {device} · iOS {version[0]}.{version[1]}\n\n{result}", file=report)
 
 
+def failed_cases(folder):
+    # The temporary bundle disappears when the job exits. Report names only,
+    # never attachment contents or diagnostic strings from the simulator.
+    try:
+        results = max(folder.glob("Test-*.xcresult"), key=lambda p: int(p.stem.split("-")[1]))
+        raw = read("xcrun", "xcresulttool", "get", "test-results", "tests", "--path", results, timeout=30)
+        return sorted({node["name"] for node in iter_cases(json.loads(raw))
+                       if node.get("result") != "Passed" and re.fullmatch(r"test\w+(?:\(\))?", node["name"])})
+    except (ValueError, KeyError, TypeError, AttributeError, OSError, subprocess.SubprocessError):
+        # A runner may fail before it finishes writing a readable result.
+        return []
+
+
 def run_checks(model, runtime, folder):
     try:
         count, images = exercise(model, runtime, folder)
@@ -463,7 +481,9 @@ def run_checks(model, runtime, folder):
         summarize(model, runtime, "模拟器启动失败。全部用例交给 `duo-fresh-host` 运行。")
         mark_output("needs-fresh-host")
     except Exception:
-        summarize(model, runtime, "检查未通过。请查看运行日志中的首条错误。")
+        names = failed_cases(folder)
+        detail = "未通过的用例包括 " + "、".join(names) + "。" if names else ""
+        summarize(model, runtime, f"检查未通过。{detail}请查看运行日志中的首条错误。")
         raise
     else:
         result = f"{count} 项测试全部通过。"

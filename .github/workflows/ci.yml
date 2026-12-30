@@ -90,7 +90,8 @@ jobs:
       # the runner alive and let each test launch its own fresh app.
       - name: Fixture UI smoke tests
         run: |
-          xcodebuild -project TiebaPure.xcodeproj -scheme TiebaPure \
+          source scripts/ci-simulator.sh
+          ci_run_ui_tests -project TiebaPure.xcodeproj -scheme TiebaPure \
             -configuration Debug \
             -destination "platform=iOS Simulator,id=$SIMULATOR_UDID" \
             -derivedDataPath "$DERIVED_DATA" \
@@ -132,7 +133,8 @@ jobs:
 
       - name: iPad split layout smoke test
         run: |
-          xcodebuild -project TiebaPure.xcodeproj -scheme TiebaPure \
+          source scripts/ci-simulator.sh
+          ci_run_ui_tests -project TiebaPure.xcodeproj -scheme TiebaPure \
             -configuration Debug \
             -destination "platform=iOS Simulator,id=$SIMULATOR_UDID" \
             -derivedDataPath "$DERIVED_DATA" \

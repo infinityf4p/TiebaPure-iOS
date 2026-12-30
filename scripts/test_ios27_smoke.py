@@ -1,5 +1,6 @@
 from contextlib import redirect_stdout
 from io import StringIO
+import json
 import re
 import subprocess
 import tempfile
@@ -273,6 +274,33 @@ class SimulatorTests(unittest.TestCase):
                 self.assertIn("60 张截图", result)
                 self.assertIn("26 项测试全部通过", result)
                 self.assertEqual(result.count("duo-fixtures"), 1)
+
+    def test_failure_summary_names_only_unpassed_tests_and_preserves_original_error(self):
+        report = {"testNodes": [{"nodeType": "Test Plan", "children": [
+            {"nodeType": "Test Case", "result": "Passed", "name": "testDone()"},
+            {"nodeType": "Test Case", "result": "Failed", "name": "testEdit()", "message": "private"},
+            {"nodeType": "Test Case", "result": "Skipped", "name": "testNotRun"},
+            {"nodeType": "Test Failure", "name": "testDetails()"},
+        ]}]}
+        with tempfile.TemporaryDirectory() as tmp, patch.object(ci, "exercise") as exercise, \
+                patch.object(ci, "read") as read:
+            folder = Path(tmp)
+            out = folder / "summary"
+            (folder / "Test-1.xcresult").mkdir()
+            (folder / "Test-2.xcresult").mkdir()
+            exercise.side_effect = RuntimeError("fixture failure")
+            read.side_effect = [json.dumps(report), "truncated", subprocess.TimeoutExpired("xcrun", 30)]
+            with patch.dict(ci.os.environ, {"GITHUB_STEP_SUMMARY": str(out)}):
+                for _ in range(3):
+                    with self.assertRaisesRegex(RuntimeError, "fixture failure"):
+                        ci.run_checks(ci.PHONE, ci.RUNTIME, folder)
+            self.assertEqual(read.call_args.args[-1], folder / "Test-2.xcresult")
+            summary = out.read_text()
+            self.assertEqual(summary.count("检查未通过"), 3)
+            self.assertEqual(summary.count("testEdit()"), 1)
+            self.assertIn("testNotRun", summary)
+            for text in ("testDone", "private", "testDetails"):
+                self.assertNotIn(text, summary)
 
     def test_requires_every_selected_test_to_actually_run(self):
         case = {"nodeType": "Test Case", "name": "testOpen()", "result": "Passed",
