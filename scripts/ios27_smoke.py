@@ -398,6 +398,10 @@ def phone_cases():
         ui + "testDeepReplyLinksLandOnTheRequestedFloorWithoutSwiping",
         ui + "testForumThreadUserProfileRightSwipeNeverSkipsThread",
         ui + "testRepeatedUserProfileRightSwipesNeverSkipTheThread",
+        ui + "testObserveInputOne",
+        ui + "testObserveInputTwo",
+        ui + "testObserveInputThree",
+        ui + "testObserveForumEntry",
     ]
 
 

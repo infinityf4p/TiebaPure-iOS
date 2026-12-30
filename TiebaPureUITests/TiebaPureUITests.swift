@@ -1692,6 +1692,68 @@ final class TiebaPureUITests: XCTestCase {
         XCTAssertEqual(title.value as? String, "标题仍可编辑")
     }
 
+    private func observeRapidBursts() {
+        let app = launchApp(
+            account: "loggedIn",
+            additionalArguments: ["UITEST_RESET_CONTENT_SUBMISSION"]
+        )
+        beginNewThreadInFollowedForum(app)
+        let title = app.textFields["帖子标题"]
+        let body = app.textViews["正文内容"]
+        for (field, finalText) in [(title, "标题仍可编辑"), (body, "正文仍可编辑")] {
+            XCTAssertNotNil(waitForStableFrame(of: field, consecutiveSamples: 3))
+            XCTAssertTrue(waitForHittable(field, expected: true, timeout: 8))
+            field.tap()
+            // An empty editor and a shortening selection both exercise the
+            // update order. Send each burst without waiting between keys.
+            for cycle in 1...6 {
+                let text = cycle.isMultiple(of: 2) ? "第二次输入也要逐字保留" : "下滑退出前应询问是否保存"
+                field.typeText(text)
+                XCTAssertEqual(field.value as? String, text)
+                field.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: text.count))
+                let initial = field.value as? String
+                let first = initial ?? ""
+                if !first.isEmpty && first != field.placeholderValue {
+                    print("Input observation delayed: \(finalText) cycle \(cycle), initial \(first)")
+                    let end = Date(timeIntervalSinceNow: 3)
+                    var value = first
+                    repeat {
+                        RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.1))
+                        value = (field.value as? String) ?? ""
+                        if value.isEmpty || value == field.placeholderValue { break }
+                    } while Date() < end
+                    print("Input observation settled: \(finalText) cycle \(cycle), remaining [\(value)]")
+                    if !value.isEmpty && value != field.placeholderValue {
+                        print("Input counters", app.staticTexts.allElementsBoundByIndex.map(\.label).filter { $0.hasPrefix("已输入") })
+                        XCTFail("Still contains \(value) after \(cycle)")
+                    }
+                } else {
+                    print("Input observation: \(finalText) cycle \(cycle), first \(initial ?? "nil")")
+                }
+            }
+            field.typeText(finalText)
+            XCTAssertEqual(field.value as? String, finalText)
+        }
+        XCTAssertEqual(title.value as? String, "标题仍可编辑")
+    }
+
+    func testObserveInputOne() { observeRapidBursts() }
+    func testObserveInputTwo() { observeRapidBursts() }
+    func testObserveInputThree() { observeRapidBursts() }
+
+    func testObserveForumEntry() {
+        for _ in 0..<5 {
+            let app = launchApp()
+            XCTAssertTrue(app.wait(for: .runningForeground, timeout: 8))
+            XCTAssertTrue(threadRows(in: app).firstMatch.waitForExistence(timeout: 30))
+            let hub = rootTab("进吧", in: app)
+            XCTAssertNotNil(waitForStableFrame(of: hub, consecutiveSamples: 3))
+            XCTAssertTrue(waitForHittable(hub, expected: true, timeout: 8))
+            hub.tap()
+            XCTAssertTrue(app.textFields["输入吧名"].waitForExistence(timeout: 12))
+        }
+    }
+
     func testComposerPromptsForUnsavedChangesFromCancelAndSwipeDismissal() {
         let app = launchApp(
             account: "loggedIn",
