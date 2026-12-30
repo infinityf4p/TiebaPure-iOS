@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 import re
+import struct
 import subprocess
 import sys
 import tempfile
@@ -146,6 +147,40 @@ class DuoDriver:
         require(state["orientation"] == orientation, "Wrong orientation for " + pose)
         return state
 
+    def capture(self, state, label, deadline):
+        # simctl can time out even after the pose has settled. Never publish
+        # its partial file, replay the hinge change or repeat a UI action.
+        command = ("io", self.device, "screenshot", "--display=" + str(state["displayId"]))
+        with tempfile.TemporaryDirectory(dir=RESULTS) as folder:
+            image = Path(folder) / "frame.png"
+            remaining = deadline - time.monotonic()
+            require(remaining > 0, f"Pose did not settle in time to capture {label}")
+            try:
+                sim(*command, image, timeout=min(90, remaining))
+            except subprocess.TimeoutExpired:
+                if deadline - time.monotonic() <= 30:
+                    raise
+                current = self.control("state", timeout=30)
+                keys = ("activeScreen", "displayId", "orientation", "sizePoints", "hingeAngle")
+                require(current["udid"] == self.device and all(current[key] == state[key] for key in keys),
+                        f"Duo display changed while capturing {label}")
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise
+                print(f"::warning::Retrying only the timed-out screenshot for {label}")
+                image = Path(folder) / "retry.png"
+                sim(*command, image, timeout=min(90, remaining))
+            require(image.is_file() and image.stat().st_size > 20000, f"Missing or blank screenshot at {label}")
+            data = image.read_bytes()
+            require(data.startswith(b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR") and
+                    data.endswith(b"\x00\x00\x00\x00IEND\xaeB\x60\x82"), f"Incomplete screenshot at {label}")
+            width, height = struct.unpack_from(">II", data, 16)
+            # Both Duo displays are 3x. Check the orientation as well as the screen.
+            points = state["sizePoints"]
+            require((width, height) == tuple(round(3 * p) for p in points),
+                    f"Screenshot dimensions do not match the Duo display at {label}")
+            image.replace(RESULTS / (label + ".png"))
+
     def snapshot(self, pose, label):
         require(re.fullmatch(r"[a-z0-9-]+", label), "Bad capture name")
         print("Duo request", label, pose)
@@ -154,11 +189,11 @@ class DuoDriver:
             state = self.move("cover")
             width, height = state["sizePoints"]
             return f"ok {width} {height}"
+        # Leave time for the response before XCTest's 290-second request limit.
+        deadline = time.monotonic() + 265
         state = self.move(pose)
         time.sleep(1.2)
-        path = RESULTS / (label + ".png")
-        sim("io", self.device, "screenshot", "--display=" + str(state["displayId"]), path)
-        require(path.stat().st_size > 20000, f"Missing or blank screenshot at {label}")
+        self.capture(state, label, deadline)
         record = {k: state[k] for k in ("hingeAngle", "activeScreen", "sizePoints", "orientation")}
         print("Duo pose", label, record)
         self.records.append(dict(name=label, **record))

@@ -2142,27 +2142,36 @@ final class TiebaPureUITests: XCTestCase {
     }
 
     private func returnFromBackground(_ app: XCUIApplication) {
-        if !usesDuoDriver {
-            XCUIDevice.shared.press(.home)
+        func waitUntilInactive() -> XCUIApplication.State {
+            // The device event returns before the system app switch animation.
+            // We can also miss the brief interval before suspension.
+            let deadline = Date().addingTimeInterval(15)
+            var state = app.state
+            while state == .runningForeground && Date() < deadline {
+                RunLoop.current.run(until: Date().addingTimeInterval(0.1))
+                state = app.state
+            }
+            return state
         }
-        #if targetEnvironment(simulator)
-        // Both Duo and regular simulated phones can ignore the Home key.
-        // When the app is still foregrounded, switch to Settings without
-        // changing anything. Never relaunch a terminated app to pass a check.
-        if usesDuoDriver || app.state == .runningForeground {
-            print("Switching to Settings to exercise a real background transition")
+
+        if usesDuoDriver {
+            // The Duo simulator ignores the simulated Home key.
             let settings = XCUIApplication(bundleIdentifier: "com.apple.Preferences")
             settings.activate()
             XCTAssertTrue(settings.wait(for: .runningForeground, timeout: 20))
+        } else {
+            XCUIDevice.shared.press(.home)
+        }
+        var state = waitUntilInactive()
+        #if targetEnvironment(simulator)
+        if !usesDuoDriver && state == .runningForeground {
+            // Retry only the simulator's undelivered hardware key. Launching
+            // a different app mid-transition can race SpringBoard on iOS 27.
+            print("Still in foreground after 15 seconds, sending the simulator Home key again")
+            XCUIDevice.shared.press(.home)
+            state = waitUntilInactive()
         }
         #endif
-        // Suspension may precede the first state sample.
-        let deadline = Date().addingTimeInterval(15)
-        var state = app.state
-        while state == .runningForeground && Date() < deadline {
-            RunLoop.current.run(until: Date().addingTimeInterval(0.1))
-            state = app.state
-        }
         guard state == .runningBackground || state == .runningBackgroundSuspended else {
             return XCTFail("未成功进入后台，应用状态 \(state.rawValue)")
         }

@@ -2,6 +2,8 @@ from contextlib import redirect_stdout
 from io import StringIO
 import json
 import re
+import struct
+import zlib
 import subprocess
 import tempfile
 import unittest
@@ -9,6 +11,16 @@ from pathlib import Path
 from unittest.mock import Mock, patch
 
 import ios27_smoke as ci
+
+
+def fixture_png(width=1398, height=2034):
+    def chunk(kind, data):
+        return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
+
+    header = struct.pack(">IIBBBBB", width, height, 8, 0, 0, 0, 0)
+    pixels = (b"\0" + bytes(range(256)) * (width // 256) + b"\0" * (width % 256)) * height
+    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", header) +
+            chunk(b"IDAT", zlib.compress(pixels, level=1)) + chunk(b"IEND", b""))
 
 
 class SimulatorTests(unittest.TestCase):
@@ -226,16 +238,87 @@ class SimulatorTests(unittest.TestCase):
                     patch.object(ci.time, "sleep"), patch.object(ci, "sim") as capture:
                 driver.snapshot("prepareCover", "prepare")
                 capture.assert_not_called()
-                capture.side_effect = lambda *args: args[-1].write_bytes(b"")
+                capture.side_effect = lambda *args, **kwargs: args[-1].write_bytes(b"")
                 with self.assertRaisesRegex(RuntimeError, "blank screenshot"):
                     driver.snapshot("cover", "blank")
                 self.assertFalse(output.exists())
 
-                capture.side_effect = lambda *args: args[-1].write_bytes(b"x" * 20001)
+                png = fixture_png()
+                capture.side_effect = lambda *args, **kwargs: args[-1].write_bytes(png[:-1])
+                with self.assertRaisesRegex(RuntimeError, "Incomplete screenshot"):
+                    driver.snapshot("cover", "partial")
+                capture.side_effect = lambda *args, **kwargs: args[-1].write_bytes(fixture_png(2034, 1398))
+                with self.assertRaisesRegex(RuntimeError, "dimensions"):
+                    driver.snapshot("cover", "rotated")
+                self.assertFalse(output.exists())
+                self.assertFalse(list(root.iterdir()))
+                capture.side_effect = lambda *args, **kwargs: args[-1].write_bytes(png)
                 for name in ("reader-cover", "reader-return"):
                     self.assertEqual(driver.snapshot("cover", name), "ok 466 678")
                     self.assertIn(name, (root / "poses.json").read_text())
                     self.assertEqual(output.read_text(), "has-fixtures=true\n")
+
+    def test_only_timed_out_capture_is_retried_on_the_same_display(self):
+        with tempfile.TemporaryDirectory() as tmp, redirect_stdout(StringIO()):
+            root = Path(tmp)
+            device = ci.DuoDriver("fixture", "cli", root)
+            state = dict(udid="fixture", hingeAngle=0, activeScreen="cover", sizePoints=[466, 678],
+                         orientation="portrait", displayId=1)
+            png = fixture_png()
+            paths = []
+
+            def timeout_then_capture(*args, **kwargs):
+                paths.append(args[-1])
+                if len(paths) == 1:
+                    args[-1].write_bytes(png[:-1])
+                    raise subprocess.TimeoutExpired("simctl", 90)
+                args[-1].write_bytes(png)
+
+            with patch.object(ci, "RESULTS", root), patch.object(ci, "mark_output") as mark, \
+                    patch.object(device, "move", return_value=state) as move, \
+                    patch.object(device, "control", return_value=state) as control, \
+                    patch.object(ci.time, "sleep"), patch.object(ci, "sim", side_effect=timeout_then_capture) as take:
+                self.assertEqual(device.snapshot("cover", "fixture-cover"), "ok 466 678")
+                move.assert_called_once_with("cover")
+                control.assert_called_once_with("state", timeout=30)
+                self.assertEqual(take.call_count, 2)
+                self.assertNotEqual(paths[0], paths[1])
+                self.assertFalse(any(p.exists() for p in paths))
+                self.assertEqual((root / "fixture-cover.png").read_bytes(), png)
+                self.assertEqual(len(device.records), 1)
+                mark.assert_called_once_with("has-fixtures")
+
+    def test_screenshot_failure_never_replays_a_pose_or_produces_a_false_success(self):
+        with tempfile.TemporaryDirectory() as tmp, redirect_stdout(StringIO()):
+            root = Path(tmp)
+            device = ci.DuoDriver("fixture", "cli", root)
+            state = dict(udid="fixture", hingeAngle=0, activeScreen="cover", sizePoints=[466, 678],
+                         orientation="portrait", displayId=1)
+            with patch.object(ci, "RESULTS", root), patch.object(ci.time, "monotonic", return_value=100), \
+                    patch.object(device, "control") as control, patch.object(ci, "sim") as take:
+                take.side_effect = subprocess.TimeoutExpired("simctl", 90)
+                control.return_value = dict(state, displayId=2)
+                with self.assertRaisesRegex(RuntimeError, "display changed"):
+                    device.capture(state, "changed", 270)
+                self.assertEqual(take.call_count, 1)
+                control.return_value = state
+                with self.assertRaises(subprocess.TimeoutExpired):
+                    device.capture(state, "hung", 160)
+                self.assertEqual(take.call_count, 3)
+                self.assertEqual(take.call_args.kwargs["timeout"], 60)
+                with self.assertRaises(subprocess.TimeoutExpired):
+                    device.capture(state, "budget", 120)
+                self.assertEqual(take.call_count, 4)
+                self.assertEqual(take.call_args.kwargs["timeout"], 20)
+                with self.assertRaisesRegex(RuntimeError, "did not settle"):
+                    device.capture(state, "late", 95)
+                self.assertEqual(take.call_count, 4)
+                take.side_effect = subprocess.CalledProcessError(1, "simctl")
+                with self.assertRaises(subprocess.CalledProcessError):
+                    device.capture(state, "error", 270)
+                self.assertEqual(take.call_count, 5)
+                self.assertFalse(list(root.iterdir()))
+                self.assertFalse(device.records)
 
     def test_only_an_unstarted_suite_can_move_to_a_new_host_once(self):
         with tempfile.TemporaryDirectory() as tmp, patch.object(ci, "exercise") as exercise:
