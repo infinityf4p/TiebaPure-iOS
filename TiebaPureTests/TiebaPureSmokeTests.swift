@@ -3615,6 +3615,37 @@ final class TiebaPureSmokeTests: XCTestCase {
         XCTAssertLessThan(SubpostPreviewLayout.openAllHitHeight, 44)
     }
 
+    func testSubpostSheetAcceptsOnlyOneCompletionPerAnimation() {
+        var animation = SubpostSheetAnimation()
+        let dismiss = animation.begin(.dismiss)
+        XCTAssertEqual(animation.take(generation: dismiss), .dismiss)
+        XCTAssertNil(animation.take(generation: dismiss))
+        XCTAssertNil(animation.pendingGeneration)
+
+        let restore = animation.begin(.restore, observing: 0)
+        XCTAssertEqual(animation.observedTarget, 0)
+        XCTAssertEqual(animation.pendingGeneration, restore)
+        XCTAssertNil(animation.take(generation: dismiss))
+        XCTAssertEqual(animation.take(generation: restore), .restore)
+        XCTAssertNil(animation.observedTarget)
+    }
+
+    func testSubpostSheetIgnoresReplacedAndCancelledAnimations() {
+        var animation = SubpostSheetAnimation()
+        let original = animation.begin(.restore)
+        let afterRotation = animation.begin(.dismiss, observing: 900)
+        XCTAssertNil(animation.take(generation: original))
+        XCTAssertEqual(animation.observedTarget, 900)
+        XCTAssertEqual(animation.pending, .dismiss)
+
+        animation.cancel()
+        XCTAssertNil(animation.take(generation: afterRotation))
+        XCTAssertNil(animation.observedTarget)
+        let current = animation.begin(.dismiss)
+        XCTAssertNil(animation.take(generation: afterRotation))
+        XCTAssertEqual(animation.take(generation: current), .dismiss)
+    }
+
     func testSubpostSheetTitle() {
         XCTAssertEqual(SubpostSheetTitle.text(floor: 2, count: 10), "2楼的回复(10条)")
     }

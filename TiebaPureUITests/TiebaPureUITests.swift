@@ -4900,6 +4900,21 @@ final class TiebaPureUITests: XCTestCase {
         let returned = try XCTUnwrap(waitForStableFrame(of: parent, consecutiveSamples: 3)).minY
         XCTAssertGreaterThan(returned, middle + 80)
         XCTAssertLessThan(returned, startY - 30)
+
+        // The moving content can be offscreen while its transparent system
+        // sheet still intercepts every tap. Reopen from the same parent.
+        let open = app.buttons["查看全部4条回复"]
+        let done = app.buttons["thread-subpost-done"]
+        func closeSheet() {
+            XCTAssertTrue(waitForHittable(done, expected: true, timeout: 6))
+            done.tap()
+            XCTAssertTrue(title.waitForNonExistence(timeout: 6))
+            XCTAssertTrue(waitForHittable(open, expected: true, timeout: 6))
+        }
+        closeSheet()
+        open.tap()
+        XCTAssertTrue(title.waitForExistence(timeout: 6))
+        closeSheet()
     }
 
     func testShortSubpostSheetReturnsToRestAfterAlternatingDrags() throws {

@@ -13,9 +13,37 @@ enum SubpostSheetDismissAxis: Equatable {
     case pullDown
 }
 
-private enum SubpostLegacyAnimationCompletion {
-    case dismiss
-    case restore
+// The animation callback and a delayed recovery can both arrive. Only the
+// first signal for the current movement may release the sheet or its controls.
+struct SubpostSheetAnimation {
+    enum Completion: Equatable {
+        case dismiss
+        case restore
+    }
+
+    private(set) var generation: UInt = 0
+    private(set) var pending: Completion?
+    private(set) var observedTarget: CGFloat?
+
+    var pendingGeneration: UInt? { pending == nil ? nil : generation }
+
+    mutating func begin(_ completion: Completion, observing target: CGFloat? = nil) -> UInt {
+        generation &+= 1
+        pending = completion
+        observedTarget = target
+        return generation
+    }
+
+    mutating func take(generation: UInt) -> Completion? {
+        guard self.generation == generation, let pending else { return nil }
+        cancel()
+        return pending
+    }
+
+    mutating func cancel() {
+        pending = nil
+        observedTarget = nil
+    }
 }
 
 private struct SubpostLegacyAnimationCompletionObserver: AnimatableModifier {
@@ -146,9 +174,7 @@ struct SubpostSheetInteractiveDismissSurface<Content: View>: View {
     @State private var isContentAtTop = true
     @State private var legacyPullDownStartedAtTop = false
     @State private var legacyPullDownRejected = false
-    @State private var legacyAnimationGeneration: UInt = 0
-    @State private var legacyAnimationTarget: CGFloat?
-    @State private var legacyAnimationCompletion: SubpostLegacyAnimationCompletion?
+    @State private var sheetAnimation = SubpostSheetAnimation()
     @GestureState private var dismissGestureIsActive = false
 
     init(
@@ -186,9 +212,9 @@ struct SubpostSheetInteractiveDismissSurface<Content: View>: View {
                 .modifier(
                     SubpostLegacyAnimationCompletionObserver(
                         observedValue: verticalOffset,
-                        targetValue: legacyAnimationTarget,
-                        generation: legacyAnimationGeneration,
-                        completion: { completeLegacyAnimation(generation: $0) }
+                        targetValue: sheetAnimation.observedTarget,
+                        generation: sheetAnimation.generation,
+                        completion: { completeAnimation(generation: $0) }
                     )
                 )
                 .environment(
@@ -219,15 +245,16 @@ struct SubpostSheetInteractiveDismissSurface<Content: View>: View {
                 .compatibleOnChange(of: containerSize) { previousSize, newSize in
                     guard previousSize != newSize else { return }
                     if phase == .dismissing {
+                        guard sheetAnimation.pending == .dismiss else { return }
                         // Rotation during the short completion animation must
                         // never make an already-hidden surface visible again.
                         let targetOffset = max(verticalOffset, newSize.height + 32)
                         if #available(iOS 17.0, *) {
                             verticalOffset = targetOffset
                         } else {
-                            beginLegacyAnimation(
-                                target: targetOffset,
-                                animation: .easeIn(duration: reduceMotion ? 0.12 : 0.24),
+                            animate(
+                                to: targetOffset,
+                                with: .easeIn(duration: reduceMotion ? 0.12 : 0.24),
                                 completion: .dismiss
                             )
                         }
@@ -246,6 +273,18 @@ struct SubpostSheetInteractiveDismissSurface<Content: View>: View {
             SubpostSheetTransparentHostInstaller()
                 .frame(width: 0, height: 0)
                 .accessibilityHidden(true)
+        }
+        // SwiftUI can move the entire surface offscreen without delivering
+        // its completion. Allow both 0.22–0.24s animations ample time first.
+        .task(id: sheetAnimation.pendingGeneration) { [sheetAnimation] in
+            guard sheetAnimation.pending != nil else { return }
+            do {
+                try await Task.sleep(nanoseconds: 600_000_000)
+            } catch {
+                return
+            }
+            guard !Task.isCancelled else { return }
+            completeAnimation(generation: sheetAnimation.generation)
         }
         .compatibleOnChange(of: isEnabled) { _, enabled in
             guard enabled == false, phase == .tracking else { return }
@@ -466,30 +505,12 @@ struct SubpostSheetInteractiveDismissSurface<Content: View>: View {
         // A short, fast full-height slide can be as disorienting as a long one.
         // Keep the interactive drag, then finish without extra travel.
         if reduceMotion {
-            cancelLegacyAnimationCompletion()
+            sheetAnimation.cancel()
             verticalOffset = targetOffset
             onDismiss()
             return
         }
-        let duration = 0.24
-        if #available(iOS 17.0, *) {
-            cancelLegacyAnimationCompletion()
-            withAnimation(
-                .easeIn(duration: duration),
-                completionCriteria: .logicallyComplete
-            ) {
-                verticalOffset = targetOffset
-            } completion: {
-                guard phase == .dismissing else { return }
-                onDismiss()
-            }
-        } else {
-            beginLegacyAnimation(
-                target: targetOffset,
-                animation: .easeIn(duration: duration),
-                completion: .dismiss
-            )
-        }
+        animate(to: targetOffset, with: .easeIn(duration: 0.24), completion: .dismiss)
     }
 
     private func restore() {
@@ -498,51 +519,37 @@ struct SubpostSheetInteractiveDismissSurface<Content: View>: View {
         rejectedCurrentGesture = false
 
         if reduceMotion {
-            cancelLegacyAnimationCompletion()
+            sheetAnimation.cancel()
             verticalOffset = 0
             activeDismissAxis = nil
             phase = .idle
             return
         }
-        let duration = 0.22
+        animate(to: 0, with: .spring(duration: 0.22, bounce: 0.08), completion: .restore)
+    }
+
+    private func animate(
+        to target: CGFloat,
+        with animation: Animation,
+        completion: SubpostSheetAnimation.Completion
+    ) {
         if #available(iOS 17.0, *) {
-            cancelLegacyAnimationCompletion()
-            withAnimation(
-                .spring(duration: duration, bounce: 0.08),
-                completionCriteria: .logicallyComplete
-            ) {
-                verticalOffset = 0
+            let generation = sheetAnimation.begin(completion)
+            withAnimation(animation, completionCriteria: .logicallyComplete) {
+                verticalOffset = target
             } completion: {
-                guard phase == .restoring else { return }
-                activeDismissAxis = nil
-                phase = .idle
+                completeAnimation(generation: generation)
             }
         } else {
-            beginLegacyAnimation(
-                target: 0,
-                animation: .spring(duration: duration, bounce: 0.08),
-                completion: .restore
-            )
+            _ = sheetAnimation.begin(completion, observing: target)
+            withAnimation(animation) {
+                verticalOffset = target
+            }
         }
     }
 
-    private func beginLegacyAnimation(
-        target: CGFloat,
-        animation: Animation,
-        completion: SubpostLegacyAnimationCompletion
-    ) {
-        legacyAnimationGeneration &+= 1
-        legacyAnimationTarget = target
-        legacyAnimationCompletion = completion
-        withAnimation(animation) {
-            verticalOffset = target
-        }
-    }
-
-    private func completeLegacyAnimation(generation: UInt) {
-        guard generation == legacyAnimationGeneration,
-              let completion = legacyAnimationCompletion else { return }
-        cancelLegacyAnimationCompletion()
+    private func completeAnimation(generation: UInt) {
+        guard let completion = sheetAnimation.take(generation: generation) else { return }
         switch completion {
         case .dismiss:
             guard phase == .dismissing else { return }
@@ -554,12 +561,6 @@ struct SubpostSheetInteractiveDismissSurface<Content: View>: View {
         }
     }
 
-    private func cancelLegacyAnimationCompletion() {
-        legacyAnimationGeneration &+= 1
-        legacyAnimationTarget = nil
-        legacyAnimationCompletion = nil
-    }
-
     /// SwiftUI's `DragGesture` does not expose UIKit's cancelled/failed states.
     /// Rotation, scene deactivation, or removal of the gesture host can
     /// therefore interrupt a drag without calling `onEnded`. Reset all
@@ -567,7 +568,7 @@ struct SubpostSheetInteractiveDismissSurface<Content: View>: View {
     /// surface or a permanently rejected gesture.
     private func cancelInterruptedGesture() {
         guard phase != .dismissing else { return }
-        cancelLegacyAnimationCompletion()
+        sheetAnimation.cancel()
         phase = .idle
         verticalOffset = 0
         rejectedCurrentGesture = false
