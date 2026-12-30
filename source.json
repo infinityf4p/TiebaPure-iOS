@@ -20,6 +20,13 @@
       },
       "versions": [
         {
+          "version": "1.5.1",
+          "date": "2026-12-30T22:47:47Z",
+          "downloadURL": "https://github.com/infinityf4p/TiebaPure-iOS/releases/download/v1.5.1/TiebaPure-v1.5.1-unsigned.ipa",
+          "size": 9595357,
+          "minOSVersion": "16.4"
+        },
+        {
           "version": "1.5.0",
           "date": "2026-12-28T22:01:14Z",
           "downloadURL": "https://github.com/infinityf4p/TiebaPure-iOS/releases/download/v1.5.0/TiebaPure-v1.5.0-unsigned.ipa",
