@@ -122,6 +122,8 @@ struct ContentComposerView: View {
     @Environment(\.verticalSizeClass) private var verticalSizeClass
     @FocusState private var focusedField: ContentComposerField?
     @ScaledMetric(relativeTo: .body) private var editorMinimumHeight = 180
+    // One line each for the reply context, body and attachment headings.
+    @ScaledMetric(relativeTo: .body) private var replyLabelHeight: CGFloat = 64
 
     init(
         target: ContentSubmissionTarget,
@@ -233,15 +235,21 @@ struct ContentComposerView: View {
     }
 
     private func fields(in size: CGSize) -> some View {
-        let compact = size.height < max(220, editorMinimumHeight + 40)
+        let showsPhotos = !editor.attachments.isEmpty || editor.photoLoadProgress != nil
+        let layout = ContentComposerFieldLayout(
+            availableHeight: size.height,
+            preferredHeight: editorMinimumHeight,
+            labelHeight: replyLabelHeight,
+            showsPhotos: showsPhotos
+        )
+        let compact = layout.compact
         let sideBySide = compact && size.width >= 440 && target.kind == .newThread
         let inputs = sideBySide
             ? AnyLayout(HStackLayout(alignment: .top, spacing: 12))
             : AnyLayout(VStackLayout(alignment: .leading, spacing: compact ? 8 : 20))
-        let height = min(max(editorMinimumHeight, 132), max(64, size.height - 4))
 
         return ScrollView {
-            VStack(alignment: .leading, spacing: compact ? 8 : 20) {
+            VStack(alignment: .leading, spacing: layout.spacing) {
                 if !compact { contextSection }
 
                 inputs {
@@ -250,18 +258,18 @@ struct ContentComposerView: View {
                             .frame(width: sideBySide ? min(240, size.width / 3) : nil)
                     }
 
-                    bodySection(height: height, compact: compact)
+                    bodySection(height: layout.bodyHeight, compact: compact)
                 }
 
                 if compact { contextSection }
-                if editor.attachments.isEmpty == false || editor.photoLoadProgress != nil {
+                if showsPhotos {
                     attachmentSection
                 }
                 statusSection
             }
             .frame(maxWidth: 720, alignment: .leading)
             .padding(.horizontal, 16)
-            .padding(.vertical, compact ? 2 : 20)
+            .padding(.vertical, compact ? 2 : layout.spacing)
         }
         .scrollDismissesKeyboard(.interactively)
         .accessibilityIdentifier("content-composer-scroll-view")
@@ -363,7 +371,7 @@ struct ContentComposerView: View {
     }
 
     private func bodySection(height: CGFloat, compact: Bool) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: ContentComposerFieldLayout.bodyHeadingGap) {
             if !compact { bodyHeading }
 
             ZStack(alignment: .topLeading) {
@@ -396,7 +404,7 @@ struct ContentComposerView: View {
     }
 
     private var attachmentSection: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: ContentComposerFieldLayout.photoHeadingGap) {
             HStack(alignment: .firstTextBaseline) {
                 Text("图片")
                     .font(.headline)
@@ -421,7 +429,10 @@ struct ContentComposerView: View {
                                 .font(.caption.monospacedDigit())
                                 .foregroundStyle(.secondary)
                         }
-                        .frame(width: 88, height: 88)
+                        .frame(
+                            width: ContentComposerFieldLayout.thumbnailSize,
+                            height: ContentComposerFieldLayout.thumbnailSize
+                        )
                         .background(Color(uiColor: .secondarySystemGroupedBackground))
                         .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
                         .accessibilityElement(children: .combine)
@@ -429,7 +440,7 @@ struct ContentComposerView: View {
                         .accessibilityValue("已完成 \(progress.completed) 张，共 \(progress.total) 张")
                     }
                 }
-                .padding(.vertical, 2)
+                .padding(.vertical, ContentComposerFieldLayout.thumbnailInset)
             }
             .scrollIndicators(.hidden)
         }
@@ -955,6 +966,36 @@ private final class ContentComposerDismissalGate: ObservableObject {
     }
 }
 
+struct ContentComposerFieldLayout {
+    static let bodyHeadingGap: CGFloat = 8
+    static let photoHeadingGap: CGFloat = 10
+    static let thumbnailSize: CGFloat = 88
+    static let thumbnailInset: CGFloat = 2
+
+    let compact: Bool
+    let spacing: CGFloat
+    let bodyHeight: CGFloat
+
+    init(availableHeight: CGFloat, preferredHeight: CGFloat, labelHeight: CGFloat, showsPhotos: Bool) {
+        compact = availableHeight < max(220, preferredHeight + 40)
+        let normal = min(max(preferredHeight, 132), max(64, availableHeight - 4))
+        guard showsPhotos, !compact else {
+            spacing = compact ? 8 : 20
+            bodyHeight = normal
+            return
+        }
+
+        // Keep the cursor and photo row above the toolbar. Tighten the two
+        // outer margins and two section gaps before shortening the editor.
+        // Wrapped prompts and very large text can still scroll.
+        let photoRow = Self.thumbnailSize + 2 * Self.thumbnailInset
+        let room = availableHeight - labelHeight - Self.bodyHeadingGap - Self.photoHeadingGap - photoRow
+        spacing = min(20, max(8, (room - normal) / 4))
+        let minimumWritingHeight: CGFloat = 88
+        bodyHeight = min(normal, max(minimumWritingHeight, room - 4 * spacing))
+    }
+}
+
 enum ContentComposerPolicy {
     static func showsTitle(for kind: ContentSubmissionKind) -> Bool {
         kind == .newThread
@@ -1327,7 +1368,10 @@ private struct ContentComposerAttachmentView: View {
                         .overlay { ProgressView() }
                 }
             }
-            .frame(width: 88, height: 88)
+            .frame(
+                width: ContentComposerFieldLayout.thumbnailSize,
+                height: ContentComposerFieldLayout.thumbnailSize
+            )
             .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
 
             Button(action: onRemove) {
@@ -1341,7 +1385,10 @@ private struct ContentComposerAttachmentView: View {
             .buttonStyle(.plain)
             .accessibilityLabel("移除图片")
         }
-        .frame(width: 88, height: 88)
+        .frame(
+            width: ContentComposerFieldLayout.thumbnailSize,
+            height: ContentComposerFieldLayout.thumbnailSize
+        )
         .accessibilityElement(children: .contain)
         .task(id: attachment.id) {
             let data = attachment.data
