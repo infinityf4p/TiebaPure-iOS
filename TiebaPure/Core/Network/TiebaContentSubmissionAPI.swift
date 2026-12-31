@@ -524,7 +524,6 @@ struct TiebaWebReplySubmissionResponseDTO: Decodable {
 
 enum TiebaContentSubmissionRequestFactory {
     static let clientVersion = "12.35.1.0"
-    static let postingLoginClientVersion = "22.5.1.0"
 
     private static let webUserAgent = "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) "
         + "AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1"
@@ -920,13 +919,13 @@ extension TiebaAPI {
         let response: LoginResponseDTO
         do {
             response = try await client.postForm(
-                .postingLogin,
+                .login,
                 fields: [
-                    "_client_version": TiebaContentSubmissionRequestFactory.postingLoginClientVersion,
+                    "_client_version": TiebaClientVersion.v22.rawValue,
                     "bdusstoken": account.bduss
                 ],
                 headers: [
-                    "User-Agent": "tieba/\(TiebaContentSubmissionRequestFactory.postingLoginClientVersion) skin/default"
+                    "User-Agent": "tieba/\(TiebaClientVersion.v22.rawValue) skin/default"
                 ],
                 signingSecret: "tiebaclient!!!",
                 as: LoginResponseDTO.self
