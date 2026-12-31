@@ -58,6 +58,10 @@ struct UserProfileView: View {
     @State private var followTask: Task<Void, Never>?
     @State private var isUpdatingFollow = false
     @State private var userActionError: String?
+    /// Published copy of ForumAvatarIndex, which SwiftUI cannot observe. The
+    /// profile endpoint carries no forum avatar, so this is the lookup that
+    /// turns a followed-forum row into a real image instead of an initial.
+    @State private var forumAvatarURLs: [Int64: URL] = [:]
     @State private var selectedThread: UserProfileThreadRoute?
     @State private var selectedForum: Forum?
     @State private var selectedRelationshipKind: UserRelationshipKind?
@@ -469,9 +473,18 @@ struct UserProfileView: View {
                     } label: {
                         HStack(spacing: TiebaPureTheme.Spacing.sm) {
                             AvatarView(
-                                url: forum.avatarURL,
+                                url: forumAvatarURL(for: forum),
                                 title: forum.displayName,
-                                size: TiebaPureTheme.AvatarSize.medium
+                                size: TiebaPureTheme.AvatarSize.medium,
+                                // A profile's followed-forum rows carry no
+                                // avatar from the service, so show the forum's
+                                // first character rather than an empty
+                                // silhouette. The avatar-carrying endpoint is
+                                // only available for the signed-in account.
+                                fallbackInitial: AvatarInitialPolicy.initial(
+                                    from: forum.name,
+                                    forum.displayName
+                                )
                             )
 
                             Text(forum.displayName)
@@ -503,7 +516,46 @@ struct UserProfileView: View {
                 }
             }
             .background(Color(uiColor: .systemBackground))
+            .task(id: profile.user.id) {
+                await loadForumAvatarsIfNeeded(profile.followedForums)
+            }
         }
+    }
+
+    /// The profile row's own avatarURL is always nil: the endpoint behind the
+    /// 关注的吧 list does not return one. The forum ID is still enough to reuse
+    /// an avatar that the followed-forum endpoints already delivered.
+    private func forumAvatarURL(for forum: Forum) -> URL? {
+        forumAvatarURLs[forum.id] ?? forum.avatarURL
+    }
+
+    /// Fills in the avatars of the rows on screen.
+    ///
+    /// The shared index usually already has them from the 进吧 hub. When it does
+    /// not — or when its rows could not be turned into URLs — this asks the
+    /// followed-forum list endpoint, which carries the same avatars in a
+    /// different shape, once per session. The count line is what tells the two
+    /// apart on a device: rows without a forum ID, rows whose avatar did not
+    /// parse, and a genuinely avatar-less account all look the same on screen.
+    private func loadForumAvatarsIfNeeded(_ forums: [Forum]) async {
+        let cached = ForumAvatarIndex.shared.snapshot
+        if cached.isEmpty == false {
+            forumAvatarURLs = cached
+        }
+        if ForumAvatarIndex.shared.needsFetch, let account {
+            ForumAvatarIndex.shared.markFetchAttempted()
+            if let fetched = try? await environment.api.followedForums(account: account) {
+                ForumAvatarIndex.shared.store(forums: fetched)
+                forumAvatarURLs = ForumAvatarIndex.shared.snapshot
+            }
+        }
+        await AppLog.shared.record(
+            .info,
+            "关注吧头像",
+            "关注的吧 (forums.count) 行，带吧 id 的 (forums.filter { $0.id > 0 }.count) 行，"
+                + "命中头像 (forums.filter { forumAvatarURL(for: $0) != nil }.count) 行，"
+                + "缓存 (forumAvatarURLs.count) 条"
+        )
     }
 
     // The loaded profile carries the authoritative user id; before it arrives

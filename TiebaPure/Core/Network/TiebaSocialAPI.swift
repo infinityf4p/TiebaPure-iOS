@@ -352,11 +352,16 @@ struct FollowedForumGuideResponseDTO: Decodable {
         var forumID: Int64
         var level: Int
         var isSignedToday: Bool
+        /// Every guide row carries a signed forum avatar. It used to be dropped
+        /// here, which is why the profile's followed-forum list had no image to
+        /// show even though the app had just downloaded 40 of them.
+        var avatar: String?
 
         enum CodingKeys: String, CodingKey {
             case forumID = "forum_id"
             case level = "level_id"
             case isSignedToday = "is_sign"
+            case avatar
         }
 
         init(from decoder: Decoder) throws {
@@ -364,6 +369,7 @@ struct FollowedForumGuideResponseDTO: Decodable {
             forumID = container.flexibleInt64(forKey: .forumID)
             level = container.flexibleInt(forKey: .level)
             isSignedToday = container.flexibleBool(forKey: .isSignedToday)
+            avatar = container.decodeStringIfPresent(forKey: .avatar)
         }
     }
 
@@ -421,7 +427,8 @@ extension TiebaAPI {
                 return FollowedForumStatus(
                     forumID: forum.forumID,
                     level: max(forum.level, 0),
-                    isSignedToday: forum.isSignedToday
+                    isSignedToday: forum.isSignedToday,
+                    avatarURL: TiebaURL.forumAvatar(forum.avatar)
                 )
             }
 
@@ -432,6 +439,26 @@ extension TiebaAPI {
                     + "原始\(response.forums.count)条 有效\(decoded.count)条 "
                     + "等级分布=\(Self.levelHistogram(decoded))"
             )
+
+            // Every row carries an avatar string, so a page that yields no
+            // usable URL means the shape is not what the normalizer expects.
+            // Record the shape (never the value) instead of leaving the list on
+            // initial letters with no explanation.
+            let rawAvatarCount = response.forums.filter {
+                ($0.avatar?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false)
+            }.count
+            let parsedAvatarCount = decoded.filter { $0.avatarURL != nil }.count
+            if rawAvatarCount > 0, parsedAvatarCount == 0 {
+                let firstRawAvatar = response.forums
+                    .first { $0.avatar?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false }?
+                    .avatar
+                await AppLog.shared.record(
+                    .warning,
+                    "关注吧头像",
+                    "第\(page)页 服务端给了 \(rawAvatarCount) 个头像，但没有一个能变成 URL；"
+                        + "样例形态 \(TiebaURL.shapeDescription(firstRawAvatar))"
+                )
+            }
 
             // A first page without the list is either an account with no
             // followed forums or a field-name miss. Only known schema keys
@@ -457,6 +484,14 @@ extension TiebaAPI {
             "进吧等级",
             "汇总 \(statuses.count) 个贴吧，等级>0 的 \(statuses.filter { $0.level > 0 }.count) 个，"
                 + "已签到 \(statuses.filter(\.isSignedToday).count) 个"
+        )
+        // These rows already carry every followed forum's avatar, so the
+        // profile's 关注的吧 list can show real images without another request.
+        let storedAvatarCount = ForumAvatarIndex.shared.store(statuses: statuses)
+        await AppLog.shared.record(
+            .info,
+            "关注吧头像",
+            "进吧等级存入 \(storedAvatarCount)/\(statuses.count) 个头像"
         )
         return statuses
     }
