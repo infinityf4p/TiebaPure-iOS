@@ -667,7 +667,7 @@ final class UserProfileTests: XCTestCase {
             let path = try XCTUnwrap(request.url?.path)
             switch path {
             case "/c/s/login":
-                XCTAssertEqual(request.url?.host, "c.tieba.baidu.com")
+                XCTAssertEqual(request.url?.host, "tiebac.baidu.com")
                 return Data(#"{"error_code":"110001","error_msg":"登录已失效"}"#.utf8)
             case "/mo/q/newmoindex":
                 XCTAssertEqual(request.url?.host, "tieba.baidu.com")
