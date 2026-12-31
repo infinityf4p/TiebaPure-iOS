@@ -552,9 +552,9 @@ struct UserProfileView: View {
         await AppLog.shared.record(
             .info,
             "关注吧头像",
-            "关注的吧 (forums.count) 行，带吧 id 的 (forums.filter { $0.id > 0 }.count) 行，"
-                + "命中头像 (forums.filter { forumAvatarURL(for: $0) != nil }.count) 行，"
-                + "缓存 (forumAvatarURLs.count) 条"
+            "关注的吧 \(forums.count) 行，带吧 id 的 \(forums.filter { $0.id > 0 }.count) 行，"
+                + "命中头像 \(forums.filter { forumAvatarURL(for: $0) != nil }.count) 行，"
+                + "缓存 \(forumAvatarURLs.count) 条"
         )
     }
 
