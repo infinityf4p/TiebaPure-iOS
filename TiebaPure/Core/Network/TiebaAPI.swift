@@ -662,6 +662,60 @@ extension TiebaAPI {
         return PostMapper.subpostPage(from: response, requestedPage: page)
     }
 
+    /// The floor that holds a 楼中楼 reply.
+    ///
+    /// The reply feed identifies a 楼中楼 only by its own post ID and carries no
+    /// parent floor with it, and that ID is not a floor, so a reader handed the
+    /// ID has nothing to scroll to. The service resolves a post ID inside a
+    /// thread to the floor it belongs to, so the reply ID is sent as both the
+    /// post to locate (`pid`) and the reply to open (`spid`); the answer's
+    /// `post` is then the parent floor.
+    func subpostLocation(
+        account: Account?,
+        threadID: Int64,
+        forumID: Int64,
+        subpostID: UInt64
+    ) async throws -> SubpostLocation? {
+        guard subpostID > 0, threadID > 0, forumID > 0 else { return nil }
+        let requestSubpostID = try TiebaRequestValuePolicy.signedIdentifier(subpostID)
+        var requestData = Tieba_PbFloor_PbFloorRequestData()
+        requestData.common = requestBuilder.common(account: account, version: .threadRead)
+        requestData.forumID = forumID
+        requestData.kz = threadID
+        requestData.pid = requestSubpostID
+        requestData.spid = requestSubpostID
+        requestData.pn = try TiebaRequestValuePolicy.signedPage(1)
+        requestData.scrDip = requestBuilder.screenScale
+        requestData.scrH = Int32(requestBuilder.screenHeight)
+        requestData.scrW = Int32(requestBuilder.screenWidth)
+        requestData.isCommReverse = 0
+        requestData.oriUgcType = 0
+
+        var request = Tieba_PbFloor_PbFloorRequest()
+        request.data = requestData
+
+        let multipart = try requestBuilder.multipart(
+            protobuf: request,
+            account: account,
+            includeSToken: false
+        )
+        let response = try await client.postProtobuf(
+            .pbFloor,
+            body: multipart.body,
+            contentType: multipart.contentType,
+            headers: ["User-Agent": requestData.common.userAgent],
+            as: Tieba_PbFloor_PbFloorResponse.self
+        )
+        try validateTiebaError(response.error)
+        guard response.hasData, response.data.hasPost else { return nil }
+        let floorPost = response.data.post
+        // The service answers with a floor, never with the 楼中楼 itself. A reply
+        // ID coming back means it resolved `pid` to the reply, and that ID cannot
+        // be used as a scroll target, so the location stays unknown.
+        guard floorPost.id > 0, floorPost.id != subpostID else { return nil }
+        return SubpostLocation(floorPostID: floorPost.id, floor: Int(floorPost.floor))
+    }
+
     static func shouldFallbackFromForumProtobuf(_ error: Error) -> Bool {
         if error is CancellationError || error is URLError || error is TiebaHTTPError || error is TiebaAPIError {
             return false

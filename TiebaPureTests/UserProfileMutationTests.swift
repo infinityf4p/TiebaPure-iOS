@@ -563,6 +563,73 @@ final class UserProfileMutationTests: XCTestCase {
         XCTAssertTrue(ProfileMutationURLProtocol.records(id: harness.id).isEmpty)
     }
 
+    func testSubpostLocationResolvesTheParentFloorOfAReply() async throws {
+        let harness = makeAPI(mode: .finalResponse(
+            try Self.subpostFloorResponse(floorPostID: 3001, floor: 7)
+        ))
+        defer { ProfileMutationURLProtocol.remove(id: harness.id) }
+
+        let location = try await harness.api.subpostLocation(
+            account: Self.account,
+            threadID: 1001,
+            forumID: 73,
+            subpostID: 2002
+        )
+
+        XCTAssertEqual(location?.floorPostID, 3001, "楼中楼要跳到父楼层，不是它自己的 ID")
+        XCTAssertEqual(location?.floor, 7)
+        XCTAssertEqual(
+            ProfileMutationURLProtocol.records(id: harness.id).map(\.path),
+            ["/c/f/pb/floor"],
+            "定位只查一次楼层接口，不取 tbs、也不发任何写请求"
+        )
+    }
+
+    func testSubpostLocationRejectsAnAnswerThatEchoesTheReplyItself() async throws {
+        let harness = makeAPI(mode: .finalResponse(
+            try Self.subpostFloorResponse(floorPostID: 2002, floor: 0)
+        ))
+        defer { ProfileMutationURLProtocol.remove(id: harness.id) }
+
+        let location = try await harness.api.subpostLocation(
+            account: Self.account,
+            threadID: 1001,
+            forumID: 73,
+            subpostID: 2002
+        )
+
+        XCTAssertNil(location, "把楼中楼 ID 原样答回来时，这个 ID 不能当成可跳转的楼层")
+    }
+
+    func testSubpostLocationSkipsTheRequestWithoutAForumToAskAbout() async throws {
+        let harness = makeAPI(mode: .success)
+        defer { ProfileMutationURLProtocol.remove(id: harness.id) }
+
+        let location = try await harness.api.subpostLocation(
+            account: Self.account,
+            threadID: 1001,
+            forumID: 0,
+            subpostID: 2002
+        )
+
+        XCTAssertNil(location)
+        XCTAssertTrue(
+            ProfileMutationURLProtocol.records(id: harness.id).isEmpty,
+            "缺少贴吧 ID 时不能拿一个注定失败的请求去换一次等待"
+        )
+    }
+
+    private static func subpostFloorResponse(floorPostID: UInt64, floor: UInt32) throws -> Data {
+        var post = Tieba_Post()
+        post.id = floorPostID
+        post.floor = floor
+        var data = Tieba_PbFloor_PbFloorResponseData()
+        data.post = post
+        var response = Tieba_PbFloor_PbFloorResponse()
+        response.data = data
+        return try response.serializedData()
+    }
+
     func testDeleteTransportAndDecodeFailuresHaveUnknownOutcomeWithoutRetry() async {
         for mode in [ProfileMutationStubMode.transportFailure, .decodeFailure] {
             let harness = makeAPI(mode: mode)
@@ -1305,6 +1372,14 @@ private final class ProfileMutationURLProtocol: URLProtocol {
         switch url.path {
         case "/c/s/login":
             respond(Data(#"{"error_code":"0","anti":{"tbs":"fresh-tbs"}}"#.utf8))
+        case "/c/f/pb/floor":
+            // The floor lookup that turns a 楼中楼 reply ID into its parent floor.
+            switch mode {
+            case .finalResponse(let data):
+                respond(data)
+            default:
+                respond(Data(#"{"error_code":0,"error_msg":""}"#.utf8))
+            }
         case "/c/c/profile/modify", "/c/c/bawu/delthread":
             switch mode {
             case .success:
