@@ -148,6 +148,12 @@ enum ContentDraftImageBlobCodec {
     private static let maximumUUIDBytes = 64
     private static let maximumMIMETypeBytes = 128
 
+    /// Bytes an encoded container costs before the first attachment. A draft
+    /// saved without images still carries this header, so "the blob is not
+    /// empty" cannot answer "does this draft have attachments" — 我的草稿 would
+    /// label every text-only draft as carrying pictures.
+    static let emptyContainerByteCount = headerSize
+
     static func encode(_ images: [ContentSubmissionImage]) throws -> Data {
         var blob = Data()
         blob.append(magic)
@@ -1319,4 +1325,65 @@ final class ContentDraftStore {
     func repairLegacyMetadataAndPruneAsync() async -> Bool {
         await persistence.repairLegacyMetadataAndPruneAsync()
     }
+
+    /// Every draft this account holds, newest first, for 我的草稿.
+    ///
+    /// Built from the record enumeration the migration path already needs —
+    /// a manifest of identities plus one read per record — so no backend had to
+    /// grow an API for a list screen. Attachment bytes are only counted, never
+    /// decoded: a draft can carry megabytes of images and this runs on the main
+    /// actor.
+    func summaries(accountID: String) async throws -> [ContentDraftSummary] {
+        let manifest = try await persistence.migrationManifest()
+        var summaries: [ContentDraftSummary] = []
+        for entry in manifest.entries where entry.accountID == accountID {
+            try Task.checkCancellation()
+            let record = try await persistence.migrationRecord(identity: entry.identity)
+            guard let target = try? JSONDecoder().decode(
+                ContentSubmissionTarget.self,
+                from: record.targetData
+            ), target.draftKey == record.targetKey else {
+                continue
+            }
+            summaries.append(
+                ContentDraftSummary(
+                    accountID: record.accountID,
+                    target: target,
+                    title: record.title,
+                    body: record.body,
+                    updatedAt: record.updatedAt,
+                    attachmentByteCount: entry.imagesByteCount,
+                    hasAttachments: entry.imagesByteCount
+                        > ContentDraftImageBlobCodec.emptyContainerByteCount
+                )
+            )
+        }
+        return summaries.sorted { $0.updatedAt > $1.updatedAt }
+    }
+}
+
+/// One stored draft as 我的草稿 needs it: where it would be posted, what it
+/// says, and how much attachment data it holds.
+struct ContentDraftSummary: Identifiable, Equatable, Sendable {
+    let accountID: String
+    let target: ContentSubmissionTarget
+    let title: String
+    let body: String
+    let updatedAt: Date
+    /// Encoded attachment size, header included. The list never decodes the
+    /// images themselves.
+    let attachmentByteCount: Int
+    /// Whether the draft actually carries at least one attachment, which the
+    /// raw byte count cannot say: an empty container is still a valid blob.
+    let hasAttachments: Bool
+
+    var id: String { "\(accountID)\u{1f}\(target.draftKey)" }
+
+    /// Attachment bytes without the container header, for display only.
+    var attachmentPayloadByteCount: Int {
+        max(attachmentByteCount - ContentDraftImageBlobCodec.emptyContainerByteCount, 0)
+    }
+
+    /// The same label the editor shows for this target.
+    var prompt: String { target.prompt }
 }

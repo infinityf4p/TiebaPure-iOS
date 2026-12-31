@@ -208,6 +208,88 @@ final class ContentDraftTests: XCTestCase {
     }
 
     @MainActor
+    func testSummariesListOneAccountNewestFirst() async throws {
+        let store = ContentDraftStore(modelContainer: try makeInMemoryModelContainer())
+        let firstTarget = makeTarget(threadID: 100)
+        let secondTarget = makeTarget(threadID: 200)
+
+        // Written through the same path the editor uses. The list is read back
+        // through the record actor, which only ever sees drafts written the way
+        // the app writes them.
+        try await store.saveAsync(
+            accountID: "account-a",
+            target: firstTarget,
+            title: "A1",
+            body: "first",
+            images: [],
+            updatedAt: Date(timeIntervalSince1970: 10)
+        )
+        try await store.saveAsync(
+            accountID: "account-a",
+            target: secondTarget,
+            title: "A2",
+            body: "second",
+            images: [],
+            updatedAt: Date(timeIntervalSince1970: 20)
+        )
+        try await store.saveAsync(
+            accountID: "account-b",
+            target: firstTarget,
+            title: "B1",
+            body: "third",
+            images: [],
+            updatedAt: Date(timeIntervalSince1970: 30)
+        )
+
+        let summaries = try await store.summaries(accountID: "account-a")
+
+        XCTAssertEqual(summaries.count, 2, "只列这个账号的草稿")
+        XCTAssertEqual(summaries.map(\.title), ["A2", "A1"], "新的排在前面")
+        XCTAssertEqual(summaries[0].target.draftKey, secondTarget.draftKey)
+        XCTAssertEqual(summaries[0].body, "second")
+        XCTAssertEqual(summaries[0].updatedAt, Date(timeIntervalSince1970: 20))
+        XCTAssertEqual(summaries[0].prompt, secondTarget.prompt)
+        XCTAssertFalse(
+            summaries[0].hasAttachments,
+            "没有图片的草稿仍带着 8 字节空容器头部，不能因此算成有附件"
+        )
+        XCTAssertEqual(
+            summaries[0].attachmentByteCount,
+            ContentDraftImageBlobCodec.emptyContainerByteCount
+        )
+        XCTAssertEqual(summaries[0].attachmentPayloadByteCount, 0)
+    }
+
+    @MainActor
+    func testSummariesCountAttachmentsAndFollowDeletion() async throws {
+        let store = ContentDraftStore(modelContainer: try makeInMemoryModelContainer())
+        let target = makeTarget()
+
+        try await store.saveAsync(
+            accountID: "account",
+            target: target,
+            title: "标题",
+            body: "正文",
+            images: [makeImage(64)],
+            updatedAt: Date(timeIntervalSince1970: 5)
+        )
+
+        var summaries = try await store.summaries(accountID: "account")
+        XCTAssertEqual(summaries.count, 1)
+        XCTAssertTrue(summaries[0].hasAttachments, "带图片的草稿要在列表里标出来")
+        XCTAssertGreaterThan(summaries[0].attachmentByteCount, 0)
+        XCTAssertGreaterThan(
+            summaries[0].attachmentPayloadByteCount,
+            0,
+            "展示的附件大小要扣掉容器头部"
+        )
+
+        XCTAssertTrue(store.delete(accountID: "account", target: target))
+        summaries = try await store.summaries(accountID: "account")
+        XCTAssertTrue(summaries.isEmpty, "删掉之后列表里不能还留着这一份")
+    }
+
+    @MainActor
     func testImagesRoundTrip() throws {
         let store = ContentDraftStore(modelContainer: try makeInMemoryModelContainer())
         let target = makeTarget()

@@ -89,6 +89,30 @@ struct TiebaAPI: TiebaAPIService {
         )
     }
 
+    /// Mints a write token on the protobuf host.
+    ///
+    /// The app host's `/c/s/login` is the client's sync channel: it carries
+    /// `channel_id` / `authsid` and parks the request for the poll window before
+    /// it answers, which measured a steady 20.1s on device. The same path on the
+    /// protobuf host, asked with only the credential, answers immediately with
+    /// the same payload, and is the route the posting layer has always used.
+    /// Callers keep their own error mapping: this throws what the transport
+    /// throws and never inspects `error_code`.
+    func writeTokenLogin(bduss: String) async throws -> LoginResponseDTO {
+        try await client.postForm(
+            .postingLogin,
+            fields: [
+                "_client_version": TiebaClientVersion.v22.rawValue,
+                "bdusstoken": bduss
+            ],
+            headers: [
+                "User-Agent": "tieba/\(TiebaClientVersion.v22.rawValue) skin/default"
+            ],
+            signingSecret: "tiebaclient!!!",
+            as: LoginResponseDTO.self
+        )
+    }
+
     func initNickname(bduss: String, stoken: String, baiduID: String = "") async throws -> InitNicknameResponseDTO {
         let timestamp = Int64(Date().timeIntervalSince1970 * 1_000)
         var fields = requestBuilder.officialCommonFields(
