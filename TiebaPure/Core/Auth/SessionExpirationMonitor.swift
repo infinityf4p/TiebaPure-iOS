@@ -171,13 +171,9 @@ struct SessionMonitoringTiebaAPI: TiebaAPIService {
         }
     }
 
-    func userReplies(
-        account: Account?,
-        userID: Int64,
-        page: Int
-    ) async throws -> OwnRepliesPage {
+    func ownReplies(account: Account, page: Int) async throws -> OwnRepliesPage {
         try await monitored(account: account) {
-            try await base.userReplies(account: account, userID: userID, page: page)
+            try await base.ownReplies(account: account, page: page)
         }
     }
 

@@ -10,8 +10,6 @@ enum UserProfileRequestFactory {
     static let ownThreadDeleteClientVersion = "12.25.1.0"
     /// The mini/subapp client version the JSON reply feed answers to.
     static let ownPostClientVersion = "7.2.0.0"
-    /// Category for the reply feed's own entries in 设置 → 诊断日志.
-    static let replyFeedLogCategory = "本人回帖"
 
     static func profileRequest(
         account: Account?,
@@ -358,20 +356,16 @@ extension TiebaAPI {
         return UserProfileMapper.threadsPage(from: response, page: page)
     }
 
-    /// The account's own replies (本人回帖).
-    ///
-    /// Same path as `userThreads`, but the JSON/mini form with `is_thread = 0`:
-    /// the reply list lives in `post_list[].content[]`, which the committed
-    /// protobuf schema has no field for, so the protobuf form can only ever
-    /// report thread-level rows. An empty `post_list` with `error_code = 0` is a
-    /// server-side answer, not a decode failure, so it is logged as such.
-    func userReplies(account: Account?, userID: Int64, page: Int) async throws -> OwnRepliesPage {
-        guard userID > 0 else { throw UserProfileAPIError.missingUserIdentifier }
+    /// JSON includes the nested replies that are absent from the thread-feed protobuf.
+    func ownReplies(account: Account, page: Int) async throws -> OwnRepliesPage {
+        guard let userID = Int64(account.uid), userID > 0 else {
+            throw UserProfileAPIError.missingUserIdentifier
+        }
         let requestedPage = try TiebaRequestValuePolicy.unsignedPage(page)
         let timestamp = Int64(Date().timeIntervalSince1970 * 1_000)
         var fields = requestBuilder.officialCommonFields(
-            bduss: account?.bduss,
-            baiduID: account?.baiduID,
+            bduss: account.bduss,
+            baiduID: account.baiduID,
             clientVersion: UserProfileRequestFactory.ownPostClientVersion,
             timestamp: timestamp
         )
@@ -388,7 +382,7 @@ extension TiebaAPI {
             .userPosts,
             fields: fields,
             headers: requestBuilder.officialHeaders(
-                baiduID: account?.baiduID,
+                baiduID: account.baiduID,
                 clientVersion: UserProfileRequestFactory.ownPostClientVersion,
                 timestamp: timestamp
             ),
@@ -399,22 +393,7 @@ extension TiebaAPI {
             code: response.errorCode,
             message: response.errorMessage
         )
-        let repliesPage = UserProfileMapper.ownRepliesPage(from: response, page: page)
-        if repliesPage.replies.isEmpty {
-            await AppLog.shared.record(
-                .warning,
-                UserProfileRequestFactory.replyFeedLogCategory,
-                "第\(requestedPage)页 error_code=0 但 post_list 里没有任何回复"
-                    + "（主题行 \(response.threads.count) 条）：接口可能不再返回本人回帖，见该页原始结构"
-            )
-        } else {
-            await AppLog.shared.record(
-                .info,
-                UserProfileRequestFactory.replyFeedLogCategory,
-                "第\(requestedPage)页 主题行 \(response.threads.count) 条 回复 \(repliesPage.replies.count) 条"
-            )
-        }
-        return repliesPage
+        return UserProfileMapper.ownRepliesPage(from: response, page: page)
     }
 
     func updateOwnProfile(account: Account, request: UserProfileEditRequest) async throws {
@@ -460,80 +439,31 @@ extension TiebaAPI {
         )
     }
 
-    /// Deletes one of the account's own replies.
-    ///
-    /// The reply's own post ID is the target, and the thread ID is only context:
-    /// deleting the thread's first post here would remove the whole thread, so a
-    /// reply whose own ID is missing is refused before the request is built.
-    ///
-    /// The write token hop used to cost twenty seconds on its own, so the two
-    /// hops are still timed apart rather than as one total: the service also
-    /// keeps returning the reply in its own list for a while afterwards, and
-    /// where the time went and whether the service accepted it are both worth
-    /// recording.
     func deleteOwnReply(account: Account, reply: OwnReply) async throws {
         try Task.checkCancellation()
         try UserProfileRequestFactory.validateReplyDeletionTarget(reply)
-        let startedAt = Date()
-        var tokenSeconds: TimeInterval = 0
-        do {
-            let tbs = try await refreshedClientTBS(for: account)
-            tokenSeconds = Date().timeIntervalSince(startedAt)
-            try Task.checkCancellation()
-            let timestamp = Int64(Date().timeIntervalSince1970 * 1_000)
-            let fields = try UserProfileRequestFactory.deletePostFields(
-                account: account,
-                tbs: tbs,
-                reply: reply,
-                requestBuilder: requestBuilder,
+        let tbs = try await refreshedClientTBS(for: account)
+        try Task.checkCancellation()
+        let timestamp = Int64(Date().timeIntervalSince1970 * 1_000)
+        let fields = try UserProfileRequestFactory.deletePostFields(
+            account: account,
+            tbs: tbs,
+            reply: reply,
+            requestBuilder: requestBuilder,
+            timestamp: timestamp
+        )
+        let response = try await sendFinalUserProfileMutation(
+            endpoint: .deleteOwnPost,
+            fields: fields,
+            headers: requestBuilder.officialHeaders(
+                baiduID: account.baiduID,
+                clientVersion: UserProfileRequestFactory.ownThreadDeleteClientVersion,
                 timestamp: timestamp
             )
-            let dispatchedAt = Date()
-            let response = try await sendFinalUserProfileMutation(
-                endpoint: .deleteOwnPost,
-                fields: fields,
-                headers: requestBuilder.officialHeaders(
-                    baiduID: account.baiduID,
-                    clientVersion: UserProfileRequestFactory.ownThreadDeleteClientVersion,
-                    timestamp: timestamp
-                )
-            )
-            try TiebaResponseValidator.validate(
-                code: response.errorCode,
-                message: response.errorMessage
-            )
-            await Self.recordReplyDeletion(
-                reply: reply,
-                tokenSeconds: tokenSeconds,
-                submitSeconds: Date().timeIntervalSince(dispatchedAt),
-                failure: nil
-            )
-        } catch {
-            await Self.recordReplyDeletion(
-                reply: reply,
-                tokenSeconds: tokenSeconds,
-                submitSeconds: nil,
-                failure: ReaderErrorMessage.message(for: error)
-            )
-            throw error
-        }
-    }
-
-    /// The write token and the submit fail for different reasons, so the two hops
-    /// are timed apart instead of as one total.
-    private static func recordReplyDeletion(
-        reply: OwnReply,
-        tokenSeconds: TimeInterval,
-        submitSeconds: TimeInterval?,
-        failure: String?
-    ) async {
-        let token = String(format: "%.1fs", tokenSeconds)
-        let submit = submitSeconds.map { String(format: "%.1fs", $0) } ?? "未发出"
-        await AppLog.shared.record(
-            failure == nil ? .info : .warning,
-            "删除回帖",
-            "pid=\(reply.id) 主题=\(reply.threadID) 取令牌=\(token) 提交=\(submit) 结果="
-                + (failure.map { "失败：\($0)" } ?? "成功")
+        )
+        try TiebaResponseValidator.validate(
+            code: response.errorCode,
+            message: response.errorMessage
         )
     }
 
@@ -711,9 +641,13 @@ struct UserPostFeedDTO: Decodable {
         init(from decoder: Decoder) throws {
             let container = try decoder.container(keyedBy: CodingKeys.self)
             postID = container.flexibleUInt64(forKey: .postID)
+            guard postID > 0 else {
+                throw DecodingError.dataCorruptedError(forKey: .postID, in: container, debugDescription: "Invalid reply ID")
+            }
             createTime = container.flexibleIntValue(forKey: .createTime)
             postType = container.flexibleIntValue(forKey: .postType)
-            contents = (try? container.decodeIfPresent([ContentDTO].self, forKey: .contents)) ?? []
+            let segments = try? container.decode([FailableDecodable<ContentDTO>].self, forKey: .contents)
+            contents = segments?.compactMap(\.value) ?? []
         }
     }
 
@@ -736,9 +670,12 @@ struct UserPostFeedDTO: Decodable {
             let container = try decoder.container(keyedBy: CodingKeys.self)
             forumID = container.flexibleInt64(forKey: .forumID)
             threadID = container.flexibleInt64(forKey: .threadID)
+            guard threadID > 0 else {
+                throw DecodingError.dataCorruptedError(forKey: .threadID, in: container, debugDescription: "Invalid thread ID")
+            }
             forumName = container.flexibleString(forKey: .forumName)
             title = container.flexibleString(forKey: .title)
-            replies = (try? container.decodeIfPresent([ReplyDTO].self, forKey: .replies)) ?? []
+            replies = try container.replyFeedRows(forKey: .replies)
         }
     }
 
@@ -756,22 +693,37 @@ struct UserPostFeedDTO: Decodable {
 
     init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
-        threads = (try? container.decodeIfPresent([ThreadDTO].self, forKey: .threads)) ?? []
-        errorCode = Int(container.flexibleString(forKey: .errorCode)) ?? 0
+        if let code = try? container.decode(Int.self, forKey: .errorCode) {
+            errorCode = code
+        } else if let code = Int(try container.decode(String.self, forKey: .errorCode)) {
+            errorCode = code
+        } else {
+            throw DecodingError.dataCorruptedError(forKey: .errorCode, in: container, debugDescription: "Invalid status")
+        }
         errorMessage = container.flexibleString(forKey: .errorMessage)
         hidePost = container.flexibleIntValue(forKey: .hidePost)
+        // Service errors and hidden feeds legitimately have no list.
+        threads = errorCode == 0 && hidePost == 0 ? try container.replyFeedRows(forKey: .threads) : []
     }
 }
 
 private extension KeyedDecodingContainer {
+    /// Preserve well-formed siblings, but never present an unreadable page as an empty feed.
+    func replyFeedRows<Row: Decodable>(forKey key: Key) throws -> [Row] {
+        let items = try decode([FailableDecodable<Row>].self, forKey: key)
+        let rows = items.compactMap(\.value)
+        guard items.isEmpty || !rows.isEmpty else {
+            throw DecodingError.dataCorruptedError(forKey: key, in: self, debugDescription: "No valid reply feed rows")
+        }
+        return rows
+    }
+
     func flexibleString(forKey key: Key) -> String {
         if let value = try? decodeIfPresent(String.self, forKey: key) { return value }
         if let value = try? decodeIfPresent(Int.self, forKey: key) { return String(value) }
         if let value = try? decodeIfPresent(Int64.self, forKey: key) { return String(value) }
         if let value = try? decodeIfPresent(Double.self, forKey: key) {
-            // `error_code: 0.0` is a status, not a decimal: keep the integral
-            // value so a fractional spelling cannot read as success.
-            return value == value.rounded() ? String(Int(value)) : String(value)
+            return Int(exactly: value).map(String.init) ?? String(value)
         }
         return ""
     }

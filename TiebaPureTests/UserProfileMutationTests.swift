@@ -583,11 +583,7 @@ final class UserProfileMutationTests: XCTestCase {
         let harness = makeAPI(mode: .success)
         defer { ProfileMutationURLProtocol.remove(id: harness.id) }
 
-        let page = try await harness.api.userReplies(
-            account: Self.account,
-            userID: 42,
-            page: 1
-        )
+        let page = try await harness.api.ownReplies(account: Self.account, page: 1)
 
         let records = ProfileMutationURLProtocol.records(id: harness.id)
         XCTAssertEqual(records.map(\.path), ["/c/u/feed/userpost"])
@@ -1767,6 +1763,69 @@ extension UserProfileMutationTests {
             } catch UserProfileAPIError.missingProfile {
                 XCTAssertEqual(ProfileMutationURLProtocol.records(id: harness.id).count, 1)
             }
+        }
+    }
+}
+
+extension UserProfileMutationTests {
+    private func decodeReplyFeed(_ json: String) throws -> UserPostFeedDTO {
+        try JSONDecoder().decode(UserPostFeedDTO.self, from: Data(json.utf8))
+    }
+
+    func testReplyFeedKeepsValidNeighboursAtEveryNestingLevel() throws {
+        let data = """
+        {"error_code":"0","post_list":[
+          null,{"thread_id":0,"content":[{"post_id":1}]},
+          {"thread_id":"1001","forum_name":"测试","content":[
+            {"post_id":2001,"post_content":[{"text":"前"},null,{"text":"后"}]},
+            null,{"post_id":-1},{"post_id":2003,"create_time":-1},{"post_id":2001}
+          ]},
+          {"thread_id":1002,"content":"invalid"},
+          {"thread_id":1003,"title":1e100,"content":[{"post_id":"2004","post_type":"1"}]}
+        ]}
+        """
+        let page = UserProfileMapper.ownRepliesPage(from: try decodeReplyFeed(data), page: 1)
+        XCTAssertEqual(page.replies.map(\.id), [2001, 2003, 2004])
+        XCTAssertEqual(page.replies.first?.body, "前后")
+        XCTAssertNil(page.replies[1].createdAt)
+        XCTAssertEqual(page.replies.last?.isSubpost, true)
+    }
+
+    func testReplyFeedRejectsUnrecognizedStatusAndUnreadableLists() {
+        for status in ["null", "false", "0.5", "1e100", #""invalid""#, #""0.0""#, "{}"] {
+            XCTAssertThrowsError(try decodeReplyFeed(#"{"error_code":\#(status),"post_list":[]}"#), status)
+        }
+        XCTAssertThrowsError(try decodeReplyFeed(#"{"post_list":[]}"#))
+        XCTAssertThrowsError(try decodeReplyFeed(#"{"error_code":0}"#))
+        for rows in ["{}", "null", "[null]", #"[{"thread_id":3}]"#, #"[{"thread_id":1,"content":[{"post_id":"0"}]}]"#] {
+            XCTAssertThrowsError(try decodeReplyFeed(#"{"error_code":0,"post_list":\#(rows)}"#), rows)
+        }
+    }
+
+    func testReplyFeedDistinguishesEmptyHiddenAndExpiredResponses() throws {
+        let empty = try decodeReplyFeed(#"{"error_code":0.0,"post_list":[]}"#)
+        let page = UserProfileMapper.ownRepliesPage(from: empty, page: 1)
+        XCTAssertEqual(page.visibility, .visible)
+        XCTAssertFalse(page.hasMore)
+        XCTAssertTrue(page.replies.isEmpty)
+        let hidden = try decodeReplyFeed(#"{"error_code":"0","hide_post":1}"#)
+        XCTAssertEqual(UserProfileMapper.ownRepliesPage(from: hidden, page: 1).visibility, .privateContent)
+        let expired = try decodeReplyFeed(#"{"error_code":"110001","error_msg":"expired","post_list":{}}"#)
+        XCTAssertThrowsError(try TiebaResponseValidator.validate(code: expired.errorCode, message: expired.errorMessage)) {
+            guard case TiebaAPIError.sessionExpired = $0 else { return XCTFail("Unexpected error \($0)") }
+        }
+    }
+
+    func testOwnRepliesRequiresAnAccountIDBeforeSending() async throws {
+        let harness = makeAPI(mode: .success)
+        defer { ProfileMutationURLProtocol.remove(id: harness.id) }
+        var account = Self.account
+        account.uid = "invalid"
+        do {
+            _ = try await harness.api.ownReplies(account: account, page: 1)
+            XCTFail("Invalid account should never fetch replies")
+        } catch UserProfileAPIError.missingUserIdentifier {
+            XCTAssertTrue(ProfileMutationURLProtocol.records(id: harness.id).isEmpty)
         }
     }
 }

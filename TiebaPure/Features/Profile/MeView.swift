@@ -458,8 +458,6 @@ struct MyRepliesView: View {
     @State private var deletingReplyID: UInt64?
     @State private var actionError: String?
 
-    private var userID: Int64 { Int64(account.uid) ?? 0 }
-
     var body: some View {
         Group {
             if isLoading, replies.isEmpty {
@@ -684,11 +682,7 @@ struct MyRepliesView: View {
         errorMessage = nil
         defer { isLoading = false }
         do {
-            let page = try await environment.api.userReplies(
-                account: account,
-                userID: userID,
-                page: requestedPage
-            )
+            let page = try await environment.api.ownReplies(account: account, page: requestedPage)
             visibility = page.visibility
             let (visibleReplies, stillServedIDs) = OwnReplyDeletionLedger.shared
                 .removingDeletedReplies(from: page.replies)
