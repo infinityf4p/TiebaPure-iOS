@@ -2392,8 +2392,20 @@ final class TiebaPureUITests: XCTestCase {
         XCTAssertTrue(app.navigationBars["搜索"].waitForExistence(timeout: 5))
         let searchField = app.textFields["search-input"]
         XCTAssertTrue(searchField.waitForExistence(timeout: 5))
-        searchField.typeText("首页刷新\n")
-        XCTAssertTrue(app.keyboards.firstMatch.waitForNonExistence(timeout: 5))
+        searchField.typeText("首页刷新")
+        let keyboard = app.keyboards.firstMatch
+        // On iOS 27.3 an injected newline can leave the software keyboard
+        // covering the tab bar even after the field has resigned focus.
+        let searchKey = keyboard.descendants(matching: .any).matching(
+            NSPredicate(format: "identifier ==[c] 'search' OR label ==[c] 'search' OR label == '搜索'")
+        ).firstMatch
+        if waitForHittable(searchKey, expected: true, timeout: 3) {
+            searchKey.tap()
+        } else {
+            searchField.typeText("\n")
+        }
+        XCTAssertTrue(app.segmentedControls.buttons["全部"].waitForExistence(timeout: 5))
+        XCTAssertTrue(keyboard.waitForNonExistence(timeout: 5))
         homeTabCoordinate.tap()
         XCTAssertTrue(app.navigationBars["搜索"].waitForNonExistence(timeout: 5))
         XCTAssertTrue(app.navigationBars["首页"].exists)
