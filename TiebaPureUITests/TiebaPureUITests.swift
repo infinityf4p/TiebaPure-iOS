@@ -2390,19 +2390,8 @@ final class TiebaPureUITests: XCTestCase {
         let homeTabCoordinate = rootTabCoordinate("首页", in: app)
         let searchField = openGlobalSearch(in: app)
         let keyword = "首页刷新"
-        searchField.typeText(keyword)
-        XCTAssertTrue(waitForValueContaining(keyword, on: searchField, timeout: 5))
         let keyboard = app.keyboards.firstMatch
-        // On iOS 27.3 an injected newline can leave the software keyboard
-        // covering the tab bar even after the field has resigned focus.
-        let searchKey = keyboard.descendants(matching: .any).matching(
-            NSPredicate(format: "identifier ==[c] 'search' OR label ==[c] 'search' OR label == '搜索'")
-        ).firstMatch
-        if waitForHittable(searchKey, expected: true, timeout: 3) {
-            searchKey.tap()
-        } else {
-            searchField.typeText("\n")
-        }
+        submitFocusedSearch(searchField, in: app, entering: keyword)
         XCTAssertTrue(keyboard.waitForNonExistence(timeout: 8), "提交搜索后键盘仍挡住标签栏")
         let controls = app.descendants(matching: .any)["search-result-controls"]
         XCTAssertTrue(controls.waitForExistence(timeout: 8), "提交关键词后没有出现搜索筛选栏")
@@ -2410,6 +2399,7 @@ final class TiebaPureUITests: XCTestCase {
         let results = app.scrollViews["search-results-scroll-view"]
         let firstResult = results.descendants(matching: .any).matching(identifier: "thread-row").firstMatch
         XCTAssertTrue(firstResult.waitForExistence(timeout: 10), "提交关键词后没有出现搜索结果")
+        XCTAssertEqual(searchField.value as? String, keyword)
         homeTabCoordinate.tap()
         XCTAssertTrue(app.navigationBars["搜索"].waitForNonExistence(timeout: 5))
         XCTAssertTrue(app.navigationBars["首页"].exists)
@@ -7731,6 +7721,29 @@ final class TiebaPureUITests: XCTestCase {
         return element.exists && labels.contains(element.label)
     }
 
+    // XCTest on 27.2 can leave the keyboard visible after a synthetic key tap.
+    // On 27.3 an injected newline can leave it over the tab bar instead.
+    private func submitFocusedSearch(
+        _ field: XCUIElement, in app: XCUIApplication, entering keyword: String = ""
+    ) {
+        guard #available(iOS 27.3, *) else {
+            field.typeText(keyword + "\n")
+            return
+        }
+        if !keyword.isEmpty {
+            field.typeText(keyword)
+            XCTAssertTrue(waitForValueContaining(keyword, on: field, timeout: 5))
+        }
+        let searchKey = app.keyboards.firstMatch.descendants(matching: .any).matching(
+            NSPredicate(format: "identifier ==[c] 'search' OR label ==[c] 'search' OR label == '搜索'")
+        ).firstMatch
+        if waitForHittable(searchKey, expected: true, timeout: 3) {
+            searchKey.tap()
+        } else {
+            field.typeText("\n")
+        }
+    }
+
     private func openGlobalSearch(in app: XCUIApplication) -> XCUIElement {
         XCTAssertFalse(app.searchFields.firstMatch.exists)
         let searchButton = app.buttons["home-search-button"]
@@ -8223,8 +8236,9 @@ extension TiebaPureUITests {
         try duo(app, .wide, "search-wide")
         XCTAssertTrue(field.waitForExistence(timeout: 10))
         XCTAssertEqual(field.value as? String, "pixel")
-        field.tap()
-        field.typeText("\n")
+        // Tapping an already focused field after unfolding opens the selection menu.
+        if !app.keyboards.firstMatch.exists { field.tap() }
+        submitFocusedSearch(field, in: app)
         assertFirstSearchRowFollowsControls(in: app)
         try duo(app, .tall, "search-results")
         try duo(app, .cover, "search-return")
