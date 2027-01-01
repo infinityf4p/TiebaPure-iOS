@@ -148,7 +148,8 @@ struct FixtureTiebaAPI: TiebaAPIService {
         }
         if (scenario == .refreshUpdate || scenario == .slowPaginationRefresh), page == 1 {
             let requestNumber = await state.nextPersonalizedPageOneRequestNumber()
-            return requestNumber == 1 ? Self.threads : [Self.refreshedThread]
+            guard requestNumber > 1 else { return Self.threads }
+            return scenario == .refreshUpdate ? Self.refreshedPage : [Self.refreshedThread]
         }
         return page == 1 ? personalizedFixtureThreads : []
     }
@@ -1082,6 +1083,15 @@ struct FixtureTiebaAPI: TiebaAPIService {
         viewCount: 2,
         blocks: [.text("第二次首页请求返回的确定性刷新内容")]
     )
+
+    // Refresh replaces the whole feed. Give the new page enough distinct rows
+    // to scroll off the first one before tapping Home a second time.
+    private static let refreshedPage = [refreshedThread] + (1...8).map { offset in
+        var row = refreshedThread
+        row.id += Int64(offset)
+        row.title = "刷新后的第 \(offset + 1) 条推荐"
+        return row
+    }
 
     static let pinnedForumThread = ThreadSummary(
         id: 1999,
