@@ -601,24 +601,68 @@ final class UserProfileMutationTests: XCTestCase {
         XCTAssertEqual(page.replies[0].body, "第一条回复")
     }
 
-    func testDeletionLedgerHidesADeletedReplyAndStaysBounded() {
+    @MainActor
+    func testDeletionLedgerIsBoundedAndIsolatedByAccount() async throws {
         let ledger = OwnReplyDeletionLedger(capacity: 2)
         var second = Self.reply
         second.id = 2002
         var third = Self.reply
         third.id = 2003
+        for reply in [Self.reply, second] {
+            try await ledger.perform(accountID: "a", replyID: reply.id) {
+                XCTAssertEqual(ledger.status(accountID: "a", replyID: reply.id), .deleting)
+            }
+        }
+        let rows = [Self.reply, second, third]
+        XCTAssertEqual(ledger.visibleReplies(rows, accountID: "a", checking: [:]), [third])
+        XCTAssertEqual(ledger.visibleReplies(rows, accountID: "b", checking: [:]), rows)
+        try await ledger.perform(accountID: "a", replyID: third.id) {}
+        XCTAssertNil(ledger.status(accountID: "a", replyID: Self.reply.id))
+        XCTAssertEqual(ledger.status(accountID: "a", replyID: third.id), .deleted)
+    }
 
-        XCTAssertFalse(ledger.contains(Self.reply.id))
-        ledger.record(Self.reply.id)
-        ledger.record(second.id)
+    @MainActor
+    func testUnconfirmedReplyDeletionRequiresANewReadAndNeverResubmits() async throws {
+        let ledger = OwnReplyDeletionLedger()
+        let id = Self.reply.id
+        let stale = ledger.pendingChecks(accountID: "a")
+        do {
+            try await ledger.perform(accountID: "a", replyID: id) { throw UserProfileMutationError.outcomeUnknown }
+            XCTFail("The outcome should remain pending")
+        } catch UserProfileMutationError.outcomeUnknown {}
+        let pending = ledger.pendingChecks(accountID: "a")
+        XCTAssertNotNil(pending[id])
+        XCTAssertTrue(ledger.pendingChecks(accountID: "b").isEmpty)
+        _ = ledger.visibleReplies([Self.reply], accountID: "a", checking: stale)
+        _ = ledger.visibleReplies([], accountID: "a", checking: pending)
+        XCTAssertEqual(ledger.pendingChecks(accountID: "a"), pending)
+        do {
+            try await ledger.perform(accountID: "a", replyID: id) { XCTFail("Repeated deletion") }
+            XCTFail("An unconfirmed deletion should stay blocked")
+        } catch ContentSubmissionCoordinatorError.operationInProgress {}
+        _ = ledger.visibleReplies([Self.reply], accountID: "a", checking: pending)
+        XCTAssertNil(ledger.status(accountID: "a", replyID: id))
+    }
 
-        let hidden = ledger.removingDeletedReplies(from: [Self.reply, second, third])
-        XCTAssertEqual(hidden.visible.map(\.id), [third.id], "已删除的回帖不能再出现在列表里")
-        XCTAssertEqual(hidden.droppedIDs.sorted(), [Self.reply.id, second.id])
-
-        ledger.record(third.id)
-        XCTAssertFalse(ledger.contains(Self.reply.id), "超出容量后要丢掉最旧的记录，集合不能无限增长")
-        XCTAssertTrue(ledger.contains(third.id))
+    @MainActor
+    func testReplyDeletionRejectsAnOldSessionBeforeFetchingAToken() async throws {
+        let harness = makeAPI(mode: .success)
+        defer { ProfileMutationURLProtocol.remove(id: harness.id) }
+        let store = AccountStore(service: MemoryAccountStoreService())
+        var replacement = Self.account
+        replacement.bduss = "replacement-session"
+        try await store.save(replacement)
+        let environment = AppEnvironment(
+            accountStore: store, api: harness.api, logoutCoordinator: LogoutCoordinator(accountStore: store)
+        )
+        do {
+            try await environment.deleteOwnReply(Self.reply, account: Self.account)
+            XCTFail("An old session must not mutate a replacement account")
+        } catch ContentSubmissionCoordinatorError.sessionTransition {}
+        XCTAssertTrue(ProfileMutationURLProtocol.records(id: harness.id).isEmpty)
+        XCTAssertNil(environment.ownReplyDeletions.status(accountID: Self.account.id, replyID: Self.reply.id))
+        try await environment.deleteOwnReply(Self.reply, account: replacement)
+        XCTAssertEqual(ProfileMutationURLProtocol.count(path: "/c/c/bawu/delpost", id: harness.id), 1)
     }
 
     func testDeleteOwnReplyRefreshesTBSThenPostsToDelpost() async throws {

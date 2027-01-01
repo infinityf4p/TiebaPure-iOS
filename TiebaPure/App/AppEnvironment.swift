@@ -10,6 +10,7 @@ final class AppEnvironment: ObservableObject {
     let socialRelationshipState: SocialRelationshipState
     let socialMutationCoordinator: SocialMutationCoordinator
     let ownThreadMutationState: OwnThreadMutationState
+    let ownReplyDeletions = OwnReplyDeletionLedger()
     let contentDraftStore: ContentDraftStore
     let contentSubmissionSettingsStore: ContentSubmissionSettingsStore
     let contentSubmissionCoordinator: ContentSubmissionCoordinator

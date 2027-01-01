@@ -8537,8 +8537,10 @@ extension TiebaPureUITests {
         XCTAssertTrue(title.waitForExistence(timeout: 8))
         title.tap()
         title.typeText("草稿校验")
+        XCTAssertEqual(title.value as? String, "草稿校验")
         editor.tap()
         editor.typeText(previous)
+        XCTAssertEqual(editor.value as? String, previous)
         closeAndSave()
         goBack()
         rootTab("我的", in: app).tap()
@@ -8553,7 +8555,7 @@ extension TiebaPureUITests {
         XCTAssertTrue(waitForValueContaining(previous, on: editor, timeout: 7))
         editor.tap()
         editor.typeText(addition)
-        XCTAssertTrue(waitForValueContaining(addition, on: editor, timeout: 6))
+        XCTAssertTrue(waitForValueContaining(addition, on: editor, timeout: 6), "Edited draft: \(editor.value ?? "")")
         closeAndSave()
         goBack()
         XCTAssertTrue(draft.waitForExistence(timeout: 8))
@@ -8571,5 +8573,106 @@ extension TiebaPureUITests {
         XCTAssertTrue(delete.waitForExistence(timeout: 5))
         delete.tap()
         XCTAssertTrue(app.staticTexts["本机没有草稿"].firstMatch.waitForExistence(timeout: 6))
+    }
+}
+
+extension TiebaPureUITests {
+    private func openOwnReplies(_ scenario: String, id: String = "2002") -> XCUIApplication {
+        let app = launchApp(scenario: scenario, account: "loggedIn")
+        rootTab("我的", in: app).tap()
+        let entry = app.buttons["my-replies-entry"]
+        XCTAssertTrue(entry.waitForExistence(timeout: 8))
+        entry.tap()
+        XCTAssertTrue(app.buttons["my-reply-\(id)"].waitForExistence(timeout: 8))
+        return app
+    }
+
+    private func confirmFixtureReplyDeletion(in app: XCUIApplication) {
+        app.buttons["my-reply-delete-2002"].tap()
+        let confirm = app.buttons["删除回复"].firstMatch
+        XCTAssertTrue(confirm.waitForExistence(timeout: 6))
+        confirm.tap()
+    }
+
+    func testOwnReplyOpensItsFloor() {
+        let app = openOwnReplies("ownReplies")
+        app.buttons["my-reply-2002"].tap()
+        XCTAssertTrue(waitForLabelContaining("已定位搜索命中回复", in: app, maxSwipes: 3))
+        XCTAssertFalse(app.buttons["thread-subpost-done"].exists)
+    }
+
+    func testOwnNestedReplyScrollsToTargetOnSecondPageWithoutSwiping() {
+        let app = openOwnReplies("unnumberedSubposts", id: "3965")
+        app.buttons["my-reply-3965"].tap()
+        let done = app.buttons["thread-subpost-done"]
+        XCTAssertTrue(waitForHittable(done, expected: true, timeout: 10))
+        let reply = app.buttons["thread-subpost-like-button-3965"]
+        XCTAssertTrue(waitForHittable(reply, expected: true, timeout: 10))
+        attachScreenshot(named: "fixture-own-reply-second-page-target")
+        done.tap()
+        XCTAssertTrue(done.waitForNonExistence(timeout: 6))
+    }
+
+    func testOwnRepliesRetryKeepsFirstPageAndAdvancesPastDuplicates() {
+        let app = openOwnReplies("replyPageFailure")
+        app.buttons["my-replies-load-more"].tap()
+        let retry = app.buttons["重试"].firstMatch
+        XCTAssertTrue(retry.waitForExistence(timeout: 6))
+        XCTAssertTrue(app.buttons["my-reply-2002"].exists)
+        attachScreenshot(named: "fixture-own-reply-read-retry")
+        retry.tap()
+        XCTAssertTrue(app.buttons["my-reply-2103"].waitForExistence(timeout: 8))
+        XCTAssertTrue(app.buttons["my-reply-2002"].exists)
+        XCTAssertFalse(app.buttons["my-replies-load-more"].exists)
+    }
+
+    func testOwnReplyDeletionAsksForConfirmationAndHidesStaleRows() {
+        let app = openOwnReplies("ownReplies")
+        app.buttons["my-reply-delete-2002"].tap()
+        let dialog = app.sheets.firstMatch
+        XCTAssertTrue(dialog.waitForExistence(timeout: 5))
+        XCTAssertTrue(dialog.buttons["删除回复"].exists)
+        if dialog.buttons["取消"].exists {
+            dialog.buttons["取消"].tap()
+        } else {
+            // iOS 27 may present this as a popover without a cancel row.
+            app.coordinate(withNormalizedOffset: CGVector(dx: 0.04, dy: 0.55)).tap()
+        }
+        XCTAssertTrue(dialog.waitForNonExistence(timeout: 5))
+        XCTAssertTrue(waitForHittable(app.buttons["my-reply-delete-2002"], expected: true, timeout: 5))
+        confirmFixtureReplyDeletion(in: app)
+        let empty = app.descendants(matching: .any)["my-replies-empty"]
+        XCTAssertTrue(empty.waitForExistence(timeout: 6))
+        app.navigationBars.buttons.firstMatch.tap()
+        app.buttons["my-replies-entry"].tap()
+        XCTAssertTrue(empty.waitForExistence(timeout: 6))
+        XCTAssertFalse(app.buttons["my-reply-2002"].exists)
+    }
+
+    func testUnconfirmedReplyDeletionOnlyOffersAReadUntilChecked() {
+        let app = openOwnReplies("replyDeletionUnknown")
+        confirmFixtureReplyDeletion(in: app)
+        let alert = app.alerts["删除结果待确认"]
+        XCTAssertTrue(alert.waitForExistence(timeout: 6))
+        XCTAssertTrue(alert.buttons["刷新核对"].exists)
+        alert.buttons["好"].tap()
+        let check = app.buttons["my-reply-check-2002"]
+        XCTAssertTrue(check.waitForExistence(timeout: 5))
+        XCTAssertFalse(app.buttons["my-reply-delete-2002"].exists)
+        check.tap()
+        XCTAssertTrue(app.buttons["my-reply-delete-2002"].waitForExistence(timeout: 6))
+        XCTAssertTrue(app.buttons["my-reply-2002"].exists)
+    }
+
+    func testPendingReplyCannotBeDeletedAgainAfterReopeningList() {
+        let app = openOwnReplies("slowReplyDeletion")
+        confirmFixtureReplyDeletion(in: app)
+        XCTAssertTrue(app.buttons["my-reply-delete-2002"].waitForNonExistence(timeout: 6))
+        app.navigationBars.buttons.firstMatch.tap()
+        app.buttons["my-replies-entry"].tap()
+        let row = app.buttons["my-reply-2002"]
+        XCTAssertTrue(row.waitForExistence(timeout: 6))
+        XCTAssertFalse(row.isEnabled)
+        XCTAssertFalse(app.buttons["my-reply-delete-2002"].exists)
     }
 }

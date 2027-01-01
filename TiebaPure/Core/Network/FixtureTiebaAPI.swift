@@ -21,6 +21,10 @@ enum FixtureScenario: String {
     case largeLikeCount
     case subpostReference
     case unnumberedSubposts
+    case ownReplies
+    case replyPageFailure
+    case replyDeletionUnknown
+    case slowReplyDeletion
     case imageGesture
     case privateProfile
     case missingProfileOnce
@@ -531,6 +535,53 @@ struct FixtureTiebaAPI: TiebaAPIService {
         }
         let submittedSubposts = await state.submittedSubposts(parentPostID: postID)
         return SubpostPage(items: fixtureSubposts + submittedSubposts, nextPage: nil)
+    }
+
+    func subpostLocation(account: Account?, threadID: Int64, forumID: Int64, subpostID: UInt64) async throws -> SubpostLocation? {
+        guard scenario == .unnumberedSubposts, threadID == 1001, forumID == Self.forum.id,
+              Self.unnumberedReplies.contains(where: { $0.id == subpostID }) else { return nil }
+        return SubpostLocation(floorPostID: 2_002, floor: 2)
+    }
+
+    func ownReplies(account: Account, page: Int) async throws -> OwnRepliesPage {
+        try await prepare(page: page)
+        guard account.id == Self.account.id else { throw UserProfileAPIError.missingUserIdentifier }
+        var reply = OwnReply(
+            id: 2_002, forumID: Self.forum.id, forumName: Self.forum.name,
+            threadID: 1001, threadTitle: "测试主题", body: "确定性回复内容"
+        )
+        switch scenario {
+        case .unnumberedSubposts:
+            reply.id = 3_965
+            reply.body = "位于第二页的楼中楼"
+            reply.isSubpost = true
+        case .replyPageFailure:
+            if page == 2, await state.shouldFail(page: page) { throw URLError(.timedOut) }
+            if page == 3 {
+                reply.id = 2_103
+                reply.body = "跨过重复页后的回复"
+            }
+        case .ownReplies, .replyDeletionUnknown, .slowReplyDeletion:
+            break
+        default:
+            return OwnRepliesPage(replies: [], currentPage: page, hasMore: false, visibility: .visible)
+        }
+        return OwnRepliesPage(
+            replies: [reply], currentPage: page, hasMore: scenario == .replyPageFailure && page < 3, visibility: .visible
+        )
+    }
+
+    func deleteOwnReply(account: Account, reply: OwnReply) async throws {
+        guard account.id == Self.account.id, reply.id == 2_002 else {
+            throw UserProfileMutationError.invalidReplyID
+        }
+        // Keep returning the original feed to simulate a stale server snapshot.
+        switch scenario {
+        case .replyDeletionUnknown: throw UserProfileMutationError.outcomeUnknown
+        case .slowReplyDeletion: try await Task.sleep(nanoseconds: 15_000_000_000)
+        case .ownReplies: break
+        default: throw UserProfileMutationError.unsupportedByService
+        }
     }
 
     func userProfile(account: Account?, user: UserSummary) async throws -> UserProfile {

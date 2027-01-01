@@ -1531,12 +1531,11 @@ struct ThreadDetailView: View {
         didResolveInitialSubpost = true
 
         if let floorPost = postHoldingSubpost(target) {
-            await presentLocatedSubpost(target, floorPost: floorPost, source: "本页预览")
+            presentLocatedSubpost(target, floorPost: floorPost)
             return
         }
 
         guard let resolvedForumID else {
-            await AppLog.shared.record(.warning, "楼中楼定位", "pid=\(target) 未定位：缺少贴吧 ID")
             return
         }
 
@@ -1549,21 +1548,15 @@ struct ThreadDetailView: View {
                 subpostID: target
             )
         } catch {
-            await AppLog.shared.record(
-                .warning,
-                "楼中楼定位",
-                "pid=\(target) 未定位：\(ReaderErrorMessage.message(for: error))"
-            )
             return
         }
         guard let location else {
-            await AppLog.shared.record(.warning, "楼中楼定位", "pid=\(target) 未定位：服务端没有给出父楼层")
             return
         }
         guard Task.isCancelled == false else { return }
 
         if let floorPost = post(withID: location.floorPostID) {
-            await presentLocatedSubpost(target, floorPost: floorPost, source: "服务端")
+            presentLocatedSubpost(target, floorPost: floorPost)
             return
         }
 
@@ -1571,14 +1564,9 @@ struct ThreadDetailView: View {
         await reload()
         guard Task.isCancelled == false else { return }
         guard let floorPost = post(withID: location.floorPostID) else {
-            await AppLog.shared.record(
-                .warning,
-                "楼中楼定位",
-                "pid=\(target) 父楼层=\(location.floorPostID) 不在该页"
-            )
             return
         }
-        await presentLocatedSubpost(target, floorPost: floorPost, source: "服务端取页")
+        presentLocatedSubpost(target, floorPost: floorPost)
     }
 
     /// The floor whose payload already previews this 楼中楼 reply.
@@ -1596,9 +1584,8 @@ struct ThreadDetailView: View {
 
     private func presentLocatedSubpost(
         _ subpostID: UInt64,
-        floorPost: Post,
-        source: String
-    ) async {
+        floorPost: Post
+    ) {
         requestScroll(to: floorPost.id)
         highlightedPostID = floorPost.id
         highlightClearTask?.cancel()
@@ -1609,11 +1596,6 @@ struct ThreadDetailView: View {
         }
         selectedSubpostPost = floorPost
         pendingSubpostInitialID = subpostID
-        await AppLog.shared.record(
-            .info,
-            "楼中楼定位",
-            "pid=\(subpostID) 父楼层=\(floorPost.id) 第\(floorPost.floor)楼 来源=\(source)"
-        )
     }
 
     private func cancelPostHighlight() {
@@ -3440,10 +3422,15 @@ private struct SubpostListSheet: View {
             let visibleSubposts = loaded.items.filter(TiebaContentFilter.shouldKeep(subpost:))
             let inserted = subposts.mergePage(visibleSubposts, replacing: requestedPage == 1)
             if requestedPage == 1 { pendingSubmittedSubpostID = nil }
-            hasMore = loaded.nextPage != nil
-            if let next = loaded.nextPage { nextPage = next }
+            hasMore = loaded.nextPage.map { $0 > requestedPage } ?? false
+            if hasMore, let next = loaded.nextPage { nextPage = next }
+            let seeksTarget = pendingInitialScrollID.map { target in
+                !subposts.contains { $0.id == target } && !loaded.items.contains { $0.id == target }
+            } ?? false
+            // Some responses start at page one even with a target ID. Look
+            // ahead within the existing limit, leaving further pages manual.
             continuation = LocallyFilteredPaginationPolicy.decision(
-                visibleItemCount: inserted.count,
+                visibleItemCount: seeksTarget ? 0 : inserted.count,
                 serverHasMore: hasMore,
                 consecutiveHiddenPageCount: consecutiveHiddenPageCount
             )

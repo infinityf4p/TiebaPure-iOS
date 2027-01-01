@@ -169,13 +169,19 @@ final class ContentSubmissionCoordinatorTests: XCTestCase {
     }
 
     func testAccountInvalidationCancelsAndDrainsRegisteredProfileOrDeleteWrite() async throws {
+        for target in [ContentSubmissionCoordinator.AccountWriteTarget.profile, .deleteReply(2_001)] {
+            try await assertActivationBarrier(target)
+        }
+    }
+
+    private func assertActivationBarrier(_ target: ContentSubmissionCoordinator.AccountWriteTarget) async throws {
         let coordinator = ContentSubmissionCoordinator(
             api: SubmissionAPISpy(delayNanoseconds: 0)
         )
         let account = makeAccount()
         let started = expectation(description: "account mutation started")
         let caller = Task {
-            try await coordinator.performAccountWrite(account: account, target: .profile) {
+            try await coordinator.performAccountWrite(account: account, target: target) {
                 started.fulfill()
                 try await Task.sleep(nanoseconds: 5_000_000_000)
             }
@@ -193,16 +199,22 @@ final class ContentSubmissionCoordinatorTests: XCTestCase {
         XCTAssertTrue(coordinator.isInvalidating(accountID: account.id))
 
         do {
-            try await coordinator.performAccountWrite(account: account, target: .profile) {}
+            try await coordinator.performAccountWrite(account: account, target: target) {}
             XCTFail("屏障释放前不应接受新的账号写操作")
         } catch {
             XCTAssertEqual(error as? ContentSubmissionCoordinatorError, .sessionTransition)
         }
         coordinator.endInvalidation(accountID: account.id)
-        try await coordinator.performAccountWrite(account: account, target: .profile) {}
+        try await coordinator.performAccountWrite(account: account, target: target) {}
     }
 
     func testConcurrentDeleteForSameAccountAndThreadSharesOneWrite() async throws {
+        for target in [ContentSubmissionCoordinator.AccountWriteTarget.deleteThread(1_001), .deleteReply(2_001)] {
+            try await assertConcurrentDeleteCoalesces(target)
+        }
+    }
+
+    private func assertConcurrentDeleteCoalesces(_ target: ContentSubmissionCoordinator.AccountWriteTarget) async throws {
         let coordinator = ContentSubmissionCoordinator(
             api: SubmissionAPISpy(delayNanoseconds: 0)
         )
@@ -212,7 +224,7 @@ final class ContentSubmissionCoordinatorTests: XCTestCase {
         let first = Task {
             try await coordinator.performAccountWrite(
                 account: account,
-                target: .deleteThread(1_001),
+                target: target,
                 coalescesConcurrentCalls: true
             ) {
                 try await write.run()
@@ -225,7 +237,7 @@ final class ContentSubmissionCoordinatorTests: XCTestCase {
             secondStarted.fulfill()
             try await coordinator.performAccountWrite(
                 account: account,
-                target: .deleteThread(1_001),
+                target: target,
                 coalescesConcurrentCalls: true
             ) {
                 await write.recordAdditionalWrite()
