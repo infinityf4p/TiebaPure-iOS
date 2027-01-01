@@ -292,8 +292,8 @@ struct ContentComposerView: View {
     @ViewBuilder
     private var titleInput: some View {
         if #available(iOS 26.0, *) {
-            ComposerInputSelection(editor: editor, field: .title) { selection in
-                TextField("请输入帖子标题", text: $editor.title, selection: selection, axis: .vertical)
+            ComposerInputSelection(editor: editor, field: .title, value: $editor.title) { text, selection in
+                TextField("请输入帖子标题", text: text, selection: selection, axis: .vertical)
             }
         } else {
             TextField("请输入帖子标题", text: $editor.title, axis: .vertical)
@@ -303,8 +303,8 @@ struct ContentComposerView: View {
     @ViewBuilder
     private var bodyInput: some View {
         if #available(iOS 26.0, *) {
-            ComposerInputSelection(editor: editor, field: .body) { selection in
-                TextEditor(text: $editor.bodyText, selection: selection)
+            ComposerInputSelection(editor: editor, field: .body, value: $editor.bodyText) { text, selection in
+                TextEditor(text: text, selection: selection)
             }
         } else {
             TextEditor(text: $editor.bodyText)
@@ -1236,32 +1236,45 @@ enum ContentSubmissionImageSanitizer {
     }
 }
 
-// On iOS 18, binding the selection of an externally stored string can
-// lose keystrokes or trap in UIKitTextEditorCoordinator after deletion.
-// Let the native fields manage their own selection on those versions.
-// On newer systems save the cursor only after SwiftUI applies the edit.
+// Keep text and selection in the same SwiftUI transaction. Pairing a local
+// selection with an external @Published string can replay an older value
+// during fast input. Older systems use the fields' native selection.
 @available(iOS 26.0, *)
 private struct ComposerInputSelection<Content: View>: View {
     let editor: ContentComposerEditor
     let field: ContentComposerField
-    let content: (Binding<TextSelection?>) -> Content
+    let content: (Binding<String>, Binding<TextSelection?>) -> Content
+    @Binding private var value: String
+    @State private var text: String
     @State private var selection: TextSelection?
 
     init(
         editor: ContentComposerEditor,
         field: ContentComposerField,
-        content: @escaping (Binding<TextSelection?>) -> Content
+        value: Binding<String>,
+        content: @escaping (Binding<String>, Binding<TextSelection?>) -> Content
     ) {
         self.editor = editor
         self.field = field
         self.content = content
+        _value = value
+        _text = State(initialValue: value.wrappedValue)
         _selection = State(initialValue: editor.selection(in: field).map { TextSelection(range: $0) })
     }
 
     var body: some View {
-        content($selection)
-            .onChange(of: selection) { _, value in
-                guard let value, case let .selection(range) = value.indices else { return }
+        content($text, $selection)
+            .onChange(of: text) { _, newText in
+                if value != newText { value = newText }
+            }
+            .onChange(of: value) { _, newValue in
+                // The emoticon picker edits the draft outside the field.
+                guard value == newValue, text != newValue else { return }
+                selection = nil
+                text = newValue
+            }
+            .onChange(of: selection) { _, selection in
+                guard let selection, case let .selection(range) = selection.indices else { return }
                 editor.rememberSelection(range, in: field)
             }
     }
