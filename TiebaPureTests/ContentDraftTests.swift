@@ -47,6 +47,33 @@ private enum LegacyContentDraftSchemaV1: VersionedSchema {
     }
 }
 
+// Shape shipped before saves had their own identity.
+@available(iOS 17.0, *)
+private enum DraftsWithByteCount {
+    @Model
+    final class ContentDraftRecord {
+        var accountID: String
+        var targetKey: String
+        var targetData: Data
+        var title: String
+        var body: String
+        @Attribute(.externalStorage) var imagesBlob: Data
+        var imagesByteCount: Int?
+        var updatedAt: Date
+
+        init(target: ContentSubmissionTarget, data: Data, images: Data) {
+            accountID = "account"
+            targetKey = target.draftKey
+            targetData = data
+            title = "标题"
+            body = "正文"
+            imagesBlob = images
+            imagesByteCount = images.count
+            updatedAt = Date(timeIntervalSince1970: 12_345)
+        }
+    }
+}
+
 @available(iOS 17.0, *)
 final class ContentDraftTests: XCTestCase {
     private func makeInMemoryModelContainer() throws -> ModelContainer {
@@ -283,6 +310,27 @@ final class ContentDraftTests: XCTestCase {
         XCTAssertEqual(first.delete(try XCTUnwrap(refreshed.first)), .removed)
         let empty = try await second.summaries(accountID: "a")
         XCTAssertTrue(empty.isEmpty)
+    }
+
+    @MainActor
+    func testOldConfirmationPreservesSameSizeAttachmentReplacement() async throws {
+        let container = try makeInMemoryModelContainer()
+        let first = ContentDraftStore(modelContainer: container)
+        let second = ContentDraftStore(modelContainer: container)
+        var draft = ContentDraft(
+            accountID: "a", target: makeTarget(), title: "title", body: "body", images: [makeImage(2)],
+            updatedAt: Date(timeIntervalSince1970: 100)
+        )
+        XCTAssertTrue(first.save(draft))
+        let original = try await first.summaries(accountID: "a")
+        let displayed = try XCTUnwrap(original.first)
+        draft.images = [makeImage(3)]
+        XCTAssertTrue(second.save(draft))
+        let updated = try await second.summaries(accountID: "a")
+        XCTAssertEqual(displayed.attachmentByteCount, updated.first?.attachmentByteCount)
+        XCTAssertEqual(first.delete(displayed), .changed)
+        let remaining = try await second.summaries(accountID: "a")
+        XCTAssertEqual(remaining.count, 1)
     }
 
     @MainActor
@@ -652,6 +700,38 @@ final class ContentDraftTests: XCTestCase {
         }
         XCTAssertEqual(draft?.title, "迁移后标题")
         XCTAssertEqual(draft?.images, [image])
+    }
+
+    @MainActor
+    func testPreviousStoreKeepsAttachmentsAndStartsTrackingSaveIdentity() async throws {
+        let location = try makeTemporaryStoreURL()
+        defer { try? FileManager.default.removeItem(at: location.directory) }
+        let target = makeTarget()
+        let image = makeImage(31)
+        let blob = try makeLegacyImageBlob([image])
+        do {
+            var models = AppModelContainer.models.filter { $0 != ContentDraftRecord.self }
+            models.append(DraftsWithByteCount.ContentDraftRecord.self)
+            let old = try makePersistentModelContainer(at: location.store, models: models)
+            old.mainContext.insert(DraftsWithByteCount.ContentDraftRecord(
+                target: target, data: try JSONEncoder().encode(target), images: blob
+            ))
+            try old.mainContext.save()
+        }
+        let current = try makePersistentModelContainer(at: location.store)
+        let store = ContentDraftStore(modelContainer: current)
+        let oldRows = try await store.summaries(accountID: "account")
+        let displayed = try XCTUnwrap(oldRows.first)
+        let row = try XCTUnwrap(current.mainContext.fetch(FetchDescriptor<ContentDraftRecord>()).first)
+        XCTAssertNil(row.saveID)
+        XCTAssertEqual(row.imagesBlob, blob)
+        XCTAssertEqual(row.imagesByteCount, blob.count)
+        XCTAssertTrue(store.save(ContentDraft(
+            accountID: "account", target: target, title: row.title, body: row.body, images: [image], updatedAt: row.updatedAt
+        )))
+        XCTAssertEqual(store.delete(displayed), .changed)
+        let refreshed = try await store.summaries(accountID: "account")
+        XCTAssertEqual(store.delete(try XCTUnwrap(refreshed.first)), .removed)
     }
 
     @MainActor

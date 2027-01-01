@@ -254,7 +254,7 @@ private final class ContentDraftFileStorage: @unchecked Sendable {
                     body: entry.body,
                     updatedAt: entry.updatedAt,
                     attachmentByteCount: entry.imagesByteCount,
-                    fileRecordID: entry.recordID
+                    recordID: entry.recordID
                 )
             }
         }
@@ -272,7 +272,7 @@ private final class ContentDraftFileStorage: @unchecked Sendable {
             let entry = retained[index]
             if let revision, !revision.matches(
                 updatedAt: entry.updatedAt, title: entry.title, body: entry.body,
-                attachmentByteCount: entry.imagesByteCount, fileRecordID: entry.recordID
+                attachmentByteCount: entry.imagesByteCount, recordID: entry.recordID
             ) { return .changed }
             retained.remove(at: index)
             let updated = ContentDraftFileCatalog(

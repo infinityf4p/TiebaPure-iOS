@@ -16,15 +16,15 @@ struct ContentDraftRevision: Equatable, Sendable {
     let title: String
     let body: String
     var attachmentByteCount: Int?
-    var fileRecordID: String?
+    var recordID: String?
 
     func matches(
         updatedAt: Date, title: String, body: String,
-        attachmentByteCount: Int?, fileRecordID: String? = nil
+        attachmentByteCount: Int?, recordID: String? = nil
     ) -> Bool {
         self.updatedAt == updatedAt && self.title == title && self.body == body
             && (self.attachmentByteCount == nil || self.attachmentByteCount == attachmentByteCount)
-            && (self.fileRecordID == nil || self.fileRecordID == fileRecordID)
+            && (self.recordID == nil || self.recordID == recordID)
     }
 }
 
@@ -486,7 +486,8 @@ private actor ContentDraftDatabaseActor {
                 title: row.title,
                 body: row.body,
                 updatedAt: row.updatedAt,
-                attachmentByteCount: row.imagesByteCount
+                attachmentByteCount: row.imagesByteCount,
+                recordID: row.saveID?.uuidString ?? "legacy"
             )
         }
     }
@@ -949,7 +950,8 @@ final class SwiftDataContentDraftPersistenceBackend: ContentDraftMigrationDestin
             if let revision, let current = preferredRecord(in: records),
                !revision.matches(
                    updatedAt: current.updatedAt, title: current.title, body: current.body,
-                   attachmentByteCount: current.imagesByteCount
+                   attachmentByteCount: current.imagesByteCount,
+                   recordID: current.saveID?.uuidString ?? "legacy"
                ) {
                 return .changed
             }
@@ -1017,6 +1019,7 @@ final class SwiftDataContentDraftPersistenceBackend: ContentDraftMigrationDestin
             record.body = draft.body
             record.imagesBlob = imagesBlob
             record.imagesByteCount = imagesBlob.count
+            record.saveID = UUID()
             record.updatedAt = draft.updatedAt
             for duplicate in matches where duplicate !== record {
                 modelContext.delete(duplicate)
@@ -1414,7 +1417,7 @@ struct ContentDraftSummary: Identifiable, Equatable, Sendable {
     init?(
         accountID: String, targetKey: String, targetData: Data,
         title: String, body: String, updatedAt: Date,
-        attachmentByteCount: Int?, fileRecordID: String? = nil
+        attachmentByteCount: Int?, recordID: String? = nil
     ) {
         guard updatedAt.timeIntervalSinceReferenceDate.isFinite,
               let target = try? JSONDecoder().decode(ContentSubmissionTarget.self, from: targetData),
@@ -1426,7 +1429,7 @@ struct ContentDraftSummary: Identifiable, Equatable, Sendable {
         self.updatedAt = updatedAt
         self.revision = ContentDraftRevision(
             updatedAt: updatedAt, title: title, body: body,
-            attachmentByteCount: attachmentByteCount, fileRecordID: fileRecordID
+            attachmentByteCount: attachmentByteCount, recordID: recordID
         )
     }
 

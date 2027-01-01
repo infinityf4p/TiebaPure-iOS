@@ -423,6 +423,9 @@ final class ContentDraftRecord {
     // Optional so existing stores can migrate without materializing external
     // attachment blobs. Legacy rows are backfilled off the main actor.
     var imagesByteCount: Int?
+    // Identify saves even when the editor reuses a timestamp and replaces
+    // an attachment with another of the same size. Existing rows start at nil.
+    var saveID: UUID?
     var updatedAt: Date
 
     init(
@@ -442,6 +445,7 @@ final class ContentDraftRecord {
         self.body = body
         self.imagesBlob = imagesBlob
         self.imagesByteCount = imagesByteCount ?? imagesBlob.count
+        self.saveID = UUID()
         self.updatedAt = updatedAt
     }
 }
