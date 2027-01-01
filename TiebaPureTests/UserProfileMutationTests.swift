@@ -1669,3 +1669,29 @@ private let profileMutationReplyFeedJSON = """
   ]
 }
 """
+
+extension UserProfileMutationTests {
+    func testSubpostLocationRejectsMismatchedThreadIDs() async throws {
+        for which in 1...2 {
+            var post = Tieba_Post()
+            post.id = 3001
+            post.floor = 7
+            post.tid = which == 1 ? 9999 : 1001
+            var data = Tieba_PbFloor_PbFloorResponseData()
+            data.post = post
+            data.thread.id = which == 2 ? 9999 : 1001
+            var response = Tieba_PbFloor_PbFloorResponse()
+            response.data = data
+            let harness = makeAPI(mode: .finalResponse(try response.serializedData()))
+            defer { ProfileMutationURLProtocol.remove(id: harness.id) }
+            do {
+                let answer = try await harness.api.subpostLocation(
+                    account: Self.account, threadID: 1001, forumID: 73, subpostID: 2002
+                )
+                XCTAssertNil(answer, "lookup should refuse a mismatched \(which == 1 ? "post.tid" : "thread.id")")
+            } catch TiebaHTTPError.invalidResponse {
+                continue
+            }
+        }
+    }
+}

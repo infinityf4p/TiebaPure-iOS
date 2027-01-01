@@ -529,37 +529,18 @@ struct UserProfileView: View {
         forumAvatarURLs[forum.id] ?? forum.avatarURL
     }
 
-    /// Fills in the avatars of the rows on screen.
-    ///
-    /// The shared index usually already has them from the 进吧 hub. When it does
-    /// not — or when its rows could not be turned into URLs — this asks the
-    /// followed-forum list endpoint, which carries the same avatars in a
-    /// different shape, once per session. The count line is what tells the two
-    /// apart on a device: rows without a forum ID, rows whose avatar did not
-    /// parse, and a genuinely avatar-less account all look the same on screen.
     private func loadForumAvatarsIfNeeded(_ forums: [Forum]) async {
-        let cached = ForumAvatarIndex.shared.snapshot
-        if cached.isEmpty == false {
-            forumAvatarURLs = cached
+        let index = ForumAvatarIndex.shared
+        forumAvatarURLs = index.snapshot
+        guard let account else { return }
+        await index.fillMissing(forumIDs: forums.map(\.id), accountID: account.id) {
+            try await environment.api.followedForums(account: account)
         }
-        if ForumAvatarIndex.shared.needsFetch, let account {
-            ForumAvatarIndex.shared.markFetchAttempted()
-            if let fetched = try? await environment.api.followedForums(account: account) {
-                ForumAvatarIndex.shared.store(forums: fetched)
-                forumAvatarURLs = ForumAvatarIndex.shared.snapshot
-            }
-        }
-        await AppLog.shared.record(
-            .info,
-            "关注吧头像",
-            "关注的吧 \(forums.count) 行，带吧 id 的 \(forums.filter { $0.id > 0 }.count) 行，"
-                + "命中头像 \(forums.filter { forumAvatarURL(for: $0) != nil }.count) 行，"
-                + "缓存 \(forumAvatarURLs.count) 条"
-        )
+        guard !Task.isCancelled else { return }
+        forumAvatarURLs = index.snapshot
     }
 
-    // The loaded profile carries the authoritative user id; before it arrives
-    // the passed-in summary is enough to block by name.
+    // Prefer the resolved profile identity over the original summary.
     private var blockTargetUser: UserSummary {
         profile?.user ?? user
     }

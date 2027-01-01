@@ -710,9 +710,9 @@ struct HomeView: View {
                 threads = replaced
                 visibleCount = replaced.count
             } else {
-                let appended = HomeFeedMerge.append(existing: threads, incoming: visibleNext)
-                threads = appended
-                visibleCount = visibleNext.count
+                visibleCount = threads.mergePage(
+                    visibleNext, replacing: false, limit: HomeFeedMerge.maximumItemCount
+                ).count
             }
             // Keep duplicate-only pages eligible for bounded prefetch, but
             // never fetch into a full feed that cannot append another row.

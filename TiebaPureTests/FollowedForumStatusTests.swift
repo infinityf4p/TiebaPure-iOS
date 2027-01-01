@@ -133,7 +133,6 @@ final class FollowedForumStatusTests: XCTestCase {
 
     func testForumAvatarIndexAnswersByForumIDOnly() {
         let index = ForumAvatarIndex()
-        XCTAssertTrue(index.needsFetch)
         XCTAssertFalse(index.hasData)
 
         let stored = index.store(forums: [
@@ -156,30 +155,46 @@ final class FollowedForumStatusTests: XCTestCase {
         XCTAssertNil(index.url(for: 8), "接口没给头像的行不能凭空补一个")
         XCTAssertNil(index.url(for: 99), "没见过的吧不能借用别的头像")
         XCTAssertTrue(index.hasData)
-        XCTAssertFalse(index.needsFetch, "已经有头像了就不再重复请求")
         XCTAssertEqual(index.snapshot.count, 1)
     }
 
-    func testForumAvatarIndexKeepsTryingWhenAnAnswerCarriesNoUsableAvatar() {
-        // The guide page answers with an avatar string on every row. If none of
-        // them becomes a URL, the index must stay "no data" so the profile can
-        // still try the followed-forum list — treating the answer as loaded is
-        // what left the list on initial letters with nothing in the log.
+    @MainActor
+    func testAvatarLookupRetriesAfterFailureAndOnlyCachesSuccessPerAccount() async {
         let index = ForumAvatarIndex()
-
-        let stored = index.store(statuses: [
-            FollowedForumStatus(forumID: 9, level: 1, isSignedToday: false)
-        ])
-
-        XCTAssertEqual(stored, 0)
+        let now = Date()
+        var attempts = 0
+        func read(_ account: String, after delay: TimeInterval = 0) async {
+            await index.fillMissing(forumIDs: [9], accountID: account, now: now.addingTimeInterval(delay)) {
+                attempts += 1
+                if attempts == 1 { throw URLError(.timedOut) }
+                if attempts == 2 { throw CancellationError() }
+                return []
+            }
+        }
+        await read("first")
+        await read("first")
+        await read("first")
+        await read("first")
+        XCTAssertEqual(attempts, 3)
+        await read("first", after: 301)
+        await read("second", after: 302)
+        XCTAssertEqual(attempts, 5)
         XCTAssertFalse(index.hasData)
-        XCTAssertTrue(index.needsFetch)
-        XCTAssertNil(index.url(for: 9))
+    }
 
-        // A caller that already tried the full-list fetch does not repeat it.
-        index.markFetchAttempted()
-        XCTAssertFalse(index.needsFetch)
-        XCTAssertFalse(index.hasData)
+    @MainActor
+    func testPartialAvatarIndexStillResolvesMissingRows() async {
+        let index = ForumAvatarIndex()
+        let url = URL(string: "https://himg.bdimg.com/sys/portraitn/item/icon")
+        index.store(statuses: [FollowedForumStatus(forumID: 7, level: 1, isSignedToday: false, avatarURL: url)])
+        await index.fillMissing(forumIDs: [7], accountID: "a") {
+            XCTFail("已有头像不应重复请求")
+            return []
+        }
+        await index.fillMissing(forumIDs: [7, 9], accountID: "a") {
+            [Forum(id: 9, name: "测试", displayName: "测试吧", avatarURL: url, memberCount: 0, threadCount: 0)]
+        }
+        XCTAssertEqual(index.url(for: 9), url)
     }
 
     func testForumAvatarNormalizerAcceptsBothShapes() {
@@ -210,6 +225,7 @@ final class FollowedForumStatusTests: XCTestCase {
         XCTAssertFalse(description.contains("sign"), "诊断日志不能把签名串抄进去")
         XCTAssertFalse(description.contains("verysecret"))
         XCTAssertEqual(TiebaURL.shapeDescription("  "), "空值")
+        XCTAssertFalse(TiebaURL.shapeDescription("secret-token://value").contains("secret"))
     }
 
     func testTileLabelReadsLevelAndCheckInAsOneSentence() {

@@ -713,6 +713,7 @@ extension TiebaAPI {
         // ID coming back means it resolved `pid` to the reply, and that ID cannot
         // be used as a scroll target, so the location stays unknown.
         guard floorPost.id > 0, floorPost.id != subpostID else { return nil }
+        try TiebaResponseValidator.validateParent(response.data, threadID: threadID, postID: floorPost.id)
         return SubpostLocation(floorPostID: floorPost.id, floor: Int(floorPost.floor))
     }
 

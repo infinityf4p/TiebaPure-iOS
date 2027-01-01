@@ -386,7 +386,13 @@ final class MigratingContentDraftPersistenceBackend: ContentDraftPersistenceBack
         try await active.saveAsync(draft)
     }
 
-    func delete(accountID: String, target: ContentSubmissionTarget, matching revision: ContentDraftRevision?) -> Bool {
+    func summaries(accountID: String) async throws -> [ContentDraftSummary] {
+        await ensureMigrationResolved()
+        try Task.checkCancellation()
+        return try await active.summaries(accountID: accountID)
+    }
+
+    func delete(accountID: String, target: ContentSubmissionTarget, matching revision: ContentDraftRevision?) -> ContentDraftDeletionResult {
         active.delete(accountID: accountID, target: target, matching: revision)
     }
 

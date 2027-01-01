@@ -91,7 +91,8 @@ private extension EnvironmentValues {
 }
 
 private struct SubpostSheetScrollTelemetryAction {
-    var isDragging = false
+    // nil outside a reply sheet.
+    var isDragging: Bool? = nil
     let onAtTopChange: (Bool) -> Void
     let onPanChange: (LegacyScrollPanEvent) -> Void
 }
@@ -115,7 +116,32 @@ struct SubpostSheetRowInteraction: ViewModifier {
     @Environment(\.subpostSheetScrollTelemetryAction) private var interaction
 
     func body(content: Content) -> some View {
-        content.disabled(interaction.isDragging)
+        content.disabled(interaction.isDragging == true)
+    }
+}
+
+/// A tracking gesture still disables actions, but it should not make text
+/// and avatars look unavailable. Other screens keep the system plain style.
+struct PostRowButtonAppearance: ViewModifier {
+    @Environment(\.subpostSheetScrollTelemetryAction) private var interaction
+
+    @ViewBuilder
+    func body(content: Content) -> some View {
+        if let dragging = interaction.isDragging {
+            content.buttonStyle(SubpostButtonStyle(isDragging: dragging))
+        } else {
+            content.buttonStyle(.plain)
+        }
+    }
+
+    private struct SubpostButtonStyle: ButtonStyle {
+        @Environment(\.isEnabled) private var isEnabled
+        let isDragging: Bool
+
+        func makeBody(configuration: Configuration) -> some View {
+            let dimmed = !isDragging && (!isEnabled || configuration.isPressed)
+            configuration.label.opacity(dimmed ? 0.5 : 1)
+        }
     }
 }
 

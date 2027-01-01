@@ -213,7 +213,8 @@ protocol ContentDraftPersistenceBackend: AnyObject {
     ) async -> ContentDraftLoadOutcome
     func save(_ draft: ContentDraft) -> Bool
     func saveAsync(_ draft: ContentDraft) async throws
-    func delete(accountID: String, target: ContentSubmissionTarget, matching revision: ContentDraftRevision?) -> Bool
+    func delete(accountID: String, target: ContentSubmissionTarget, matching revision: ContentDraftRevision?) -> ContentDraftDeletionResult
+    func summaries(accountID: String) async throws -> [ContentDraftSummary]
     func clear(accountID: String) -> Bool
     func repairLegacyMetadataAndPruneAsync() async -> Bool
 
@@ -238,7 +239,7 @@ protocol ContentDraftMigrationDestination: ContentDraftPersistenceBackend {
 
 extension ContentDraftPersistenceBackend {
     func delete(accountID: String, target: ContentSubmissionTarget) -> Bool {
-        delete(accountID: accountID, target: target, matching: nil)
+        delete(accountID: accountID, target: target, matching: nil) != .failed
     }
 
     func draft(accountID: String, target: ContentSubmissionTarget) -> ContentDraft? {
@@ -274,7 +275,10 @@ final class UnavailableContentDraftPersistenceBackend: ContentDraftPersistenceBa
         throw ContentDraftPersistenceError.unavailable
     }
 
-    func delete(accountID: String, target: ContentSubmissionTarget, matching revision: ContentDraftRevision?) -> Bool { false }
+    func delete(accountID: String, target: ContentSubmissionTarget, matching revision: ContentDraftRevision?) -> ContentDraftDeletionResult { .failed }
+    func summaries(accountID: String) async throws -> [ContentDraftSummary] {
+        throw ContentDraftPersistenceError.unavailable
+    }
     func clear(accountID: String) -> Bool { false }
     func repairLegacyMetadataAndPruneAsync() async -> Bool { false }
 

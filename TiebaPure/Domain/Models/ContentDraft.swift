@@ -15,6 +15,23 @@ struct ContentDraftRevision: Equatable, Sendable {
     let updatedAt: Date
     let title: String
     let body: String
+    var attachmentByteCount: Int?
+    var fileRecordID: String?
+
+    func matches(
+        updatedAt: Date, title: String, body: String,
+        attachmentByteCount: Int?, fileRecordID: String? = nil
+    ) -> Bool {
+        self.updatedAt == updatedAt && self.title == title && self.body == body
+            && (self.attachmentByteCount == nil || self.attachmentByteCount == attachmentByteCount)
+            && (self.fileRecordID == nil || self.fileRecordID == fileRecordID)
+    }
+}
+
+enum ContentDraftDeletionResult: Equatable, Sendable {
+    case removed
+    case changed
+    case failed
 }
 
 enum ContentDraftLoadOutcome: Equatable, Sendable {
@@ -452,6 +469,28 @@ private actor ContentDraftDatabaseActor {
         return updates
     }
 
+    func summaries(accountID: String) throws -> [ContentDraftSummary] {
+        try Task.checkCancellation()
+        let id = accountID
+        let records = try modelContext.fetch(FetchDescriptor<ContentDraftRecord>(
+            predicate: #Predicate { record in record.accountID == id }
+        ))
+        // Never fault external attachment data just to render the list.
+        return try Dictionary(grouping: records, by: \.targetKey).values.compactMap { group in
+            try Task.checkCancellation()
+            guard let row = preferredRecord(in: group) else { return nil }
+            return ContentDraftSummary(
+                accountID: row.accountID,
+                targetKey: row.targetKey,
+                targetData: row.targetData,
+                title: row.title,
+                body: row.body,
+                updatedAt: row.updatedAt,
+                attachmentByteCount: row.imagesByteCount
+            )
+        }
+    }
+
     func migrationIdentities() throws -> [String] {
         try Task.checkCancellation()
         let records = try modelContext.fetch(FetchDescriptor<ContentDraftRecord>())
@@ -884,23 +923,44 @@ final class SwiftDataContentDraftPersistenceBackend: ContentDraftMigrationDestin
         ))
     }
 
-    @discardableResult
-    func delete(accountID: String, target: ContentSubmissionTarget, matching revision: ContentDraftRevision?) -> Bool {
-        guard requirePersistence(operation: "delete content draft") else { return false }
+    func summaries(accountID: String) async throws -> [ContentDraftSummary] {
+        guard requirePersistence(operation: "list content drafts") else {
+            throw ContentDraftPersistenceError.unavailable
+        }
+        do {
+            let database = ContentDraftDatabaseActor(modelContainer: modelContainer)
+            let rows = try await database.summaries(accountID: normalizedAccountID(accountID))
+            try Task.checkCancellation()
+            markPersistenceSucceeded()
+            return rows
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch {
+            _ = fail(error, operation: "list content drafts")
+            throw error
+        }
+    }
+
+    func delete(accountID: String, target: ContentSubmissionTarget, matching revision: ContentDraftRevision?) -> ContentDraftDeletionResult {
+        guard requirePersistence(operation: "delete content draft") else { return .failed }
         do {
             let normalizedAccountID = try normalizedAccountID(accountID)
             let records = try matchingRecords(accountID: normalizedAccountID, targetKey: target.draftKey)
             if let revision, let current = preferredRecord(in: records),
-               revision != ContentDraftRevision(updatedAt: current.updatedAt, title: current.title, body: current.body) {
-                return true
+               !revision.matches(
+                   updatedAt: current.updatedAt, title: current.title, body: current.body,
+                   attachmentByteCount: current.imagesByteCount
+               ) {
+                return .changed
             }
             for record in records { modelContext.delete(record) }
             try modelContext.save()
             markPersistenceSucceeded()
-            return true
+            return .removed
         } catch {
             modelContext.rollback()
-            return fail(error, operation: "delete content draft")
+            _ = fail(error, operation: "delete content draft")
+            return .failed
         }
     }
 
@@ -1313,7 +1373,11 @@ final class ContentDraftStore {
             accountID: draft.accountID,
             target: draft.target,
             matching: ContentDraftRevision(updatedAt: draft.updatedAt, title: draft.title, body: draft.body)
-        )
+        ) != .failed
+    }
+
+    func delete(_ summary: ContentDraftSummary) -> ContentDraftDeletionResult {
+        persistence.delete(accountID: summary.accountID, target: summary.target, matching: summary.revision)
     }
 
     @discardableResult
@@ -1326,39 +1390,14 @@ final class ContentDraftStore {
         await persistence.repairLegacyMetadataAndPruneAsync()
     }
 
-    /// Every draft this account holds, newest first, for 我的草稿.
-    ///
-    /// Built from the record enumeration the migration path already needs —
-    /// a manifest of identities plus one read per record — so no backend had to
-    /// grow an API for a list screen. Attachment bytes are only counted, never
-    /// decoded: a draft can carry megabytes of images and this runs on the main
-    /// actor.
     func summaries(accountID: String) async throws -> [ContentDraftSummary] {
-        let manifest = try await persistence.migrationManifest()
-        var summaries: [ContentDraftSummary] = []
-        for entry in manifest.entries where entry.accountID == accountID {
-            try Task.checkCancellation()
-            let record = try await persistence.migrationRecord(identity: entry.identity)
-            guard let target = try? JSONDecoder().decode(
-                ContentSubmissionTarget.self,
-                from: record.targetData
-            ), target.draftKey == record.targetKey else {
-                continue
-            }
-            summaries.append(
-                ContentDraftSummary(
-                    accountID: record.accountID,
-                    target: target,
-                    title: record.title,
-                    body: record.body,
-                    updatedAt: record.updatedAt,
-                    attachmentByteCount: entry.imagesByteCount,
-                    hasAttachments: entry.imagesByteCount
-                        > ContentDraftImageBlobCodec.emptyContainerByteCount
-                )
-            )
+        try Task.checkCancellation()
+        let rows = try await persistence.summaries(accountID: accountID)
+        try Task.checkCancellation()
+        return rows.sorted {
+            if $0.updatedAt == $1.updatedAt { return $0.id < $1.id }
+            return $0.updatedAt > $1.updatedAt
         }
-        return summaries.sorted { $0.updatedAt > $1.updatedAt }
     }
 }
 
@@ -1370,12 +1409,29 @@ struct ContentDraftSummary: Identifiable, Equatable, Sendable {
     let title: String
     let body: String
     let updatedAt: Date
-    /// Encoded attachment size, header included. The list never decodes the
-    /// images themselves.
-    let attachmentByteCount: Int
-    /// Whether the draft actually carries at least one attachment, which the
-    /// raw byte count cannot say: an empty container is still a valid blob.
-    let hasAttachments: Bool
+    let revision: ContentDraftRevision
+
+    init?(
+        accountID: String, targetKey: String, targetData: Data,
+        title: String, body: String, updatedAt: Date,
+        attachmentByteCount: Int?, fileRecordID: String? = nil
+    ) {
+        guard updatedAt.timeIntervalSinceReferenceDate.isFinite,
+              let target = try? JSONDecoder().decode(ContentSubmissionTarget.self, from: targetData),
+              target.draftKey == targetKey else { return nil }
+        self.accountID = accountID
+        self.target = target
+        self.title = title
+        self.body = body
+        self.updatedAt = updatedAt
+        self.revision = ContentDraftRevision(
+            updatedAt: updatedAt, title: title, body: body,
+            attachmentByteCount: attachmentByteCount, fileRecordID: fileRecordID
+        )
+    }
+
+    var attachmentByteCount: Int { max(0, revision.attachmentByteCount ?? 0) }
+    var hasAttachments: Bool { attachmentByteCount > ContentDraftImageBlobCodec.emptyContainerByteCount }
 
     var id: String { "\(accountID)\u{1f}\(target.draftKey)" }
 

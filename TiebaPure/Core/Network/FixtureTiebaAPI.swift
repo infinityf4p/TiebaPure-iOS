@@ -4,6 +4,7 @@ import Foundation
 enum FixtureScenario: String {
     case success
     case refreshUpdate
+    case duplicateHomePage
     case slowPaginationRefresh
     case slowHomeRefresh
     case emptyThenSuccess
@@ -114,6 +115,11 @@ struct FixtureTiebaAPI: TiebaAPIService {
 
     func personalizedThreads(account: Account?, page: Int, loadType: Int) async throws -> [ThreadSummary] {
         try await prepare(page: page)
+        if scenario == .duplicateHomePage {
+            if page == 1 || page == 2 { return [Self.threads[0]] }
+            if page == 3 { return [Self.threads[2]] }
+            return []
+        }
         await AppLog.shared.record(.info, "首页推荐", "模拟数据")
         guard scenario != .empty else { return [] }
         if scenario == .slowHomeRefresh, page == 1 {

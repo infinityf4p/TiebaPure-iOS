@@ -31,8 +31,10 @@ enum TiebaURL {
             return "空值"
         }
         let prefix: String
-        if let separator = text.range(of: "://") {
-            prefix = String(text[text.startIndex..<separator.lowerBound]) + "://"
+        if text.lowercased().hasPrefix("https://") {
+            prefix = "https://"
+        } else if text.lowercased().hasPrefix("http://") {
+            prefix = "http://"
         } else if text.hasPrefix("//") {
             prefix = "//"
         } else {

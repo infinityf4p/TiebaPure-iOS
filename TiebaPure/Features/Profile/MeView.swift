@@ -204,12 +204,9 @@ struct MeView: View {
                         }
                 }
             }
-            .onChange(of: account?.id) { newValue in
-                if newValue != nil {
-                    showsLogin = false
-                } else {
-                    navigationPath = []
-                }
+            .onChange(of: account?.sessionIdentity) { newValue in
+                navigationPath = []
+                if newValue != nil { showsLogin = false }
             }
         }
         .toolbar(.visible, for: .tabBar)
@@ -754,7 +751,7 @@ struct MyDraftsView: View {
 
     @State private var drafts: [ContentDraftSummary] = []
     @State private var isLoading = false
-    @State private var didLoad = false
+    @State private var loadGeneration = 0
     @State private var errorMessage: String?
     @State private var pendingDeletion: ContentDraftSummary?
     @State private var actionError: String?
@@ -821,7 +818,7 @@ struct MyDraftsView: View {
         }
         .navigationTitle("我的草稿")
         .navigationBarTitleDisplayMode(.inline)
-        .task { await loadIfNeeded() }
+        .task(id: account.sessionIdentity) { await load() }
         .confirmationDialog(
             "删除这份草稿？",
             isPresented: Binding(
@@ -932,34 +929,38 @@ struct MyDraftsView: View {
         }
     }
 
-    private func loadIfNeeded() async {
-        guard didLoad == false else { return }
-        didLoad = true
-        await load()
-    }
-
     private func load() async {
+        loadGeneration &+= 1
+        let generation = loadGeneration
         isLoading = true
         errorMessage = nil
-        defer { isLoading = false }
+        defer { if generation == loadGeneration { isLoading = false } }
         do {
-            drafts = try await environment.contentDraftStore.summaries(accountID: account.id)
+            let rows = try await environment.contentDraftStore.summaries(accountID: account.id)
+            guard !Task.isCancelled, generation == loadGeneration else { return }
+            drafts = rows
         } catch is CancellationError {
             return
         } catch {
+            guard generation == loadGeneration else { return }
             errorMessage = ReaderErrorMessage.message(for: error)
+            if !drafts.isEmpty { actionError = errorMessage }
         }
     }
 
     private func delete(_ draft: ContentDraftSummary) {
         pendingDeletion = nil
-        guard environment.contentDraftStore.delete(
-            accountID: draft.accountID,
-            target: draft.target
-        ) else {
+        guard draft.accountID == account.id else { return }
+        loadGeneration &+= 1
+        isLoading = false
+        switch environment.contentDraftStore.delete(draft) {
+        case .removed:
+            drafts.removeAll { $0.id == draft.id }
+        case .changed:
+            actionError = "草稿已更新，未删除。请查看最新内容后再确认。"
+            Task { await load() }
+        case .failed:
             actionError = "本机草稿删除失败，草稿仍然保留。"
-            return
         }
-        drafts.removeAll { $0.id == draft.id }
     }
 }

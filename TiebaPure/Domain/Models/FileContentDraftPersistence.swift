@@ -239,17 +239,42 @@ private final class ContentDraftFileStorage: @unchecked Sendable {
         }
     }
 
-    func delete(accountID: String, target: ContentSubmissionTarget, matching revision: ContentDraftRevision?) throws {
+    func summaries(accountID: String) throws -> [ContentDraftSummary] {
+        try withLock {
+            let id = try Self.normalizedAccountID(accountID)
+            try Task.checkCancellation()
+            return try loadCatalog().entries.compactMap { entry in
+                try Task.checkCancellation()
+                guard entry.accountID == id else { return nil }
+                return ContentDraftSummary(
+                    accountID: id,
+                    targetKey: entry.targetKey,
+                    targetData: entry.targetData,
+                    title: entry.title,
+                    body: entry.body,
+                    updatedAt: entry.updatedAt,
+                    attachmentByteCount: entry.imagesByteCount,
+                    fileRecordID: entry.recordID
+                )
+            }
+        }
+    }
+
+    func delete(accountID: String, target: ContentSubmissionTarget, matching revision: ContentDraftRevision?) throws -> ContentDraftDeletionResult {
         try withLock {
             let normalizedAccountID = try Self.normalizedAccountID(accountID)
             let oldCatalog = try loadCatalog()
-            // Compare and delete under the same catalog lock, including across open windows.
-            let retained = oldCatalog.entries.filter { entry in
-                guard entry.accountID == normalizedAccountID, entry.targetKey == target.draftKey else { return true }
-                guard let revision else { return false }
-                return revision != ContentDraftRevision(updatedAt: entry.updatedAt, title: entry.title, body: entry.body)
-            }
-            guard retained.count != oldCatalog.entries.count else { return }
+            // Check the exact version and remove it under the same cross-window lock.
+            var retained = oldCatalog.entries
+            guard let index = retained.firstIndex(where: {
+                $0.accountID == normalizedAccountID && $0.targetKey == target.draftKey
+            }) else { return .removed }
+            let entry = retained[index]
+            if let revision, !revision.matches(
+                updatedAt: entry.updatedAt, title: entry.title, body: entry.body,
+                attachmentByteCount: entry.imagesByteCount, fileRecordID: entry.recordID
+            ) { return .changed }
+            retained.remove(at: index)
             let updated = ContentDraftFileCatalog(
                 formatVersion: ContentDraftFileCatalog.currentFormatVersion,
                 entries: retained
@@ -259,6 +284,7 @@ private final class ContentDraftFileStorage: @unchecked Sendable {
                 try faultInjector.check(.beforeCatalogCommit)
             }
             cleanupBestEffort(referencedBy: updated)
+            return .removed
         }
     }
 
@@ -707,15 +733,38 @@ final class FileContentDraftPersistenceBackend: ContentDraftPersistenceBackend {
         }
     }
 
-    func delete(accountID: String, target: ContentSubmissionTarget, matching revision: ContentDraftRevision?) -> Bool {
+    func summaries(accountID: String) async throws -> [ContentDraftSummary] {
+        let storage = storage
+        let task = Task.detached(priority: .userInitiated) {
+            try storage.summaries(accountID: accountID)
+        }
         do {
-            try storage.delete(accountID: accountID, target: target, matching: revision)
+            let summaries = try await withTaskCancellationHandler {
+                try await task.value
+            } onCancel: {
+                task.cancel()
+            }
+            try Task.checkCancellation()
             markSucceeded()
-            return true
+            return summaries
         } catch is CancellationError {
-            return false
+            throw CancellationError()
         } catch {
-            return fail(error, operation: "delete file content draft")
+            _ = fail(error, operation: "list file content drafts")
+            throw error
+        }
+    }
+
+    func delete(accountID: String, target: ContentSubmissionTarget, matching revision: ContentDraftRevision?) -> ContentDraftDeletionResult {
+        do {
+            let result = try storage.delete(accountID: accountID, target: target, matching: revision)
+            markSucceeded()
+            return result
+        } catch is CancellationError {
+            return .failed
+        } catch {
+            _ = fail(error, operation: "delete file content draft")
+            return .failed
         }
     }
 

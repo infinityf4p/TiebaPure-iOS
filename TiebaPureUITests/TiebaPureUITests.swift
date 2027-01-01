@@ -1811,7 +1811,7 @@ final class TiebaPureUITests: XCTestCase {
         attachScreenshot(named: "fixture-trailing-single-line-large-like-counts")
     }
 
-    func testPullingHomeFeedRefreshesContentAndPreservesExistingRows() {
+    func testPullingHomeFeedRefreshesContentAndReplacesExistingRows() {
         let app = launchApp(scenario: "refreshUpdate")
 
         let firstRow = threadRows(in: app).firstMatch
@@ -1828,7 +1828,7 @@ final class TiebaPureUITests: XCTestCase {
         start.press(forDuration: 0.1, thenDragTo: end)
 
         XCTAssertTrue(app.buttons["下拉刷新已更新"].waitForExistence(timeout: 5))
-        XCTAssertTrue(originalThread.exists, "刷新后应保留之前加载的帖子")
+        XCTAssertTrue(originalThread.waitForNonExistence(timeout: 3), "刷新后不应拼接之前加载的帖子")
         let refreshedRow = threadRows(in: app).firstMatch
         // The segmented control now sits between the bar and the first feed row.
         let navigationBar = app.navigationBars["首页"]
@@ -2441,7 +2441,7 @@ final class TiebaPureUITests: XCTestCase {
         RunLoop.current.run(until: Date().addingTimeInterval(0.5))
         let laterHeldFrame = try heldRowFrame()
 
-        XCTAssertTrue(app.buttons["确定性主帖：回复筛选与媒体布局"].exists)
+        XCTAssertFalse(app.buttons["确定性主帖：回复筛选与媒体布局"].exists)
         let refreshedFirstRow = threadRows(in: app).firstMatch
         XCTAssertTrue(
             refreshAnimation.waitForNonExistence(timeout: 12),
@@ -4235,6 +4235,36 @@ final class TiebaPureUITests: XCTestCase {
                 pager.waitForNonExistence(timeout: 2),
                 "第\(cycle)轮第二张图的 dismissal 未完成"
             )
+        }
+    }
+
+    func testReplyControlsUseAvailableWidthAtLargerSystemSizes() throws {
+        for size in ["XL", "AccessibilityXXXL"] {
+            let app = launchApp(additionalArguments: [
+                "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategory" + size
+            ])
+            openFirstThread(in: app)
+            XCTAssertTrue(waitForElement(named: "全部回复", in: app, maxSwipes: 22))
+            let bar = app.descendants(matching: .any)["thread-reply-control-bar"]
+            let frame = try XCTUnwrap(waitForStableFrame(of: bar, consecutiveSamples: 3))
+            let all = app.buttons["thread-reply-controls"]
+            let sort = app.buttons["thread-reply-sort-0"]
+            XCTAssertGreaterThanOrEqual(frame.height, 44)
+            if app.frame.width <= 440 {
+                XCTAssertEqual(frame.width, app.frame.width, accuracy: 2)
+            }
+            if size == "XL", app.frame.width >= 375 {
+                XCTAssertEqual(all.frame.midY, sort.frame.midY, accuracy: 1)
+                let onlyAuthor = app.buttons["只看楼主"]
+                XCTAssertTrue(waitForHittable(onlyAuthor, expected: true, timeout: 3))
+                onlyAuthor.tap()
+                XCTAssertTrue(onlyAuthor.isSelected)
+                all.tap()
+                XCTAssertTrue(all.isSelected)
+                sort.tap()
+                XCTAssertTrue(sort.isSelected)
+            }
+            app.terminate()
         }
     }
 
@@ -8440,3 +8470,82 @@ extension TiebaPureUITests {
     }
 }
 #endif
+
+extension TiebaPureUITests {
+    func testDuplicateRecommendationPageAutomaticallyAdvances() {
+        let app = launchApp(scenario: "duplicateHomePage")
+        let first = app.buttons["确定性主帖：回复筛选与媒体布局"]
+        XCTAssertTrue(first.waitForExistence(timeout: 16))
+        let next = app.buttons["单张超宽图片布局"]
+        XCTAssertTrue(next.waitForExistence(timeout: 7), "第二页全部重复时应自动翻到第三页")
+    }
+}
+
+extension TiebaPureUITests {
+    func testDraftPreviewAndConfirmationReflectANewSaveOnReturn() throws {
+        let app = launchApp(
+            account: "loggedIn",
+            additionalArguments: ["UITEST_RESET_CONTENT_SUBMISSION"]
+        )
+        let previous = "第一版"
+        let addition = "最新内容"
+        let title = app.textFields["帖子标题"]
+        let editor = app.textViews["正文内容"]
+        let forum = app.navigationBars["测试吧"]
+        let entry = app.buttons["my-drafts-entry"]
+        let draft = app.buttons.matching(
+            NSPredicate(format: "identifier BEGINSWITH 'my-draft-' AND NOT (identifier BEGINSWITH 'my-draft-delete-')")
+        ).firstMatch
+        func closeAndSave() {
+            app.navigationBars["发布新帖"].buttons["取消"].tap()
+            let save = app.buttons["保存草稿并关闭"].firstMatch
+            XCTAssertTrue(save.waitForExistence(timeout: 6))
+            save.tap()
+            XCTAssertTrue(forum.waitForExistence(timeout: 8))
+        }
+        func goBack() {
+            let back = app.navigationBars.buttons.firstMatch
+            XCTAssertTrue(back.waitForExistence(timeout: 6))
+            back.tap()
+        }
+
+        _ = beginNewThreadInFollowedForum(app)
+        XCTAssertTrue(title.waitForExistence(timeout: 8))
+        title.tap()
+        title.typeText("草稿校验")
+        editor.tap()
+        editor.typeText(previous)
+        closeAndSave()
+        goBack()
+        rootTab("我的", in: app).tap()
+        XCTAssertTrue(entry.waitForExistence(timeout: 10))
+        entry.tap()
+        XCTAssertTrue(draft.waitForExistence(timeout: 8))
+        XCTAssertTrue(draft.label.contains(previous), "first list: \(draft.label)")
+        draft.tap()
+        let compose = app.buttons["forum-new-thread-button"]
+        XCTAssertTrue(compose.waitForExistence(timeout: 8))
+        compose.tap()
+        XCTAssertTrue(waitForValueContaining(previous, on: editor, timeout: 7))
+        editor.tap()
+        editor.typeText(addition)
+        XCTAssertTrue(waitForValueContaining(addition, on: editor, timeout: 6))
+        closeAndSave()
+        goBack()
+        XCTAssertTrue(draft.waitForExistence(timeout: 8))
+        let updated = XCTNSPredicateExpectation(
+            predicate: NSPredicate(format: "label CONTAINS %@", addition),
+            object: draft
+        )
+        XCTAssertEqual(XCTWaiter.wait(for: [updated], timeout: 5), .completed)
+        let trash = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'my-draft-delete-'")).firstMatch
+        XCTAssertTrue(trash.waitForExistence(timeout: 5))
+        trash.tap()
+        let message = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", addition)).firstMatch
+        XCTAssertTrue(message.waitForExistence(timeout: 5))
+        let delete = app.buttons["删除草稿"].firstMatch
+        XCTAssertTrue(delete.waitForExistence(timeout: 5))
+        delete.tap()
+        XCTAssertTrue(app.staticTexts["本机没有草稿"].firstMatch.waitForExistence(timeout: 6))
+    }
+}

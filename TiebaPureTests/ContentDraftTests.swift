@@ -261,6 +261,31 @@ final class ContentDraftTests: XCTestCase {
     }
 
     @MainActor
+    func testSummaryDeletionChecksForANewerDraftInAnotherWindow() async throws {
+        let container = try makeInMemoryModelContainer()
+        let first = ContentDraftStore(modelContainer: container)
+        let second = ContentDraftStore(modelContainer: container)
+        let target = makeTarget()
+        let old = ContentDraft(
+            accountID: "a", target: target, title: "title", body: "first", images: [],
+            updatedAt: Date(timeIntervalSince1970: 100)
+        )
+        XCTAssertTrue(first.save(old))
+        let rows = try await first.summaries(accountID: "a")
+        let displayed = try XCTUnwrap(rows.first)
+        var newer = old
+        newer.body = "second"
+        newer.updatedAt = old.updatedAt.addingTimeInterval(1)
+        XCTAssertTrue(second.save(newer))
+        XCTAssertEqual(first.delete(displayed), .changed)
+        let refreshed = try await first.summaries(accountID: "a")
+        XCTAssertEqual(refreshed.first?.body, newer.body)
+        XCTAssertEqual(first.delete(try XCTUnwrap(refreshed.first)), .removed)
+        let empty = try await second.summaries(accountID: "a")
+        XCTAssertTrue(empty.isEmpty)
+    }
+
+    @MainActor
     func testSummariesCountAttachmentsAndFollowDeletion() async throws {
         let store = ContentDraftStore(modelContainer: try makeInMemoryModelContainer())
         let target = makeTarget()
