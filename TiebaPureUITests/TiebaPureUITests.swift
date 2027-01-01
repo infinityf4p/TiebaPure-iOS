@@ -2388,11 +2388,10 @@ final class TiebaPureUITests: XCTestCase {
         let app = launchApp(scenario: "refreshUpdate", disableAnimations: false)
         XCTAssertTrue(threadRows(in: app).firstMatch.waitForExistence(timeout: 20))
         let homeTabCoordinate = rootTabCoordinate("首页", in: app)
-        app.buttons["home-search-button"].tap()
-        XCTAssertTrue(app.navigationBars["搜索"].waitForExistence(timeout: 5))
-        let searchField = app.textFields["search-input"]
-        XCTAssertTrue(searchField.waitForExistence(timeout: 5))
-        searchField.typeText("首页刷新")
+        let searchField = openGlobalSearch(in: app)
+        let keyword = "首页刷新"
+        searchField.typeText(keyword)
+        XCTAssertTrue(waitForValueContaining(keyword, on: searchField, timeout: 5))
         let keyboard = app.keyboards.firstMatch
         // On iOS 27.3 an injected newline can leave the software keyboard
         // covering the tab bar even after the field has resigned focus.
@@ -2404,8 +2403,13 @@ final class TiebaPureUITests: XCTestCase {
         } else {
             searchField.typeText("\n")
         }
-        XCTAssertTrue(app.segmentedControls.buttons["全部"].waitForExistence(timeout: 5))
-        XCTAssertTrue(keyboard.waitForNonExistence(timeout: 5))
+        XCTAssertTrue(keyboard.waitForNonExistence(timeout: 8), "提交搜索后键盘仍挡住标签栏")
+        let controls = app.descendants(matching: .any)["search-result-controls"]
+        XCTAssertTrue(controls.waitForExistence(timeout: 8), "提交关键词后没有出现搜索筛选栏")
+        // A row on the Home feed must not satisfy the search result check.
+        let results = app.scrollViews["search-results-scroll-view"]
+        let firstResult = results.descendants(matching: .any).matching(identifier: "thread-row").firstMatch
+        XCTAssertTrue(firstResult.waitForExistence(timeout: 10), "提交关键词后没有出现搜索结果")
         homeTabCoordinate.tap()
         XCTAssertTrue(app.navigationBars["搜索"].waitForNonExistence(timeout: 5))
         XCTAssertTrue(app.navigationBars["首页"].exists)
