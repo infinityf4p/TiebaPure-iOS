@@ -495,6 +495,213 @@ final class UserProfileMutationTests: XCTestCase {
         ), 1)
     }
 
+    func testDeleteReplyFieldsTargetTheReplyNotTheThread() throws {
+        let fields = try UserProfileRequestFactory.deletePostFields(
+            account: Self.account,
+            tbs: "  fresh-tbs  ",
+            reply: Self.reply,
+            requestBuilder: Self.requestBuilder,
+            timestamp: 1_234
+        )
+
+        var expected = Self.requestBuilder.officialCommonFields(
+            bduss: Self.account.bduss,
+            baiduID: Self.account.baiduID,
+            clientVersion: UserProfileRequestFactory.ownThreadDeleteClientVersion,
+            timestamp: 1_234
+        )
+        expected.merge([
+            "delete_my_post": "1",
+            "fid": "73",
+            "is_vipdel": "0",
+            "isfloor": "0",
+            "pid": "2001",
+            "src": "1",
+            "tbs": "fresh-tbs",
+            "word": "夹具",
+            "z": "1001"
+        ], uniquingKeysWith: { _, new in new })
+        XCTAssertEqual(fields, expected)
+        XCTAssertNil(
+            fields["delete_my_thread"],
+            "删一条回复不能带上删主题的标记，否则会连主题一起删掉"
+        )
+        XCTAssertEqual(TiebaEndpoint.deleteOwnPost.url.host, "c.tieba.baidu.com")
+        XCTAssertEqual(TiebaEndpoint.deleteOwnPost.url.path, "/c/c/bawu/delpost")
+
+        let invalidTargets: [(OwnReply, UserProfileMutationError)] = [
+            (OwnReply(id: 2001, forumID: 0, forumName: "夹具", threadID: 1001, threadTitle: "标题", body: "内容"), .invalidForumID),
+            (OwnReply(id: 2001, forumID: 73, forumName: "  ", threadID: 1001, threadTitle: "标题", body: "内容"), .invalidForumName),
+            (OwnReply(id: 2001, forumID: 73, forumName: "夹具", threadID: 0, threadTitle: "标题", body: "内容"), .invalidThreadID),
+            (OwnReply(id: 0, forumID: 73, forumName: "夹具", threadID: 1001, threadTitle: "标题", body: "内容"), .invalidReplyID)
+        ]
+        for (reply, expectedError) in invalidTargets {
+            XCTAssertThrowsError(
+                try UserProfileRequestFactory.deletePostFields(
+                    account: Self.account,
+                    tbs: "fresh-tbs",
+                    reply: reply,
+                    requestBuilder: Self.requestBuilder,
+                    timestamp: 1_234
+                )
+            ) { error in
+                XCTAssertEqual(error as? UserProfileMutationError, expectedError)
+            }
+        }
+    }
+
+    func testReplyFeedMapsNestedRepliesIntoRows() throws {
+        let feed = try JSONDecoder().decode(
+            UserPostFeedDTO.self,
+            from: Data(Self.replyFeedJSON.utf8)
+        )
+
+        let page = UserProfileMapper.ownRepliesPage(from: feed, page: 2)
+
+        XCTAssertEqual(page.currentPage, 2)
+        XCTAssertEqual(page.replies.count, 2, "一行主题里嵌着的两条回复都要摊出来")
+        XCTAssertEqual(page.replies[0].id, 2001)
+        XCTAssertEqual(page.replies[0].forumID, 73)
+        XCTAssertEqual(page.replies[0].forumName, "夹具")
+        XCTAssertEqual(page.replies[0].threadID, 1001)
+        XCTAssertEqual(page.replies[0].threadTitle, "回复：夹具标题")
+        XCTAssertEqual(page.replies[0].body, "第一条回复", "多段文字要拼成一条正文")
+        XCTAssertEqual(
+            page.replies[0].createdAt,
+            Date(timeIntervalSince1970: 1_700_000_000)
+        )
+        XCTAssertEqual(page.replies[1].id, 2002, "字符串形式的回复 ID 也要解出来")
+        XCTAssertNil(page.replies[1].createdAt, "时间戳为 0 时不能编出一个日期")
+        XCTAssertEqual(page.replies[1].body, "［非文字内容］", "纯图片回复不能显示成空行")
+        XCTAssertFalse(page.replies[0].isSubpost, "post_type=0 是楼层回复，可以定位到楼")
+        XCTAssertTrue(page.replies[1].isSubpost, "post_type=1 是楼中楼，没有对应的楼层可跳")
+        XCTAssertTrue(page.hasMore)
+        XCTAssertEqual(page.visibility, .visible)
+    }
+
+    func testUserRepliesFetchesTheJSONReplyFeed() async throws {
+        let harness = makeAPI(mode: .success)
+        defer { ProfileMutationURLProtocol.remove(id: harness.id) }
+
+        let page = try await harness.api.ownReplies(account: Self.account, page: 1)
+
+        let records = ProfileMutationURLProtocol.records(id: harness.id)
+        XCTAssertEqual(records.map(\.path), ["/c/u/feed/userpost"])
+        let request = try XCTUnwrap(records.last)
+        let fields = try Self.formFields(request.body)
+        XCTAssertEqual(fields["is_thread"], "0", "回帖和主题共用同一个接口，靠这个字段切换")
+        XCTAssertEqual(fields["need_content"], "1")
+        XCTAssertEqual(fields["uid"], "42")
+        XCTAssertEqual(fields["pn"], "1")
+        XCTAssertEqual(fields["subapp_type"], "mini")
+        XCTAssertEqual(fields["_client_version"], UserProfileRequestFactory.ownPostClientVersion)
+        XCTAssertNotNil(fields["sign"], "表单接口必须签名")
+        XCTAssertEqual(request.host, "c.tieba.baidu.com")
+        XCTAssertEqual(page.replies.count, 2)
+        XCTAssertEqual(page.replies[0].body, "第一条回复")
+    }
+
+    @MainActor
+    func testDeletionLedgerIsBoundedAndIsolatedByAccount() async throws {
+        let ledger = OwnReplyDeletionLedger(capacity: 2)
+        var second = Self.reply
+        second.id = 2002
+        var third = Self.reply
+        third.id = 2003
+        for reply in [Self.reply, second] {
+            try await ledger.perform(accountID: "a", replyID: reply.id) {
+                XCTAssertEqual(ledger.status(accountID: "a", replyID: reply.id), .deleting)
+            }
+        }
+        let rows = [Self.reply, second, third]
+        XCTAssertEqual(ledger.visibleReplies(rows, accountID: "a", checking: [:]), [third])
+        XCTAssertEqual(ledger.visibleReplies(rows, accountID: "b", checking: [:]), rows)
+        try await ledger.perform(accountID: "a", replyID: third.id) {}
+        XCTAssertNil(ledger.status(accountID: "a", replyID: Self.reply.id))
+        XCTAssertEqual(ledger.status(accountID: "a", replyID: third.id), .deleted)
+    }
+
+    @MainActor
+    func testUnconfirmedReplyDeletionRequiresANewReadAndNeverResubmits() async throws {
+        let ledger = OwnReplyDeletionLedger()
+        let id = Self.reply.id
+        let stale = ledger.pendingChecks(accountID: "a")
+        do {
+            try await ledger.perform(accountID: "a", replyID: id) { throw UserProfileMutationError.outcomeUnknown }
+            XCTFail("The outcome should remain pending")
+        } catch UserProfileMutationError.outcomeUnknown {}
+        let pending = ledger.pendingChecks(accountID: "a")
+        XCTAssertNotNil(pending[id])
+        XCTAssertTrue(ledger.pendingChecks(accountID: "b").isEmpty)
+        _ = ledger.visibleReplies([Self.reply], accountID: "a", checking: stale)
+        _ = ledger.visibleReplies([], accountID: "a", checking: pending)
+        XCTAssertEqual(ledger.pendingChecks(accountID: "a"), pending)
+        do {
+            try await ledger.perform(accountID: "a", replyID: id) { XCTFail("Repeated deletion") }
+            XCTFail("An unconfirmed deletion should stay blocked")
+        } catch ContentSubmissionCoordinatorError.operationInProgress {}
+        _ = ledger.visibleReplies([Self.reply], accountID: "a", checking: pending)
+        XCTAssertNil(ledger.status(accountID: "a", replyID: id))
+    }
+
+    @MainActor
+    func testReplyDeletionRejectsAnOldSessionBeforeFetchingAToken() async throws {
+        let harness = makeAPI(mode: .success)
+        defer { ProfileMutationURLProtocol.remove(id: harness.id) }
+        let store = AccountStore(service: MemoryAccountStoreService())
+        var replacement = Self.account
+        replacement.bduss = "replacement-session"
+        try await store.save(replacement)
+        let environment = AppEnvironment(
+            accountStore: store, api: harness.api, logoutCoordinator: LogoutCoordinator(accountStore: store)
+        )
+        do {
+            try await environment.deleteOwnReply(Self.reply, account: Self.account)
+            XCTFail("An old session must not mutate a replacement account")
+        } catch ContentSubmissionCoordinatorError.sessionTransition {}
+        XCTAssertTrue(ProfileMutationURLProtocol.records(id: harness.id).isEmpty)
+        XCTAssertNil(environment.ownReplyDeletions.status(accountID: Self.account.id, replyID: Self.reply.id))
+        try await environment.deleteOwnReply(Self.reply, account: replacement)
+        XCTAssertEqual(ProfileMutationURLProtocol.count(path: "/c/c/bawu/delpost", id: harness.id), 1)
+    }
+
+    func testDeleteOwnReplyRefreshesTBSThenPostsToDelpost() async throws {
+        let harness = makeAPI(mode: .success)
+        defer { ProfileMutationURLProtocol.remove(id: harness.id) }
+
+        try await harness.api.deleteOwnReply(account: Self.account, reply: Self.reply)
+
+        let records = ProfileMutationURLProtocol.records(id: harness.id)
+        XCTAssertEqual(
+            records.map(\.path),
+            ["/c/s/login", "/c/c/bawu/delpost"],
+            "先取一次 tbs，然后只发一次删除请求"
+        )
+        let tokenRequest = try XCTUnwrap(records.first)
+        XCTAssertEqual(
+            tokenRequest.host,
+            "tiebac.baidu.com",
+            "写令牌必须走 protobuf 主机：应用主机的 /c/s/login 是同步长连接，实测每次都要等满 20.1 秒"
+        )
+        XCTAssertEqual(
+            try Self.formFields(tokenRequest.body)["bdusstoken"],
+            "fixture-bduss",
+            "写令牌只带凭据，不带会触发长连接的同步频道字段"
+        )
+        let request = try XCTUnwrap(records.last)
+        let fields = try Self.formFields(request.body)
+        XCTAssertEqual(fields["pid"], "2001", "要删的是这条回复自己的 post id")
+        XCTAssertEqual(fields["z"], "1001")
+        XCTAssertEqual(fields["delete_my_post"], "1")
+        XCTAssertEqual(fields["isfloor"], "0")
+        XCTAssertNil(fields["delete_my_thread"])
+        XCTAssertEqual(
+            ProfileMutationURLProtocol.count(path: "/c/c/bawu/delpost", id: harness.id),
+            1,
+            "已发出的删除请求不能自动重试"
+        )
+    }
+
     func testDeleteBusinessErrorRemainsSpecificAndIsNotRetried() async {
         let harness = makeAPI(mode: .businessError)
         defer { ProfileMutationURLProtocol.remove(id: harness.id) }
@@ -561,6 +768,73 @@ final class UserProfileMutationTests: XCTestCase {
             XCTFail("Unexpected error: \(error)")
         }
         XCTAssertTrue(ProfileMutationURLProtocol.records(id: harness.id).isEmpty)
+    }
+
+    func testSubpostLocationResolvesTheParentFloorOfAReply() async throws {
+        let harness = makeAPI(mode: .finalResponse(
+            try Self.subpostFloorResponse(floorPostID: 3001, floor: 7)
+        ))
+        defer { ProfileMutationURLProtocol.remove(id: harness.id) }
+
+        let location = try await harness.api.subpostLocation(
+            account: Self.account,
+            threadID: 1001,
+            forumID: 73,
+            subpostID: 2002
+        )
+
+        XCTAssertEqual(location?.floorPostID, 3001, "楼中楼要跳到父楼层，不是它自己的 ID")
+        XCTAssertEqual(location?.floor, 7)
+        XCTAssertEqual(
+            ProfileMutationURLProtocol.records(id: harness.id).map(\.path),
+            ["/c/f/pb/floor"],
+            "定位只查一次楼层接口，不取 tbs、也不发任何写请求"
+        )
+    }
+
+    func testSubpostLocationRejectsAnAnswerThatEchoesTheReplyItself() async throws {
+        let harness = makeAPI(mode: .finalResponse(
+            try Self.subpostFloorResponse(floorPostID: 2002, floor: 0)
+        ))
+        defer { ProfileMutationURLProtocol.remove(id: harness.id) }
+
+        let location = try await harness.api.subpostLocation(
+            account: Self.account,
+            threadID: 1001,
+            forumID: 73,
+            subpostID: 2002
+        )
+
+        XCTAssertNil(location, "把楼中楼 ID 原样答回来时，这个 ID 不能当成可跳转的楼层")
+    }
+
+    func testSubpostLocationSkipsTheRequestWithoutAForumToAskAbout() async throws {
+        let harness = makeAPI(mode: .success)
+        defer { ProfileMutationURLProtocol.remove(id: harness.id) }
+
+        let location = try await harness.api.subpostLocation(
+            account: Self.account,
+            threadID: 1001,
+            forumID: 0,
+            subpostID: 2002
+        )
+
+        XCTAssertNil(location)
+        XCTAssertTrue(
+            ProfileMutationURLProtocol.records(id: harness.id).isEmpty,
+            "缺少贴吧 ID 时不能拿一个注定失败的请求去换一次等待"
+        )
+    }
+
+    private static func subpostFloorResponse(floorPostID: UInt64, floor: UInt32) throws -> Data {
+        var post = Tieba_Post()
+        post.id = floorPostID
+        post.floor = floor
+        var data = Tieba_PbFloor_PbFloorResponseData()
+        data.post = post
+        var response = Tieba_PbFloor_PbFloorResponse()
+        response.data = data
+        return try response.serializedData()
     }
 
     func testDeleteTransportAndDecodeFailuresHaveUnknownOutcomeWithoutRetry() async {
@@ -1153,6 +1427,19 @@ final class UserProfileMutationTests: XCTestCase {
         #"{"error_code":0,"data":null,"error_msg":""}"#
     ]
 
+    private static let reply = OwnReply(
+        id: 2001,
+        forumID: 73,
+        forumName: "夹具",
+        threadID: 1001,
+        threadTitle: "回复：夹具标题",
+        body: "第一条回复"
+    )
+
+    /// One `post_list` row per thread with the account's own replies nested
+    /// under `content`, which is the shape the JSON reply feed answers with.
+    private static let replyFeedJSON = profileMutationReplyFeedJSON
+
     private static let deletionTarget = OwnThreadDeletionTarget(
         forumID: 73,
         forumName: "夹具",
@@ -1247,6 +1534,7 @@ private enum ProfileMutationStubMode: Sendable {
     case businessError
     case sessionExpired
     case finalResponse(Data)
+    case profileResponses([Data])
     case transportFailure
     case decodeFailure
     case holdFinalRequest
@@ -1305,7 +1593,24 @@ private final class ProfileMutationURLProtocol: URLProtocol {
         switch url.path {
         case "/c/s/login":
             respond(Data(#"{"error_code":"0","anti":{"tbs":"fresh-tbs"}}"#.utf8))
-        case "/c/c/profile/modify", "/c/c/bawu/delthread":
+        case "/c/u/user/profile":
+            guard case .profileResponses(let payloads) = mode,
+                  let index = Self.records(id: id).indices.last, payloads.indices.contains(index) else {
+                client?.urlProtocol(self, didFailWithError: URLError(.badServerResponse))
+                return
+            }
+            respond(payloads[index])
+        case "/c/f/pb/floor":
+            // The floor lookup that turns a 楼中楼 reply ID into its parent floor.
+            switch mode {
+            case .finalResponse(let data):
+                respond(data)
+            default:
+                respond(Data(#"{"error_code":0,"error_msg":""}"#.utf8))
+            }
+        case "/c/u/feed/userpost":
+            respond(Data(profileMutationReplyFeedJSON.utf8))
+        case "/c/c/profile/modify", "/c/c/bawu/delthread", "/c/c/bawu/delpost":
             switch mode {
             case .success:
                 respond(Data(#"{"error_code":0,"error_msg":""}"#.utf8))
@@ -1319,6 +1624,8 @@ private final class ProfileMutationURLProtocol: URLProtocol {
                 client?.urlProtocol(self, didFailWithError: URLError(.networkConnectionLost))
             case .decodeFailure:
                 respond(Data("{".utf8))
+            case .profileResponses:
+                client?.urlProtocol(self, didFailWithError: URLError(.unsupportedURL))
             case .holdFinalRequest:
                 break
             }
@@ -1375,5 +1682,194 @@ private final class ProfileMutationURLProtocol: URLProtocol {
         client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
         client?.urlProtocol(self, didLoad: data)
         client?.urlProtocolDidFinishLoading(self)
+    }
+}
+
+/// One `post_list` row per thread with the account's own replies nested under
+/// `content` — the shape `/c/u/feed/userpost` answers with for `is_thread = 0`.
+private let profileMutationReplyFeedJSON = """
+{
+  "error_code": 0,
+  "error_msg": "",
+  "hide_post": 0,
+  "post_list": [
+    {
+      "forum_id": 73,
+      "thread_id": 1001,
+      "forum_name": "夹具",
+      "title": "回复：夹具标题",
+      "content": [
+        {
+          "post_id": 2001,
+          "create_time": 1700000000,
+          "post_type": 0,
+          "post_content": [
+            { "type": 0, "text": "第一条" },
+            { "type": 0, "text": "回复" }
+          ]
+        },
+        {
+          "post_id": "2002",
+          "create_time": 0,
+          "post_type": 1,
+          "post_content": [ { "type": 3, "text": "" } ]
+        }
+      ]
+    }
+  ]
+}
+"""
+
+extension UserProfileMutationTests {
+    func testSubpostLocationRejectsMismatchedThreadIDs() async throws {
+        for which in 1...2 {
+            var post = Tieba_Post()
+            post.id = 3001
+            post.floor = 7
+            post.tid = which == 1 ? 9999 : 1001
+            var data = Tieba_PbFloor_PbFloorResponseData()
+            data.post = post
+            data.thread.id = which == 2 ? 9999 : 1001
+            var response = Tieba_PbFloor_PbFloorResponse()
+            response.data = data
+            let harness = makeAPI(mode: .finalResponse(try response.serializedData()))
+            defer { ProfileMutationURLProtocol.remove(id: harness.id) }
+            do {
+                let answer = try await harness.api.subpostLocation(
+                    account: Self.account, threadID: 1001, forumID: 73, subpostID: 2002
+                )
+                XCTAssertNil(answer, "lookup should refuse a mismatched \(which == 1 ? "post.tid" : "thread.id")")
+            } catch TiebaHTTPError.invalidResponse {
+                continue
+            }
+        }
+    }
+}
+
+extension UserProfileMutationTests {
+    private func profilePayload(id: Int64? = nil, status: Int32 = 0, hasData: Bool = true) throws -> Data {
+        var response = Tiebapure_Profile_UserProfileResponse()
+        response.error.errorCode = status
+        if hasData { response.data = Tiebapure_Profile_UserProfileResponseData() }
+        if let id { response.data.user.id = id }
+        return try response.serializedData()
+    }
+
+    func testEmptyProfileRecoversByPortraitOnlyForTheSameAuthor() async throws {
+        let target = UserSummary(id: 99, name: "reader", displayName: "作者", portrait: "known-portrait")
+        for account in [nil, Self.account] {
+            for empty in try [profilePayload(hasData: false), profilePayload(), profilePayload(id: 0)] {
+                let harness = makeAPI(mode: .profileResponses([empty, try profilePayload(id: target.id)]))
+                defer { ProfileMutationURLProtocol.remove(id: harness.id) }
+                let profile = try await harness.api.userProfile(account: account, user: target)
+                XCTAssertEqual(profile.user.id, target.id)
+                XCTAssertFalse(profile.isCurrentUser)
+                let records = ProfileMutationURLProtocol.records(id: harness.id)
+                XCTAssertEqual(records.map(\.path), ["/c/u/user/profile", "/c/u/user/profile"])
+                let first = try XCTUnwrap(records.first?.body)
+                let last = try XCTUnwrap(records.last?.body)
+                XCTAssertNil(first.range(of: Data(target.portrait.utf8)))
+                XCTAssertNotNil(last.range(of: Data(target.portrait.utf8)))
+            }
+        }
+    }
+
+    func testProfilesNeverAcceptAMismatchedAuthorOrFallbackOnSessionErrors() async throws {
+        let target = UserSummary(id: 99, name: "reader", displayName: "作者", portrait: "known-portrait")
+        let mismatch = try profilePayload(id: 98)
+        let missing = try profilePayload()
+        let expired = try profilePayload(status: 110001)
+        for responses in [[mismatch], [missing, mismatch], [expired], [missing, expired], [missing, missing]] {
+            let harness = makeAPI(mode: .profileResponses(responses))
+            defer { ProfileMutationURLProtocol.remove(id: harness.id) }
+            do {
+                _ = try await harness.api.userProfile(account: Self.account, user: target)
+                XCTFail("An unverified profile must never be shown")
+            } catch TiebaAPIError.sessionExpired {
+                XCTAssertEqual(responses.last, expired)
+            } catch TiebaHTTPError.invalidResponse {
+                XCTAssertEqual(responses.last, mismatch)
+            } catch UserProfileAPIError.missingProfile {
+                XCTAssertEqual(responses.last, missing)
+            }
+            XCTAssertEqual(ProfileMutationURLProtocol.records(id: harness.id).count, responses.count)
+        }
+    }
+
+    func testNoProfileRetryForSelfOrMissingLookupKeys() async throws {
+        for (uid, portrait) in [(42, "self"), (99, "  "), (0, "portrait-only")] {
+            let harness = makeAPI(mode: .profileResponses([try profilePayload()]))
+            defer { ProfileMutationURLProtocol.remove(id: harness.id) }
+            let target = UserSummary(id: Int64(uid), name: "reader", displayName: "作者", portrait: portrait)
+            do {
+                _ = try await harness.api.userProfile(account: Self.account, user: target)
+                XCTFail("Missing data must remain an explicit failure")
+            } catch UserProfileAPIError.missingProfile {
+                XCTAssertEqual(ProfileMutationURLProtocol.records(id: harness.id).count, 1)
+            }
+        }
+    }
+}
+
+extension UserProfileMutationTests {
+    private func decodeReplyFeed(_ json: String) throws -> UserPostFeedDTO {
+        try JSONDecoder().decode(UserPostFeedDTO.self, from: Data(json.utf8))
+    }
+
+    func testReplyFeedKeepsValidNeighboursAtEveryNestingLevel() throws {
+        let data = """
+        {"error_code":"0","post_list":[
+          null,{"thread_id":0,"content":[{"post_id":1}]},
+          {"thread_id":"1001","forum_name":"测试","content":[
+            {"post_id":2001,"post_content":[{"text":"前"},null,{"text":"后"}]},
+            null,{"post_id":-1},{"post_id":2003,"create_time":-1},{"post_id":2001}
+          ]},
+          {"thread_id":1002,"content":"invalid"},
+          {"thread_id":1003,"title":1e100,"content":[{"post_id":"2004","post_type":"1"}]}
+        ]}
+        """
+        let page = UserProfileMapper.ownRepliesPage(from: try decodeReplyFeed(data), page: 1)
+        XCTAssertEqual(page.replies.map(\.id), [2001, 2003, 2004])
+        XCTAssertEqual(page.replies.first?.body, "前后")
+        XCTAssertNil(page.replies[1].createdAt)
+        XCTAssertEqual(page.replies.last?.isSubpost, true)
+    }
+
+    func testReplyFeedRejectsUnrecognizedStatusAndUnreadableLists() {
+        for status in ["null", "false", "0.5", "1e100", #""invalid""#, #""0.0""#, "{}"] {
+            XCTAssertThrowsError(try decodeReplyFeed(#"{"error_code":\#(status),"post_list":[]}"#), status)
+        }
+        XCTAssertThrowsError(try decodeReplyFeed(#"{"post_list":[]}"#))
+        XCTAssertThrowsError(try decodeReplyFeed(#"{"error_code":0}"#))
+        for rows in ["{}", "null", "[null]", #"[{"thread_id":3}]"#, #"[{"thread_id":1,"content":[{"post_id":"0"}]}]"#] {
+            XCTAssertThrowsError(try decodeReplyFeed(#"{"error_code":0,"post_list":\#(rows)}"#), rows)
+        }
+    }
+
+    func testReplyFeedDistinguishesEmptyHiddenAndExpiredResponses() throws {
+        let empty = try decodeReplyFeed(#"{"error_code":0.0,"post_list":[]}"#)
+        let page = UserProfileMapper.ownRepliesPage(from: empty, page: 1)
+        XCTAssertEqual(page.visibility, .visible)
+        XCTAssertFalse(page.hasMore)
+        XCTAssertTrue(page.replies.isEmpty)
+        let hidden = try decodeReplyFeed(#"{"error_code":"0","hide_post":1}"#)
+        XCTAssertEqual(UserProfileMapper.ownRepliesPage(from: hidden, page: 1).visibility, .privateContent)
+        let expired = try decodeReplyFeed(#"{"error_code":"110001","error_msg":"expired","post_list":{}}"#)
+        XCTAssertThrowsError(try TiebaResponseValidator.validate(code: expired.errorCode, message: expired.errorMessage)) {
+            guard case TiebaAPIError.sessionExpired = $0 else { return XCTFail("Unexpected error \($0)") }
+        }
+    }
+
+    func testOwnRepliesRequiresAnAccountIDBeforeSending() async throws {
+        let harness = makeAPI(mode: .success)
+        defer { ProfileMutationURLProtocol.remove(id: harness.id) }
+        var account = Self.account
+        account.uid = "invalid"
+        do {
+            _ = try await harness.api.ownReplies(account: account, page: 1)
+            XCTFail("Invalid account should never fetch replies")
+        } catch UserProfileAPIError.missingUserIdentifier {
+            XCTAssertTrue(ProfileMutationURLProtocol.records(id: harness.id).isEmpty)
+        }
     }
 }

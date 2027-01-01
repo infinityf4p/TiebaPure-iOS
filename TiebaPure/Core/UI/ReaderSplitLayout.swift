@@ -10,6 +10,9 @@ struct ReaderSplitThreadRoute: Hashable {
     let threadID: Int64
     let forumID: Int64?
     let initialPostID: UInt64?
+    /// A 楼中楼 reply to open at its parent floor. It is not a floor itself, so
+    /// the floor that holds it is resolved after the first page lands.
+    let initialSubpostID: UInt64?
     let initialDestination: ThreadDetailInitialDestination?
     let ownThreadDeletionTarget: OwnThreadDeletionTarget?
     let mainPostFallback: ThreadMainPostFallback?
@@ -18,6 +21,7 @@ struct ReaderSplitThreadRoute: Hashable {
         threadID: Int64,
         forumID: Int64?,
         initialPostID: UInt64? = nil,
+        initialSubpostID: UInt64? = nil,
         initialDestination: ThreadDetailInitialDestination? = nil,
         ownThreadDeletionTarget: OwnThreadDeletionTarget? = nil,
         mainPostFallback: ThreadMainPostFallback? = nil
@@ -25,6 +29,7 @@ struct ReaderSplitThreadRoute: Hashable {
         self.threadID = threadID
         self.forumID = forumID
         self.initialPostID = initialPostID
+        self.initialSubpostID = initialSubpostID
         self.initialDestination = initialDestination
         self.ownThreadDeletionTarget = ownThreadDeletionTarget
         self.mainPostFallback = mainPostFallback
@@ -300,6 +305,7 @@ struct ReaderSplitLayout<Route: Hashable, ListColumn: View>: View {
                 threadID: thread.threadID,
                 forumID: thread.forumID,
                 initialPostID: thread.initialPostID,
+                initialSubpostID: thread.initialSubpostID,
                 initialDestination: thread.initialDestination,
                 ownThreadDeletionTarget: thread.ownThreadDeletionTarget,
                 mainPostFallback: thread.mainPostFallback,

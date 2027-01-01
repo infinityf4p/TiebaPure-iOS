@@ -8,6 +8,8 @@ struct UserProfileRequestContext {
 
 enum UserProfileRequestFactory {
     static let ownThreadDeleteClientVersion = "12.25.1.0"
+    /// The mini/subapp client version the JSON reply feed answers to.
+    static let ownPostClientVersion = "7.2.0.0"
 
     static func profileRequest(
         account: Account?,
@@ -158,6 +160,59 @@ enum UserProfileRequestFactory {
             throw UserProfileMutationError.invalidFirstPostID
         }
     }
+
+    /// Fields for deleting one of the account's own replies.
+    ///
+    /// The endpoint is the post twin of `delthread`: the same signed common
+    /// fields, but the reply's own post ID in `pid` (`z` stays the thread) and
+    /// `delete_my_post = 1` to declare that the author is deleting their own
+    /// reply rather than a moderator removing someone else's.
+    static func deletePostFields(
+        account: Account,
+        tbs: String,
+        reply: OwnReply,
+        requestBuilder: TiebaRequestBuilder,
+        timestamp: Int64 = Int64(Date().timeIntervalSince1970 * 1_000)
+    ) throws -> [String: String] {
+        try validateReplyDeletionTarget(reply)
+        let resolvedTBS = tbs.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard resolvedTBS.isEmpty == false else {
+            throw UserProfileAPIError.missingTBS
+        }
+        var fields = requestBuilder.officialCommonFields(
+            bduss: account.bduss,
+            baiduID: account.baiduID,
+            clientVersion: ownThreadDeleteClientVersion,
+            timestamp: timestamp
+        )
+        fields.merge([
+            "delete_my_post": "1",
+            "fid": "\(reply.forumID)",
+            "is_vipdel": "0",
+            "isfloor": "0",
+            "pid": "\(reply.id)",
+            "src": "1",
+            "tbs": resolvedTBS,
+            "word": reply.forumName.trimmingCharacters(in: .whitespacesAndNewlines),
+            "z": "\(reply.threadID)"
+        ], uniquingKeysWith: { _, new in new })
+        return fields
+    }
+
+    static func validateReplyDeletionTarget(_ reply: OwnReply) throws {
+        guard reply.forumID > 0 else {
+            throw UserProfileMutationError.invalidForumID
+        }
+        guard reply.forumName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false else {
+            throw UserProfileMutationError.invalidForumName
+        }
+        guard reply.threadID > 0 else {
+            throw UserProfileMutationError.invalidThreadID
+        }
+        guard reply.id > 0 else {
+            throw UserProfileMutationError.invalidReplyID
+        }
+    }
 }
 
 enum UserProfileAPIError: Error, Equatable, CustomStringConvertible {
@@ -186,6 +241,7 @@ enum UserProfileMutationError: Error, Equatable, CustomStringConvertible {
     case invalidForumName
     case invalidThreadID
     case invalidFirstPostID
+    case invalidReplyID
     case outcomeUnknown
     case unsupportedByService
 
@@ -201,6 +257,8 @@ enum UserProfileMutationError: Error, Equatable, CustomStringConvertible {
             return "主题 ID 无效，无法删除主题。"
         case .invalidFirstPostID:
             return "缺少主题首帖 ID，无法确认删除目标。"
+        case .invalidReplyID:
+            return "缺少回复 ID，无法删除这条回复。"
         case .outcomeUnknown:
             return "请求已经发出，但未能确认贴吧是否处理成功。请刷新后再决定是否重试。"
         case .unsupportedByService:
@@ -218,6 +276,39 @@ extension TiebaAPI {
             user: user,
             requestBuilder: requestBuilder
         )
+        let loaded = try await profileUser(account: account, context: context)
+        let author: Tieba_User
+        if let loaded {
+            guard user.id <= 0 || loaded.id == user.id else {
+                throw TiebaHTTPError.invalidResponse
+            }
+            author = loaded
+        } else {
+            // A successful lookup by ID can omit the user. Try only the portrait
+            // from this same author, with the same session and a verified ID.
+            let portrait = user.portrait.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !context.isCurrentUser, user.id > 0, !portrait.isEmpty else {
+                throw UserProfileAPIError.missingProfile
+            }
+            try Task.checkCancellation()
+            var alternate = context
+            alternate.request.data.clearFriendUid()
+            alternate.request.data.friendUidPortrait = portrait
+            guard let recovered = try await profileUser(account: account, context: alternate) else {
+                throw UserProfileAPIError.missingProfile
+            }
+            guard recovered.id == user.id else { throw TiebaHTTPError.invalidResponse }
+            author = recovered
+        }
+        return UserProfileMapper.profile(
+            from: author,
+            fallback: user,
+            isCurrentUser: account.flatMap { Int64($0.uid) } == author.id
+        )
+    }
+
+    private func profileUser(account: Account?, context: UserProfileRequestContext) async throws -> Tieba_User? {
+        try Task.checkCancellation()
         let multipart = try requestBuilder.multipart(
             protobuf: context.request,
             account: account,
@@ -234,14 +325,8 @@ extension TiebaAPI {
             code: Int(response.error.errorCode),
             message: response.error.userMsg.isEmpty ? response.error.errorMsg : response.error.userMsg
         )
-        guard response.hasData, response.data.hasUser else {
-            throw UserProfileAPIError.missingProfile
-        }
-        return UserProfileMapper.profile(
-            from: response.data.user,
-            fallback: user,
-            isCurrentUser: context.isCurrentUser
-        )
+        guard response.hasData, response.data.hasUser, response.data.user.id > 0 else { return nil }
+        return response.data.user
     }
 
     func userThreads(account: Account?, userID: Int64, page: Int) async throws -> UserThreadsPage {
@@ -269,6 +354,46 @@ extension TiebaAPI {
             message: response.error.userMsg.isEmpty ? response.error.errorMsg : response.error.userMsg
         )
         return UserProfileMapper.threadsPage(from: response, page: page)
+    }
+
+    /// JSON includes the nested replies that are absent from the thread-feed protobuf.
+    func ownReplies(account: Account, page: Int) async throws -> OwnRepliesPage {
+        guard let userID = Int64(account.uid), userID > 0 else {
+            throw UserProfileAPIError.missingUserIdentifier
+        }
+        let requestedPage = try TiebaRequestValuePolicy.unsignedPage(page)
+        let timestamp = Int64(Date().timeIntervalSince1970 * 1_000)
+        var fields = requestBuilder.officialCommonFields(
+            bduss: account.bduss,
+            baiduID: account.baiduID,
+            clientVersion: UserProfileRequestFactory.ownPostClientVersion,
+            timestamp: timestamp
+        )
+        fields.merge([
+            "is_thread": "0",
+            "need_content": "1",
+            "pn": "\(requestedPage)",
+            "rn": "20",
+            "subapp_type": "mini",
+            "uid": "\(userID)"
+        ], uniquingKeysWith: { _, new in new })
+
+        let response = try await client.postForm(
+            .userPosts,
+            fields: fields,
+            headers: requestBuilder.officialHeaders(
+                baiduID: account.baiduID,
+                clientVersion: UserProfileRequestFactory.ownPostClientVersion,
+                timestamp: timestamp
+            ),
+            signingSecret: "tiebaclient!!!",
+            as: UserPostFeedDTO.self
+        )
+        try TiebaResponseValidator.validate(
+            code: response.errorCode,
+            message: response.errorMessage
+        )
+        return UserProfileMapper.ownRepliesPage(from: response, page: page)
     }
 
     func updateOwnProfile(account: Account, request: UserProfileEditRequest) async throws {
@@ -301,6 +426,34 @@ extension TiebaAPI {
         )
         let response = try await sendFinalUserProfileMutation(
             endpoint: .deleteOwnThread,
+            fields: fields,
+            headers: requestBuilder.officialHeaders(
+                baiduID: account.baiduID,
+                clientVersion: UserProfileRequestFactory.ownThreadDeleteClientVersion,
+                timestamp: timestamp
+            )
+        )
+        try TiebaResponseValidator.validate(
+            code: response.errorCode,
+            message: response.errorMessage
+        )
+    }
+
+    func deleteOwnReply(account: Account, reply: OwnReply) async throws {
+        try Task.checkCancellation()
+        try UserProfileRequestFactory.validateReplyDeletionTarget(reply)
+        let tbs = try await refreshedClientTBS(for: account)
+        try Task.checkCancellation()
+        let timestamp = Int64(Date().timeIntervalSince1970 * 1_000)
+        let fields = try UserProfileRequestFactory.deletePostFields(
+            account: account,
+            tbs: tbs,
+            reply: reply,
+            requestBuilder: requestBuilder,
+            timestamp: timestamp
+        )
+        let response = try await sendFinalUserProfileMutation(
+            endpoint: .deleteOwnPost,
             fields: fields,
             headers: requestBuilder.officialHeaders(
                 baiduID: account.baiduID,
@@ -448,5 +601,153 @@ private func strictUserProfileMutationInteger(_ value: Any) throws -> Int {
         return integer
     default:
         throw UserProfileMutationError.outcomeUnknown
+    }
+}
+
+/// The JSON (mini/subapp) shape of `/c/u/feed/userpost`.
+///
+/// One `post_list` row per thread, with the account's own replies nested under
+/// `content`: the protobuf shape has a field for the thread but none for those
+/// replies, which is why this feed is read as JSON.
+struct UserPostFeedDTO: Decodable {
+    struct ContentDTO: Decodable {
+        var text: String
+
+        enum CodingKeys: String, CodingKey {
+            case text
+        }
+
+        init(from decoder: Decoder) throws {
+            let container = try decoder.container(keyedBy: CodingKeys.self)
+            text = container.flexibleString(forKey: .text)
+        }
+    }
+
+    struct ReplyDTO: Decodable {
+        var postID: UInt64
+        var createTime: Int
+        /// 0 = floor reply, 1 = 楼中楼. Only a floor reply's ID can be used to
+        /// open the thread at that reply.
+        var postType: Int
+        var contents: [ContentDTO]
+
+        enum CodingKeys: String, CodingKey {
+            case postID = "post_id"
+            case createTime = "create_time"
+            case postType = "post_type"
+            case contents = "post_content"
+        }
+
+        init(from decoder: Decoder) throws {
+            let container = try decoder.container(keyedBy: CodingKeys.self)
+            postID = container.flexibleUInt64(forKey: .postID)
+            guard postID > 0 else {
+                throw DecodingError.dataCorruptedError(forKey: .postID, in: container, debugDescription: "Invalid reply ID")
+            }
+            createTime = container.flexibleIntValue(forKey: .createTime)
+            postType = container.flexibleIntValue(forKey: .postType)
+            let segments = try? container.decode([FailableDecodable<ContentDTO>].self, forKey: .contents)
+            contents = segments?.compactMap(\.value) ?? []
+        }
+    }
+
+    struct ThreadDTO: Decodable {
+        var forumID: Int64
+        var threadID: Int64
+        var forumName: String
+        var title: String
+        var replies: [ReplyDTO]
+
+        enum CodingKeys: String, CodingKey {
+            case forumID = "forum_id"
+            case threadID = "thread_id"
+            case forumName = "forum_name"
+            case title
+            case replies = "content"
+        }
+
+        init(from decoder: Decoder) throws {
+            let container = try decoder.container(keyedBy: CodingKeys.self)
+            forumID = container.flexibleInt64(forKey: .forumID)
+            threadID = container.flexibleInt64(forKey: .threadID)
+            guard threadID > 0 else {
+                throw DecodingError.dataCorruptedError(forKey: .threadID, in: container, debugDescription: "Invalid thread ID")
+            }
+            forumName = container.flexibleString(forKey: .forumName)
+            title = container.flexibleString(forKey: .title)
+            replies = try container.replyFeedRows(forKey: .replies)
+        }
+    }
+
+    var errorCode: Int
+    var errorMessage: String
+    var hidePost: Int
+    var threads: [ThreadDTO]
+
+    enum CodingKeys: String, CodingKey {
+        case threads = "post_list"
+        case errorCode = "error_code"
+        case errorMessage = "error_msg"
+        case hidePost = "hide_post"
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        if let code = try? container.decode(Int.self, forKey: .errorCode) {
+            errorCode = code
+        } else if let code = Int(try container.decode(String.self, forKey: .errorCode)) {
+            errorCode = code
+        } else {
+            throw DecodingError.dataCorruptedError(forKey: .errorCode, in: container, debugDescription: "Invalid status")
+        }
+        errorMessage = container.flexibleString(forKey: .errorMessage)
+        hidePost = container.flexibleIntValue(forKey: .hidePost)
+        // Service errors and hidden feeds legitimately have no list.
+        threads = errorCode == 0 && hidePost == 0 ? try container.replyFeedRows(forKey: .threads) : []
+    }
+}
+
+private extension KeyedDecodingContainer {
+    /// Preserve well-formed siblings, but never present an unreadable page as an empty feed.
+    func replyFeedRows<Row: Decodable>(forKey key: Key) throws -> [Row] {
+        let items = try decode([FailableDecodable<Row>].self, forKey: key)
+        let rows = items.compactMap(\.value)
+        guard items.isEmpty || !rows.isEmpty else {
+            throw DecodingError.dataCorruptedError(forKey: key, in: self, debugDescription: "No valid reply feed rows")
+        }
+        return rows
+    }
+
+    func flexibleString(forKey key: Key) -> String {
+        if let value = try? decodeIfPresent(String.self, forKey: key) { return value }
+        if let value = try? decodeIfPresent(Int.self, forKey: key) { return String(value) }
+        if let value = try? decodeIfPresent(Int64.self, forKey: key) { return String(value) }
+        if let value = try? decodeIfPresent(Double.self, forKey: key) {
+            return Int(exactly: value).map(String.init) ?? String(value)
+        }
+        return ""
+    }
+
+    func flexibleIntValue(forKey key: Key) -> Int {
+        if let value = try? decodeIfPresent(Int.self, forKey: key) { return value }
+        if let value = try? decodeIfPresent(Int64.self, forKey: key) { return Int(clamping: value) }
+        if let value = try? decodeIfPresent(Bool.self, forKey: key) { return value ? 1 : 0 }
+        if let value = try? decodeIfPresent(String.self, forKey: key) { return Int(value) ?? 0 }
+        return 0
+    }
+
+    func flexibleInt64(forKey key: Key) -> Int64 {
+        if let value = try? decodeIfPresent(Int64.self, forKey: key) { return value }
+        if let value = try? decodeIfPresent(Int.self, forKey: key) { return Int64(value) }
+        if let value = try? decodeIfPresent(String.self, forKey: key) { return Int64(value) ?? 0 }
+        return 0
+    }
+
+    func flexibleUInt64(forKey key: Key) -> UInt64 {
+        if let value = try? decodeIfPresent(UInt64.self, forKey: key) { return value }
+        if let value = try? decodeIfPresent(Int64.self, forKey: key), value > 0 { return UInt64(value) }
+        if let value = try? decodeIfPresent(Int.self, forKey: key), value > 0 { return UInt64(value) }
+        if let value = try? decodeIfPresent(String.self, forKey: key) { return UInt64(value) ?? 0 }
+        return 0
     }
 }

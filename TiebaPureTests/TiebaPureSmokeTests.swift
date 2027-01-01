@@ -262,22 +262,41 @@ final class TiebaPureSmokeTests: XCTestCase {
         XCTAssertEqual(Account.preview.id, "0")
     }
 
-    func testHomeFeedRefreshPrependsIncomingThreadsAndKeepsOlderThreads() {
-        let existing = [
-            thread(id: 1, title: "old one"),
-            thread(id: 2, title: "old two"),
-            thread(id: 3, title: "old three")
-        ]
+    /// A refresh must not keep the threads the reader already scrolled past:
+    /// they used to sit in front of the next service page, so scrolling on
+    /// walked back into old threads instead of reaching new ones.
+    func testHomeFeedRefreshReplacesTheFeedInsteadOfCarryingOldThreads() {
         let incoming = [
             thread(id: 4, title: "new four"),
             thread(id: 2, title: "updated two"),
             thread(id: 5, title: "new five")
         ]
 
-        let merged = HomeFeedMerge.refresh(existing: existing, incoming: incoming)
+        let replaced = HomeFeedMerge.replacing(with: incoming)
 
-        XCTAssertEqual(merged.map(\.id), [4, 2, 5, 1, 3])
-        XCTAssertEqual(merged[1].title, "updated two")
+        XCTAssertEqual(replaced.map(\.id), [4, 2, 5])
+    }
+
+    func testHomeFeedRefreshDropsDuplicateIDsInsideOnePage() {
+        let incoming = [
+            thread(id: 7, title: "first"),
+            thread(id: 7, title: "duplicate"),
+            thread(id: 8, title: "second")
+        ]
+
+        let replaced = HomeFeedMerge.replacing(with: incoming)
+
+        XCTAssertEqual(replaced.map(\.id), [7, 8])
+        XCTAssertEqual(replaced[0].title, "first")
+    }
+
+    func testHomeFeedRefreshBoundsTheReplacedFeed() {
+        let incoming = (1...6).map { thread(id: Int64($0), title: "thread \($0)") }
+
+        let bounded = HomeFeedMerge.replacing(with: incoming, maximumItemCount: 4)
+
+        XCTAssertEqual(bounded.map(\.id), [1, 2, 3, 4])
+        XCTAssertTrue(HomeFeedMerge.replacing(with: incoming, maximumItemCount: 0).isEmpty)
     }
 
     func testHomeFeedPaginationAppendsOnlyUnseenThreads() {
@@ -304,13 +323,8 @@ final class TiebaPureSmokeTests: XCTestCase {
             thread(id: 7, title: "new seven")
         ]
 
-        let refreshed = HomeFeedMerge.refresh(
-            existing: existing,
-            incoming: incoming,
-            maximumItemCount: 5
-        )
-        XCTAssertEqual(refreshed.map(\.id), [6, 2, 7, 1, 3])
-        XCTAssertEqual(refreshed[1].title, "updated two")
+        let replaced = HomeFeedMerge.replacing(with: incoming, maximumItemCount: 5)
+        XCTAssertEqual(replaced.map(\.id), [6, 2, 7])
 
         let appended = HomeFeedMerge.append(
             existing: existing,

@@ -77,6 +77,7 @@
 		4C637302510F02D057F7F18D /* AuthSessionTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7D258A9BF97B365AE98B663F /* AuthSessionTests.swift */; };
 		4CC783BD1274CE79745DE038 /* LoginWebView.swift in Sources */ = {isa = PBXBuildFile; fileRef = F159C859125D33A23786365A /* LoginWebView.swift */; };
 		4D32AA19CAE1A40F2001E6D8 /* SessionExpirationMonitorTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 00A0FAAA54B2D05276E46330 /* SessionExpirationMonitorTests.swift */; };
+		4D592E69DF10BE111AC2DF6B /* OwnReplyDeletionLedger.swift in Sources */ = {isa = PBXBuildFile; fileRef = 54674E2BFE8BF2BDDEBD5FF6 /* OwnReplyDeletionLedger.swift */; };
 		4D7D3D4E33E7C375230D2F29 /* Post.pb.swift in Sources */ = {isa = PBXBuildFile; fileRef = BA50FDF3AC3742333D5202EC /* Post.pb.swift */; };
 		4E2A3DFCCFD09D57BC62A04F /* FileOrderedCollectionPersistenceTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3A20C49C14881A792297DFF2 /* FileOrderedCollectionPersistenceTests.swift */; };
 		4ED79FF1DB72B276E756EBF2 /* FixtureTiebaAPI.swift in Sources */ = {isa = PBXBuildFile; fileRef = 36421D36A7372F3886F8A1FA /* FixtureTiebaAPI.swift */; };
@@ -89,6 +90,7 @@
 		55E47240CEE0819290FB3D4B /* UserProfileManagementUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 368AC27310A17EE4C0B40D24 /* UserProfileManagementUITests.swift */; };
 		560E7C25470B13349BE24055 /* ContentBlock.swift in Sources */ = {isa = PBXBuildFile; fileRef = EDD67FF51E0529813111A68A /* ContentBlock.swift */; };
 		568856E8203C6DDBCBD7F027 /* PbFloor_PbFloorRequest.pb.swift in Sources */ = {isa = PBXBuildFile; fileRef = 532EEE9965373A3008560F53 /* PbFloor_PbFloorRequest.pb.swift */; };
+		56E4BD314D8BBA637E7FAC1F /* MyDraftsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 86EDE97FE0E99F91523373C7 /* MyDraftsView.swift */; };
 		5A56CE0B756E52E025521190 /* Error.pb.swift in Sources */ = {isa = PBXBuildFile; fileRef = 221856558BEBEBF7F21F19A9 /* Error.pb.swift */; };
 		5AB67C0BC2FCC06598163CDA /* MainQueueObservation.swift in Sources */ = {isa = PBXBuildFile; fileRef = A66147906A22A92716974E6F /* MainQueueObservation.swift */; };
 		5B4467804B2B693EBB8D89D6 /* PostRowView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8ADF8B92CA2483FCA22CEEE6 /* PostRowView.swift */; };
@@ -132,6 +134,7 @@
 		8CF348082F0201BCE9ED6E27 /* ForumThreadsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0060EA54C03E209E46FB2C40 /* ForumThreadsView.swift */; };
 		8D25383D8C4B4FEFBBDCB658 /* OpenInTiebaPure.js in Resources */ = {isa = PBXBuildFile; fileRef = 3C4F59298557DEA63197CAA5 /* OpenInTiebaPure.js */; };
 		90A1EF7B8679DC1058702486 /* ForumListView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 944D4064677A9BAB7CD156BC /* ForumListView.swift */; };
+		9344F2ACB99B8B4F111DF725 /* MyRepliesView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2921E6E1535D4583D5E6D172 /* MyRepliesView.swift */; };
 		94463A90FFDE1A58359C61B0 /* ContentDraftMigrationTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1CB122673DB1880647B37AE8 /* ContentDraftMigrationTests.swift */; };
 		96E558670B2758520F748005 /* ContentComposerPolicyTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 08C0F8A37BD6F0E4EA09BFCD /* ContentComposerPolicyTests.swift */; };
 		985218E469AF18B5378E8549 /* SavedThreadsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B0B960AF4A983D18E1496538 /* SavedThreadsView.swift */; };
@@ -326,6 +329,7 @@
 		2792F6DFB423B6000542ADFB /* TiebaPostingBootstrapTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TiebaPostingBootstrapTests.swift; sourceTree = "<group>"; };
 		2856CD40A8BF8EC9A8007C76 /* OrderedCollectionPersistenceFactory.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OrderedCollectionPersistenceFactory.swift; sourceTree = "<group>"; };
 		28FE6EA296C633FE6B2A0AD3 /* VideoAudioSessionTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VideoAudioSessionTests.swift; sourceTree = "<group>"; };
+		2921E6E1535D4583D5E6D172 /* MyRepliesView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MyRepliesView.swift; sourceTree = "<group>"; };
 		2C32C727ADE31C67A3B02736 /* BrowsingHistoryView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BrowsingHistoryView.swift; sourceTree = "<group>"; };
 		2E36ED28464DB4F8E2D7BD1D /* TiebaPureUITests.xctest */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.cfbundle; path = TiebaPureUITests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 		2E5B4C5570D72B5D840721B1 /* SocialMutationCoordinator.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SocialMutationCoordinator.swift; sourceTree = "<group>"; };
@@ -369,6 +373,7 @@
 		522AA51FA729818AC890CD19 /* .gitkeep */ = {isa = PBXFileReference; path = .gitkeep; sourceTree = "<group>"; };
 		532EEE9965373A3008560F53 /* PbFloor_PbFloorRequest.pb.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PbFloor_PbFloorRequest.pb.swift; sourceTree = "<group>"; };
 		53A22DDA746D43724E44B7D2 /* TiebaPureSmokeTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TiebaPureSmokeTests.swift; sourceTree = "<group>"; };
+		54674E2BFE8BF2BDDEBD5FF6 /* OwnReplyDeletionLedger.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OwnReplyDeletionLedger.swift; sourceTree = "<group>"; };
 		55A7D6595D3A08623BD6998A /* FollowedForumStatusTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FollowedForumStatusTests.swift; sourceTree = "<group>"; };
 		57251BD2DFECD14E39C9442A /* ZhiBoInfoTW.pb.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ZhiBoInfoTW.pb.swift; sourceTree = "<group>"; };
 		57D95CB06B18A5C26C9E618F /* ContentSubmission.pb.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ContentSubmission.pb.swift; sourceTree = "<group>"; };
@@ -415,6 +420,7 @@
 		82ED8399C003708B7BD5303C /* TestSupport.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TestSupport.swift; sourceTree = "<group>"; };
 		83A586DD3DD949672854FF9E /* ContentSubmissionNetworkTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ContentSubmissionNetworkTests.swift; sourceTree = "<group>"; };
 		8567BF0F4AD60813192B13FB /* Agree.pb.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Agree.pb.swift; sourceTree = "<group>"; };
+		86EDE97FE0E99F91523373C7 /* MyDraftsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MyDraftsView.swift; sourceTree = "<group>"; };
 		872607E2663432D3116C5BB6 /* SafariActionPayload.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SafariActionPayload.swift; sourceTree = "<group>"; };
 		87A89193F661C5F61F3470AC /* MediaPreviewPresentationArbiter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MediaPreviewPresentationArbiter.swift; sourceTree = "<group>"; };
 		88E584A15854A6EEB4753F0B /* ForumSignCoordinator.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ForumSignCoordinator.swift; sourceTree = "<group>"; };
@@ -641,6 +647,8 @@
 				2C32C727ADE31C67A3B02736 /* BrowsingHistoryView.swift */,
 				68FBDB720D1FCC2A3138B0CC /* FollowedUsersView.swift */,
 				D671D758CEF85777E7C7D8E4 /* MeView.swift */,
+				86EDE97FE0E99F91523373C7 /* MyDraftsView.swift */,
+				2921E6E1535D4583D5E6D172 /* MyRepliesView.swift */,
 				42BC57D4AB4F3F67B48877D9 /* ThreadFavoritesView.swift */,
 				62D2754EBACAEEB97F2E3E7E /* UserProfileView.swift */,
 			);
@@ -796,6 +804,7 @@
 				A8FC3906D642656961F9DAE4 /* ContentSubmissionCoordinator.swift */,
 				88E584A15854A6EEB4753F0B /* ForumSignCoordinator.swift */,
 				A66147906A22A92716974E6F /* MainQueueObservation.swift */,
+				54674E2BFE8BF2BDDEBD5FF6 /* OwnReplyDeletionLedger.swift */,
 				703A3E007139EC93BECB057F /* OwnThreadMutationState.swift */,
 				2E5B4C5570D72B5D840721B1 /* SocialMutationCoordinator.swift */,
 				B9718D80CC5DA7EC934BCFEB /* SocialRelationshipState.swift */,
@@ -1305,9 +1314,12 @@
 				F60F13E9F3CF7AA790EE1C4A /* MessagesView.swift in Sources */,
 				D3F2C72D1BAA5E6241C68B52 /* MetadataLine.swift in Sources */,
 				4A8E23945EF79EAEFE3019DC /* MultipartFormData.swift in Sources */,
+				56E4BD314D8BBA637E7FAC1F /* MyDraftsView.swift in Sources */,
+				9344F2ACB99B8B4F111DF725 /* MyRepliesView.swift in Sources */,
 				0FDD60F2042590962835D92D /* NavigationSourceLifecycle.swift in Sources */,
 				7189EC19091324F1EF6886C5 /* OrderedCollectionPersistence.swift in Sources */,
 				1173DB2C53FF026697D5DEB8 /* OrderedCollectionPersistenceFactory.swift in Sources */,
+				4D592E69DF10BE111AC2DF6B /* OwnReplyDeletionLedger.swift in Sources */,
 				FB6002A8AEF7E1213AC7EA87 /* OwnThreadMutationState.swift in Sources */,
 				5C55104E13B0C728DDDAD257 /* Page.pb.swift in Sources */,
 				69703DD5C6BF8792C15513D0 /* Pagination.swift in Sources */,
@@ -1559,13 +1571,13 @@
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_IDENTITY = "iPhone Developer";
-				CURRENT_PROJECT_VERSION = 65;
+				CURRENT_PROJECT_VERSION = 66;
 				INFOPLIST_FILE = TiebaPure/Resources/Info.plist;
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				MARKETING_VERSION = 1.5.1;
+				MARKETING_VERSION = 1.5.2;
 				PRODUCT_BUNDLE_IDENTIFIER = dev.infinityf4p.tiebapure;
 				SDKROOT = iphoneos;
 				TARGETED_DEVICE_FAMILY = "1,2";
@@ -1576,14 +1588,14 @@
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				APPLICATION_EXTENSION_API_ONLY = YES;
-				CURRENT_PROJECT_VERSION = 65;
+				CURRENT_PROJECT_VERSION = 66;
 				INFOPLIST_FILE = TiebaPureOpenIn/Info.plist;
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/Frameworks",
 					"@executable_path/../../Frameworks",
 				);
-				MARKETING_VERSION = 1.5.1;
+				MARKETING_VERSION = 1.5.2;
 				PRODUCT_BUNDLE_IDENTIFIER = "dev.infinityf4p.tiebapure.open-in";
 				SDKROOT = iphoneos;
 				SKIP_INSTALL = YES;
@@ -1629,14 +1641,14 @@
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				APPLICATION_EXTENSION_API_ONLY = YES;
-				CURRENT_PROJECT_VERSION = 65;
+				CURRENT_PROJECT_VERSION = 66;
 				INFOPLIST_FILE = TiebaPureOpenIn/Info.plist;
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/Frameworks",
 					"@executable_path/../../Frameworks",
 				);
-				MARKETING_VERSION = 1.5.1;
+				MARKETING_VERSION = 1.5.2;
 				PRODUCT_BUNDLE_IDENTIFIER = "dev.infinityf4p.tiebapure.open-in";
 				SDKROOT = iphoneos;
 				SKIP_INSTALL = YES;
@@ -1649,13 +1661,13 @@
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_IDENTITY = "iPhone Developer";
-				CURRENT_PROJECT_VERSION = 65;
+				CURRENT_PROJECT_VERSION = 66;
 				INFOPLIST_FILE = TiebaPure/Resources/Info.plist;
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				MARKETING_VERSION = 1.5.1;
+				MARKETING_VERSION = 1.5.2;
 				PRODUCT_BUNDLE_IDENTIFIER = dev.infinityf4p.tiebapure;
 				SDKROOT = iphoneos;
 				TARGETED_DEVICE_FAMILY = "1,2";

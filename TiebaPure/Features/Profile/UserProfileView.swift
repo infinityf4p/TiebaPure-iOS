@@ -50,6 +50,7 @@ struct UserProfileView: View {
     @State private var isLoadingProfile = false
     @State private var isLoadingThreads = false
     @State private var profileError: String?
+    @State private var publicPostsAuthorID: Int64?
     @State private var threadsError: String?
     @State private var didLoad = false
     @State private var requestGeneration = 0
@@ -58,6 +59,10 @@ struct UserProfileView: View {
     @State private var followTask: Task<Void, Never>?
     @State private var isUpdatingFollow = false
     @State private var userActionError: String?
+    /// Published copy of ForumAvatarIndex, which SwiftUI cannot observe. The
+    /// profile endpoint carries no forum avatar, so this is the lookup that
+    /// turns a followed-forum row into a real image instead of an initial.
+    @State private var forumAvatarURLs: [Int64: URL] = [:]
     @State private var selectedThread: UserProfileThreadRoute?
     @State private var selectedForum: Forum?
     @State private var selectedRelationshipKind: UserRelationshipKind?
@@ -69,6 +74,8 @@ struct UserProfileView: View {
         Group {
             if isLoadingProfile, profile == nil {
                 ReaderStateView.loading("正在加载用户资料")
+            } else if publicPostsAuthorID != nil, profile == nil {
+                publicPostsOnly
             } else if let profileError, profile == nil {
                 ReaderStateScrollView(refresh: { await reload() }) {
                     ReaderStateView.error(message: profileError) {
@@ -163,6 +170,7 @@ struct UserProfileView: View {
             cancelRequests()
             requestGeneration += 1
             profile = nil
+            publicPostsAuthorID = nil
             threads = []
             deletionTargetsByThreadID = [:]
             nextPage = 1
@@ -235,6 +243,32 @@ struct UserProfileView: View {
         }
         .accessibilityIdentifier("user-profile-screen")
         .fullScreenInteractiveNavigationPop()
+    }
+
+    // The profile and posts endpoints are independent. Keep this path read-only:
+    // there is no verified profile for relationship, editing or deletion controls.
+    private var publicPostsOnly: some View {
+        ScrollView {
+            LazyVStack(alignment: .leading, spacing: TiebaPureTheme.Spacing.sm) {
+                Text(user.displayNameResolved)
+                    .font(.headline)
+                    .padding(.horizontal, TiebaPureTheme.Spacing.md)
+                    .padding(.top, TiebaPureTheme.Spacing.md)
+                    .accessibilityIdentifier("user-profile-public-posts-author")
+                InlineLoadErrorView(message: "暂时无法获取完整资料，以下仅显示公开帖子。") {
+                    Task { await reload() }
+                }
+                threadsContent
+            }
+            .readableWidth()
+        }
+        .shortPullRefresh(
+            isEnabled: !isLoadingProfile && !isLoadingThreads,
+            surface: .grouped,
+            accessibilityIdentifier: "user-profile-refresh-animation"
+        ) {
+            await reload()
+        }
     }
 
     private func profileScrollView(_ profile: UserProfile) -> some View {
@@ -469,9 +503,18 @@ struct UserProfileView: View {
                     } label: {
                         HStack(spacing: TiebaPureTheme.Spacing.sm) {
                             AvatarView(
-                                url: forum.avatarURL,
+                                url: forumAvatarURL(for: forum),
                                 title: forum.displayName,
-                                size: TiebaPureTheme.AvatarSize.medium
+                                size: TiebaPureTheme.AvatarSize.medium,
+                                // A profile's followed-forum rows carry no
+                                // avatar from the service, so show the forum's
+                                // first character rather than an empty
+                                // silhouette. The avatar-carrying endpoint is
+                                // only available for the signed-in account.
+                                fallbackInitial: AvatarInitialPolicy.initial(
+                                    from: forum.name,
+                                    forum.displayName
+                                )
                             )
 
                             Text(forum.displayName)
@@ -503,11 +546,31 @@ struct UserProfileView: View {
                 }
             }
             .background(Color(uiColor: .systemBackground))
+            .task(id: profile.user.id) {
+                await loadForumAvatarsIfNeeded(profile.followedForums)
+            }
         }
     }
 
-    // The loaded profile carries the authoritative user id; before it arrives
-    // the passed-in summary is enough to block by name.
+    /// The profile row's own avatarURL is always nil: the endpoint behind the
+    /// 关注的吧 list does not return one. The forum ID is still enough to reuse
+    /// an avatar that the followed-forum endpoints already delivered.
+    private func forumAvatarURL(for forum: Forum) -> URL? {
+        forumAvatarURLs[forum.id] ?? forum.avatarURL
+    }
+
+    private func loadForumAvatarsIfNeeded(_ forums: [Forum]) async {
+        let index = ForumAvatarIndex.shared
+        forumAvatarURLs = index.snapshot
+        guard let account else { return }
+        await index.fillMissing(forumIDs: forums.map(\.id), accountID: account.id) {
+            try await environment.api.followedForums(account: account)
+        }
+        guard !Task.isCancelled else { return }
+        forumAvatarURLs = index.snapshot
+    }
+
+    // Prefer the resolved profile identity over the original summary.
     private var blockTargetUser: UserSummary {
         profile?.user ?? user
     }
@@ -591,6 +654,7 @@ struct UserProfileView: View {
         // flag, so each generation bump must reset it before loading again.
         isLoadingThreads = false
         profileError = nil
+        publicPostsAuthorID = nil
         threadsError = nil
 
         do {
@@ -652,13 +716,18 @@ struct UserProfileView: View {
             profileTask = nil
             isLoadingProfile = false
             profileError = ReaderErrorMessage.message(for: error)
+            if profile == nil, error as? UserProfileAPIError == .missingProfile,
+               user.id > 0, account.flatMap({ Int64($0.uid) }) != user.id {
+                publicPostsAuthorID = user.id
+                await reloadThreads(generation: generation, userID: user.id)
+            }
         }
         guard generation == requestGeneration else { return }
         didLoad = true
     }
 
     private func reloadThreads() async {
-        guard let userID = profile?.user.id, userID > 0 else { return }
+        guard let userID = profile?.user.id ?? publicPostsAuthorID, userID > 0 else { return }
         threadsTask?.cancel()
         requestGeneration += 1
         isLoadingThreads = false
@@ -675,7 +744,7 @@ struct UserProfileView: View {
     }
 
     private func loadMoreThreads() async {
-        guard let userID = profile?.user.id, userID > 0 else { return }
+        guard let userID = profile?.user.id ?? publicPostsAuthorID, userID > 0 else { return }
         await loadThreads(generation: requestGeneration, userID: userID, replacing: false)
     }
 

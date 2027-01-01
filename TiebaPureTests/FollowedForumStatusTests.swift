@@ -100,6 +100,134 @@ final class FollowedForumStatusTests: XCTestCase {
         XCTAssertEqual(response.forums.isEmpty, true)
     }
 
+    func testGuideResponseKeepsEachForumAvatar() throws {
+        // Every guide row carries a signed avatar. It used to be dropped at the
+        // DTO, which is why a profile's 关注的吧 list had no image to show even
+        // though the app had just downloaded forty of them.
+        let json = """
+        {
+          "error_code": 0,
+          "error_msg": "",
+          "like_forum": [
+            {
+              "forum_id": 4242,
+              "forum_name": "合成吧",
+              "level_id": "12",
+              "is_sign": true,
+              "avatar": "https://himg.bdimg.com/sys/portraitn/item/abc123"
+            },
+            { "forum_id": 4343, "forum_name": "另一个吧", "level_id": 3, "is_sign": 0 }
+          ]
+        }
+        """
+
+        let response = try JSONDecoder().decode(FollowedForumGuideResponseDTO.self, from: Data(json.utf8))
+
+        XCTAssertEqual(response.forums[0].avatar, "https://himg.bdimg.com/sys/portraitn/item/abc123")
+        XCTAssertEqual(
+            TiebaURL.make(response.forums[0].avatar),
+            URL(string: "https://himg.bdimg.com/sys/portraitn/item/abc123")
+        )
+        XCTAssertNil(response.forums[1].avatar, "没有头像的行保持为空，好让列表用首字兜底")
+    }
+
+    func testForumAvatarIndexAnswersByForumIDOnly() {
+        let index = ForumAvatarIndex()
+        XCTAssertFalse(index.hasData)
+
+        let stored = index.store(forums: [
+            Forum(
+                id: 7,
+                name: "壁纸",
+                displayName: "壁纸吧",
+                avatarURL: URL(string: "https://himg.bdimg.com/sys/portraitn/item/seven"),
+                memberCount: 0,
+                threadCount: 0
+            ),
+            Forum(id: 8, name: "无图", displayName: "无图吧", avatarURL: nil, memberCount: 0, threadCount: 0)
+        ])
+
+        XCTAssertEqual(stored, 1, "没有头像的行不算存进去")
+        XCTAssertEqual(
+            index.url(for: 7),
+            URL(string: "https://himg.bdimg.com/sys/portraitn/item/seven")
+        )
+        XCTAssertNil(index.url(for: 8), "接口没给头像的行不能凭空补一个")
+        XCTAssertNil(index.url(for: 99), "没见过的吧不能借用别的头像")
+        XCTAssertTrue(index.hasData)
+        XCTAssertEqual(index.snapshot.count, 1)
+    }
+
+    @MainActor
+    func testAvatarLookupRetriesAfterFailureAndOnlyCachesSuccessPerAccount() async {
+        let index = ForumAvatarIndex()
+        let now = Date()
+        var attempts = 0
+        func read(_ account: String, after delay: TimeInterval = 0) async {
+            await index.fillMissing(forumIDs: [9], accountID: account, now: now.addingTimeInterval(delay)) {
+                attempts += 1
+                if attempts == 1 { throw URLError(.timedOut) }
+                if attempts == 2 { throw CancellationError() }
+                return []
+            }
+        }
+        await read("first")
+        await read("first")
+        await read("first")
+        await read("first")
+        XCTAssertEqual(attempts, 3)
+        await read("first", after: 301)
+        await read("second", after: 302)
+        XCTAssertEqual(attempts, 5)
+        XCTAssertFalse(index.hasData)
+    }
+
+    @MainActor
+    func testPartialAvatarIndexStillResolvesMissingRows() async {
+        let index = ForumAvatarIndex()
+        let url = URL(string: "https://himg.bdimg.com/sys/portraitn/item/icon")
+        index.store(statuses: [FollowedForumStatus(forumID: 7, level: 1, isSignedToday: false, avatarURL: url)])
+        await index.fillMissing(forumIDs: [7], accountID: "a") {
+            XCTFail("已有头像不应重复请求")
+            return []
+        }
+        await index.fillMissing(forumIDs: [7, 9], accountID: "a") {
+            [Forum(id: 9, name: "测试", displayName: "测试吧", avatarURL: url, memberCount: 0, threadCount: 0)]
+        }
+        XCTAssertEqual(index.url(for: 9), url)
+    }
+
+    func testForumAvatarNormalizerAcceptsBothShapes() {
+        XCTAssertEqual(
+            TiebaURL.forumAvatar("https://himg.bdimg.com/sys/portraitn/item/abc123"),
+            URL(string: "https://himg.bdimg.com/sys/portraitn/item/abc123"),
+            "绝对 URL 原样使用"
+        )
+        XCTAssertEqual(
+            TiebaURL.forumAvatar("http://tb.himg.baidu.com/sys/portrait/item/abc123"),
+            URL(string: "https://himg.bdimg.com/sys/portrait/item/abc123"),
+            "老 http 头像要升到 https 并换掉已废弃的主机"
+        )
+        XCTAssertEqual(
+            TiebaURL.forumAvatar("abc123"),
+            URL(string: "https://himg.bdimg.com/sys/portrait/item/abc123"),
+            "裸 portrait token 也要能拼出来，否则整列都会退回首字"
+        )
+        XCTAssertNil(TiebaURL.forumAvatar("   "))
+    }
+
+    func testForumAvatarShapeDescriptionNeverCopiesTheValue() {
+        let token = "https://himg.bdimg.com/sys/portraitn/item/verysecret?sign=abcdef123456"
+        let description = TiebaURL.shapeDescription(token)
+
+        XCTAssertTrue(description.contains("https://"))
+        XCTAssertTrue(description.contains("长度"))
+        XCTAssertFalse(description.contains("sign"), "诊断日志不能把签名串抄进去")
+        XCTAssertFalse(description.contains("verysecret"))
+        XCTAssertEqual(TiebaURL.shapeDescription("  "), "空值")
+        XCTAssertFalse(TiebaURL.shapeDescription("secret-token://value").contains("secret"))
+    }
+
     func testTileLabelReadsLevelAndCheckInAsOneSentence() {
         XCTAssertEqual(
             ForumTileAccessibilityPolicy.label(

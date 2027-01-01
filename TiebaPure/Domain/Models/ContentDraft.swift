@@ -15,6 +15,23 @@ struct ContentDraftRevision: Equatable, Sendable {
     let updatedAt: Date
     let title: String
     let body: String
+    var attachmentByteCount: Int?
+    var recordID: String?
+
+    func matches(
+        updatedAt: Date, title: String, body: String,
+        attachmentByteCount: Int?, recordID: String? = nil
+    ) -> Bool {
+        self.updatedAt == updatedAt && self.title == title && self.body == body
+            && (self.attachmentByteCount == nil || self.attachmentByteCount == attachmentByteCount)
+            && (self.recordID == nil || self.recordID == recordID)
+    }
+}
+
+enum ContentDraftDeletionResult: Equatable, Sendable {
+    case removed
+    case changed
+    case failed
 }
 
 enum ContentDraftLoadOutcome: Equatable, Sendable {
@@ -147,6 +164,12 @@ enum ContentDraftImageBlobCodec {
     private static let maximumFrameBytes = 16 * 1_024 * 1_024
     private static let maximumUUIDBytes = 64
     private static let maximumMIMETypeBytes = 128
+
+    /// Bytes an encoded container costs before the first attachment. A draft
+    /// saved without images still carries this header, so "the blob is not
+    /// empty" cannot answer "does this draft have attachments" — 我的草稿 would
+    /// label every text-only draft as carrying pictures.
+    static let emptyContainerByteCount = headerSize
 
     static func encode(_ images: [ContentSubmissionImage]) throws -> Data {
         var blob = Data()
@@ -444,6 +467,29 @@ private actor ContentDraftDatabaseActor {
             ))
         }
         return updates
+    }
+
+    func summaries(accountID: String) throws -> [ContentDraftSummary] {
+        try Task.checkCancellation()
+        let id = accountID
+        let records = try modelContext.fetch(FetchDescriptor<ContentDraftRecord>(
+            predicate: #Predicate { record in record.accountID == id }
+        ))
+        // Never fault external attachment data just to render the list.
+        return try Dictionary(grouping: records, by: \.targetKey).values.compactMap { group in
+            try Task.checkCancellation()
+            guard let row = preferredRecord(in: group) else { return nil }
+            return ContentDraftSummary(
+                accountID: row.accountID,
+                targetKey: row.targetKey,
+                targetData: row.targetData,
+                title: row.title,
+                body: row.body,
+                updatedAt: row.updatedAt,
+                attachmentByteCount: row.imagesByteCount,
+                recordID: row.saveID?.uuidString ?? "legacy"
+            )
+        }
     }
 
     func migrationIdentities() throws -> [String] {
@@ -878,23 +924,45 @@ final class SwiftDataContentDraftPersistenceBackend: ContentDraftMigrationDestin
         ))
     }
 
-    @discardableResult
-    func delete(accountID: String, target: ContentSubmissionTarget, matching revision: ContentDraftRevision?) -> Bool {
-        guard requirePersistence(operation: "delete content draft") else { return false }
+    func summaries(accountID: String) async throws -> [ContentDraftSummary] {
+        guard requirePersistence(operation: "list content drafts") else {
+            throw ContentDraftPersistenceError.unavailable
+        }
+        do {
+            let database = ContentDraftDatabaseActor(modelContainer: modelContainer)
+            let rows = try await database.summaries(accountID: normalizedAccountID(accountID))
+            try Task.checkCancellation()
+            markPersistenceSucceeded()
+            return rows
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch {
+            _ = fail(error, operation: "list content drafts")
+            throw error
+        }
+    }
+
+    func delete(accountID: String, target: ContentSubmissionTarget, matching revision: ContentDraftRevision?) -> ContentDraftDeletionResult {
+        guard requirePersistence(operation: "delete content draft") else { return .failed }
         do {
             let normalizedAccountID = try normalizedAccountID(accountID)
             let records = try matchingRecords(accountID: normalizedAccountID, targetKey: target.draftKey)
             if let revision, let current = preferredRecord(in: records),
-               revision != ContentDraftRevision(updatedAt: current.updatedAt, title: current.title, body: current.body) {
-                return true
+               !revision.matches(
+                   updatedAt: current.updatedAt, title: current.title, body: current.body,
+                   attachmentByteCount: current.imagesByteCount,
+                   recordID: current.saveID?.uuidString ?? "legacy"
+               ) {
+                return .changed
             }
             for record in records { modelContext.delete(record) }
             try modelContext.save()
             markPersistenceSucceeded()
-            return true
+            return .removed
         } catch {
             modelContext.rollback()
-            return fail(error, operation: "delete content draft")
+            _ = fail(error, operation: "delete content draft")
+            return .failed
         }
     }
 
@@ -951,6 +1019,7 @@ final class SwiftDataContentDraftPersistenceBackend: ContentDraftMigrationDestin
             record.body = draft.body
             record.imagesBlob = imagesBlob
             record.imagesByteCount = imagesBlob.count
+            record.saveID = UUID()
             record.updatedAt = draft.updatedAt
             for duplicate in matches where duplicate !== record {
                 modelContext.delete(duplicate)
@@ -1307,7 +1376,11 @@ final class ContentDraftStore {
             accountID: draft.accountID,
             target: draft.target,
             matching: ContentDraftRevision(updatedAt: draft.updatedAt, title: draft.title, body: draft.body)
-        )
+        ) != .failed
+    }
+
+    func delete(_ summary: ContentDraftSummary) -> ContentDraftDeletionResult {
+        persistence.delete(accountID: summary.accountID, target: summary.target, matching: summary.revision)
     }
 
     @discardableResult
@@ -1319,4 +1392,57 @@ final class ContentDraftStore {
     func repairLegacyMetadataAndPruneAsync() async -> Bool {
         await persistence.repairLegacyMetadataAndPruneAsync()
     }
+
+    func summaries(accountID: String) async throws -> [ContentDraftSummary] {
+        try Task.checkCancellation()
+        let rows = try await persistence.summaries(accountID: accountID)
+        try Task.checkCancellation()
+        return rows.sorted {
+            if $0.updatedAt == $1.updatedAt { return $0.id < $1.id }
+            return $0.updatedAt > $1.updatedAt
+        }
+    }
+}
+
+/// One stored draft as 我的草稿 needs it: where it would be posted, what it
+/// says, and how much attachment data it holds.
+struct ContentDraftSummary: Identifiable, Equatable, Sendable {
+    let accountID: String
+    let target: ContentSubmissionTarget
+    let title: String
+    let body: String
+    let updatedAt: Date
+    let revision: ContentDraftRevision
+
+    init?(
+        accountID: String, targetKey: String, targetData: Data,
+        title: String, body: String, updatedAt: Date,
+        attachmentByteCount: Int?, recordID: String? = nil
+    ) {
+        guard updatedAt.timeIntervalSinceReferenceDate.isFinite,
+              let target = try? JSONDecoder().decode(ContentSubmissionTarget.self, from: targetData),
+              target.draftKey == targetKey else { return nil }
+        self.accountID = accountID
+        self.target = target
+        self.title = title
+        self.body = body
+        self.updatedAt = updatedAt
+        self.revision = ContentDraftRevision(
+            updatedAt: updatedAt, title: title, body: body,
+            attachmentByteCount: attachmentByteCount, recordID: recordID
+        )
+    }
+
+    var attachmentByteCount: Int { max(0, revision.attachmentByteCount ?? 0) }
+    var hasAttachments: Bool { attachmentByteCount > ContentDraftImageBlobCodec.emptyContainerByteCount }
+
+    var id: String { "\(accountID)\u{1f}\(target.draftKey)" }
+
+    /// Attachment bytes without the container header, for display only.
+    var attachmentPayloadByteCount: Int {
+        max(attachmentByteCount - ContentDraftImageBlobCodec.emptyContainerByteCount, 0)
+    }
+
+    /// The same label the editor shows for this target.
+    var prompt: String { target.prompt }
 }

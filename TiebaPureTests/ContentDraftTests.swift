@@ -47,6 +47,33 @@ private enum LegacyContentDraftSchemaV1: VersionedSchema {
     }
 }
 
+// Shape shipped before saves had their own identity.
+@available(iOS 17.0, *)
+private enum DraftsWithByteCount {
+    @Model
+    final class ContentDraftRecord {
+        var accountID: String
+        var targetKey: String
+        var targetData: Data
+        var title: String
+        var body: String
+        @Attribute(.externalStorage) var imagesBlob: Data
+        var imagesByteCount: Int?
+        var updatedAt: Date
+
+        init(target: ContentSubmissionTarget, data: Data, images: Data) {
+            accountID = "account"
+            targetKey = target.draftKey
+            targetData = data
+            title = "标题"
+            body = "正文"
+            imagesBlob = images
+            imagesByteCount = images.count
+            updatedAt = Date(timeIntervalSince1970: 12_345)
+        }
+    }
+}
+
 @available(iOS 17.0, *)
 final class ContentDraftTests: XCTestCase {
     private func makeInMemoryModelContainer() throws -> ModelContainer {
@@ -205,6 +232,134 @@ final class ContentDraftTests: XCTestCase {
         XCTAssertEqual(store.draft(accountID: "account-a", target: secondTarget)?.body, "second")
         XCTAssertEqual(store.draft(accountID: "account-b", target: firstTarget)?.body, "third")
         XCTAssertNil(store.draft(accountID: "account-b", target: secondTarget))
+    }
+
+    @MainActor
+    func testSummariesListOneAccountNewestFirst() async throws {
+        let store = ContentDraftStore(modelContainer: try makeInMemoryModelContainer())
+        let firstTarget = makeTarget(threadID: 100)
+        let secondTarget = makeTarget(threadID: 200)
+
+        // Written through the same path the editor uses. The list is read back
+        // through the record actor, which only ever sees drafts written the way
+        // the app writes them.
+        try await store.saveAsync(
+            accountID: "account-a",
+            target: firstTarget,
+            title: "A1",
+            body: "first",
+            images: [],
+            updatedAt: Date(timeIntervalSince1970: 10)
+        )
+        try await store.saveAsync(
+            accountID: "account-a",
+            target: secondTarget,
+            title: "A2",
+            body: "second",
+            images: [],
+            updatedAt: Date(timeIntervalSince1970: 20)
+        )
+        try await store.saveAsync(
+            accountID: "account-b",
+            target: firstTarget,
+            title: "B1",
+            body: "third",
+            images: [],
+            updatedAt: Date(timeIntervalSince1970: 30)
+        )
+
+        let summaries = try await store.summaries(accountID: "account-a")
+
+        XCTAssertEqual(summaries.count, 2, "只列这个账号的草稿")
+        XCTAssertEqual(summaries.map(\.title), ["A2", "A1"], "新的排在前面")
+        XCTAssertEqual(summaries[0].target.draftKey, secondTarget.draftKey)
+        XCTAssertEqual(summaries[0].body, "second")
+        XCTAssertEqual(summaries[0].updatedAt, Date(timeIntervalSince1970: 20))
+        XCTAssertEqual(summaries[0].prompt, secondTarget.prompt)
+        XCTAssertFalse(
+            summaries[0].hasAttachments,
+            "没有图片的草稿仍带着 8 字节空容器头部，不能因此算成有附件"
+        )
+        XCTAssertEqual(
+            summaries[0].attachmentByteCount,
+            ContentDraftImageBlobCodec.emptyContainerByteCount
+        )
+        XCTAssertEqual(summaries[0].attachmentPayloadByteCount, 0)
+    }
+
+    @MainActor
+    func testSummaryDeletionChecksForANewerDraftInAnotherWindow() async throws {
+        let container = try makeInMemoryModelContainer()
+        let first = ContentDraftStore(modelContainer: container)
+        let second = ContentDraftStore(modelContainer: container)
+        let target = makeTarget()
+        let old = ContentDraft(
+            accountID: "a", target: target, title: "title", body: "first", images: [],
+            updatedAt: Date(timeIntervalSince1970: 100)
+        )
+        XCTAssertTrue(first.save(old))
+        let rows = try await first.summaries(accountID: "a")
+        let displayed = try XCTUnwrap(rows.first)
+        var newer = old
+        newer.body = "second"
+        newer.updatedAt = old.updatedAt.addingTimeInterval(1)
+        XCTAssertTrue(second.save(newer))
+        XCTAssertEqual(first.delete(displayed), .changed)
+        let refreshed = try await first.summaries(accountID: "a")
+        XCTAssertEqual(refreshed.first?.body, newer.body)
+        XCTAssertEqual(first.delete(try XCTUnwrap(refreshed.first)), .removed)
+        let empty = try await second.summaries(accountID: "a")
+        XCTAssertTrue(empty.isEmpty)
+    }
+
+    @MainActor
+    func testOldConfirmationPreservesSameSizeAttachmentReplacement() async throws {
+        let container = try makeInMemoryModelContainer()
+        let first = ContentDraftStore(modelContainer: container)
+        let second = ContentDraftStore(modelContainer: container)
+        var draft = ContentDraft(
+            accountID: "a", target: makeTarget(), title: "title", body: "body", images: [makeImage(2)],
+            updatedAt: Date(timeIntervalSince1970: 100)
+        )
+        XCTAssertTrue(first.save(draft))
+        let original = try await first.summaries(accountID: "a")
+        let displayed = try XCTUnwrap(original.first)
+        draft.images = [makeImage(3)]
+        XCTAssertTrue(second.save(draft))
+        let updated = try await second.summaries(accountID: "a")
+        XCTAssertEqual(displayed.attachmentByteCount, updated.first?.attachmentByteCount)
+        XCTAssertEqual(first.delete(displayed), .changed)
+        let remaining = try await second.summaries(accountID: "a")
+        XCTAssertEqual(remaining.count, 1)
+    }
+
+    @MainActor
+    func testSummariesCountAttachmentsAndFollowDeletion() async throws {
+        let store = ContentDraftStore(modelContainer: try makeInMemoryModelContainer())
+        let target = makeTarget()
+
+        try await store.saveAsync(
+            accountID: "account",
+            target: target,
+            title: "标题",
+            body: "正文",
+            images: [makeImage(64)],
+            updatedAt: Date(timeIntervalSince1970: 5)
+        )
+
+        var summaries = try await store.summaries(accountID: "account")
+        XCTAssertEqual(summaries.count, 1)
+        XCTAssertTrue(summaries[0].hasAttachments, "带图片的草稿要在列表里标出来")
+        XCTAssertGreaterThan(summaries[0].attachmentByteCount, 0)
+        XCTAssertGreaterThan(
+            summaries[0].attachmentPayloadByteCount,
+            0,
+            "展示的附件大小要扣掉容器头部"
+        )
+
+        XCTAssertTrue(store.delete(accountID: "account", target: target))
+        summaries = try await store.summaries(accountID: "account")
+        XCTAssertTrue(summaries.isEmpty, "删掉之后列表里不能还留着这一份")
     }
 
     @MainActor
@@ -545,6 +700,38 @@ final class ContentDraftTests: XCTestCase {
         }
         XCTAssertEqual(draft?.title, "迁移后标题")
         XCTAssertEqual(draft?.images, [image])
+    }
+
+    @MainActor
+    func testPreviousStoreKeepsAttachmentsAndStartsTrackingSaveIdentity() async throws {
+        let location = try makeTemporaryStoreURL()
+        defer { try? FileManager.default.removeItem(at: location.directory) }
+        let target = makeTarget()
+        let image = makeImage(31)
+        let blob = try makeLegacyImageBlob([image])
+        do {
+            var models = AppModelContainer.models.filter { $0 != ContentDraftRecord.self }
+            models.append(DraftsWithByteCount.ContentDraftRecord.self)
+            let old = try makePersistentModelContainer(at: location.store, models: models)
+            old.mainContext.insert(DraftsWithByteCount.ContentDraftRecord(
+                target: target, data: try JSONEncoder().encode(target), images: blob
+            ))
+            try old.mainContext.save()
+        }
+        let current = try makePersistentModelContainer(at: location.store)
+        let store = ContentDraftStore(modelContainer: current)
+        let oldRows = try await store.summaries(accountID: "account")
+        let displayed = try XCTUnwrap(oldRows.first)
+        let row = try XCTUnwrap(current.mainContext.fetch(FetchDescriptor<ContentDraftRecord>()).first)
+        XCTAssertNil(row.saveID)
+        XCTAssertEqual(row.imagesBlob, blob)
+        XCTAssertEqual(row.imagesByteCount, blob.count)
+        XCTAssertTrue(store.save(ContentDraft(
+            accountID: "account", target: target, title: row.title, body: row.body, images: [image], updatedAt: row.updatedAt
+        )))
+        XCTAssertEqual(store.delete(displayed), .changed)
+        let refreshed = try await store.summaries(accountID: "account")
+        XCTAssertEqual(store.delete(try XCTUnwrap(refreshed.first)), .removed)
     }
 
     @MainActor

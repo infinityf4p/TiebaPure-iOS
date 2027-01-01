@@ -705,8 +705,10 @@ struct HomeView: View {
             let visibleNext = next.filter(TiebaContentFilter.shouldKeep(thread:))
             let visibleCount: Int
             if requestedPage == 1 {
-                threads = HomeFeedMerge.refresh(existing: threads, incoming: visibleNext)
-                visibleCount = visibleNext.count
+                // A refresh replaces the feed instead of merging into it.
+                let replaced = HomeFeedMerge.replacing(with: visibleNext)
+                threads = replaced
+                visibleCount = replaced.count
             } else {
                 visibleCount = threads.mergePage(
                     visibleNext, replacing: false, limit: HomeFeedMerge.maximumItemCount

@@ -367,6 +367,30 @@ final class TiebaPureUITests: XCTestCase {
         attachScreenshot(named: "fixture-public-user-profile-dark-long-name")
     }
 
+    func testMissingProfileStillOpensPublicPostsAndRetriesWithoutShowingActions() {
+        let app = launchApp(scenario: "missingProfileOnce")
+        openFirstThread(in: app)
+        app.buttons["thread-main-user-button"].tap()
+        let partial = app.staticTexts["user-profile-public-posts-author"]
+        XCTAssertTrue(partial.waitForExistence(timeout: 8))
+        XCTAssertTrue(app.buttons["user-profile-thread-row-1001"].waitForExistence(timeout: 8))
+        XCTAssertFalse(app.buttons["user-profile-follow-button"].exists)
+        XCTAssertFalse(app.buttons["user-profile-forums-tab"].exists)
+        attachScreenshot(named: "fixture-profile-public-posts-only")
+        app.buttons["重试"].firstMatch.tap()
+        XCTAssertTrue(app.buttons["user-profile-follow-button"].waitForExistence(timeout: 8))
+        XCTAssertFalse(partial.exists)
+    }
+
+    func testMissingProfileRespectsPrivatePosts() {
+        let app = launchApp(scenario: "missingProfilePrivatePosts")
+        openFirstThread(in: app)
+        app.buttons["thread-main-user-button"].tap()
+        XCTAssertTrue(app.descendants(matching: .any)["user-profile-private-posts"].waitForExistence(timeout: 8))
+        XCTAssertFalse(app.buttons["user-profile-thread-row-1001"].exists)
+        XCTAssertFalse(app.buttons["user-profile-follow-button"].exists)
+    }
+
     func testPrivateUserProfileShowsExplicitPrivacyStates() {
         let app = launchApp(scenario: "privateProfile")
         openFirstThread(in: app)
@@ -1811,7 +1835,7 @@ final class TiebaPureUITests: XCTestCase {
         attachScreenshot(named: "fixture-trailing-single-line-large-like-counts")
     }
 
-    func testPullingHomeFeedRefreshesContentAndPreservesExistingRows() {
+    func testPullingHomeFeedRefreshesContentAndReplacesExistingRows() {
         let app = launchApp(scenario: "refreshUpdate")
 
         let firstRow = threadRows(in: app).firstMatch
@@ -1828,7 +1852,7 @@ final class TiebaPureUITests: XCTestCase {
         start.press(forDuration: 0.1, thenDragTo: end)
 
         XCTAssertTrue(app.buttons["下拉刷新已更新"].waitForExistence(timeout: 5))
-        XCTAssertTrue(originalThread.exists, "刷新后应保留之前加载的帖子")
+        XCTAssertTrue(originalThread.waitForNonExistence(timeout: 3), "刷新后不应拼接之前加载的帖子")
         let refreshedRow = threadRows(in: app).firstMatch
         // The segmented control now sits between the bar and the first feed row.
         let navigationBar = app.navigationBars["首页"]
@@ -2364,12 +2388,18 @@ final class TiebaPureUITests: XCTestCase {
         let app = launchApp(scenario: "refreshUpdate", disableAnimations: false)
         XCTAssertTrue(threadRows(in: app).firstMatch.waitForExistence(timeout: 20))
         let homeTabCoordinate = rootTabCoordinate("首页", in: app)
-        app.buttons["home-search-button"].tap()
-        XCTAssertTrue(app.navigationBars["搜索"].waitForExistence(timeout: 5))
-        let searchField = app.textFields["search-input"]
-        XCTAssertTrue(searchField.waitForExistence(timeout: 5))
-        searchField.typeText("首页刷新\n")
-        XCTAssertTrue(app.keyboards.firstMatch.waitForNonExistence(timeout: 5))
+        let searchField = openGlobalSearch(in: app)
+        let keyword = "首页刷新"
+        let keyboard = app.keyboards.firstMatch
+        submitFocusedSearch(searchField, in: app, entering: keyword)
+        XCTAssertTrue(keyboard.waitForNonExistence(timeout: 8), "提交搜索后键盘仍挡住标签栏")
+        let controls = app.descendants(matching: .any)["search-result-controls"]
+        XCTAssertTrue(controls.waitForExistence(timeout: 8), "提交关键词后没有出现搜索筛选栏")
+        // A row on the Home feed must not satisfy the search result check.
+        let results = app.scrollViews["search-results-scroll-view"]
+        let firstResult = results.descendants(matching: .any).matching(identifier: "thread-row").firstMatch
+        XCTAssertTrue(firstResult.waitForExistence(timeout: 10), "提交关键词后没有出现搜索结果")
+        XCTAssertEqual(searchField.value as? String, keyword)
         homeTabCoordinate.tap()
         XCTAssertTrue(app.navigationBars["搜索"].waitForNonExistence(timeout: 5))
         XCTAssertTrue(app.navigationBars["首页"].exists)
@@ -2441,7 +2471,7 @@ final class TiebaPureUITests: XCTestCase {
         RunLoop.current.run(until: Date().addingTimeInterval(0.5))
         let laterHeldFrame = try heldRowFrame()
 
-        XCTAssertTrue(app.buttons["确定性主帖：回复筛选与媒体布局"].exists)
+        XCTAssertFalse(app.buttons["确定性主帖：回复筛选与媒体布局"].exists)
         let refreshedFirstRow = threadRows(in: app).firstMatch
         XCTAssertTrue(
             refreshAnimation.waitForNonExistence(timeout: 12),
@@ -4235,6 +4265,36 @@ final class TiebaPureUITests: XCTestCase {
                 pager.waitForNonExistence(timeout: 2),
                 "第\(cycle)轮第二张图的 dismissal 未完成"
             )
+        }
+    }
+
+    func testReplyControlsUseAvailableWidthAtLargerSystemSizes() throws {
+        for size in ["XL", "AccessibilityXXXL"] {
+            let app = launchApp(additionalArguments: [
+                "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategory" + size
+            ])
+            openFirstThread(in: app)
+            XCTAssertTrue(waitForElement(named: "全部回复", in: app, maxSwipes: 22))
+            let bar = app.descendants(matching: .any)["thread-reply-control-bar"]
+            let frame = try XCTUnwrap(waitForStableFrame(of: bar, consecutiveSamples: 3))
+            let all = app.buttons["thread-reply-controls"]
+            let sort = app.buttons["thread-reply-sort-0"]
+            XCTAssertGreaterThanOrEqual(frame.height, 44)
+            if app.frame.width <= 440 {
+                XCTAssertEqual(frame.width, app.frame.width, accuracy: 2)
+            }
+            if size == "XL", app.frame.width >= 375 {
+                XCTAssertEqual(all.frame.midY, sort.frame.midY, accuracy: 1)
+                let onlyAuthor = app.buttons["只看楼主"]
+                XCTAssertTrue(waitForHittable(onlyAuthor, expected: true, timeout: 3))
+                onlyAuthor.tap()
+                XCTAssertTrue(onlyAuthor.isSelected)
+                all.tap()
+                XCTAssertTrue(all.isSelected)
+                sort.tap()
+                XCTAssertTrue(sort.isSelected)
+            }
+            app.terminate()
         }
     }
 
@@ -7661,6 +7721,29 @@ final class TiebaPureUITests: XCTestCase {
         return element.exists && labels.contains(element.label)
     }
 
+    // XCTest on 27.2 can leave the keyboard visible after a synthetic key tap.
+    // On 27.3 an injected newline can leave it over the tab bar instead.
+    private func submitFocusedSearch(
+        _ field: XCUIElement, in app: XCUIApplication, entering keyword: String = ""
+    ) {
+        guard #available(iOS 27.3, *) else {
+            field.typeText(keyword + "\n")
+            return
+        }
+        if !keyword.isEmpty {
+            field.typeText(keyword)
+            XCTAssertTrue(waitForValueContaining(keyword, on: field, timeout: 5))
+        }
+        let searchKey = app.keyboards.firstMatch.descendants(matching: .any).matching(
+            NSPredicate(format: "identifier ==[c] 'search' OR label ==[c] 'search' OR label == '搜索'")
+        ).firstMatch
+        if waitForHittable(searchKey, expected: true, timeout: 3) {
+            searchKey.tap()
+        } else {
+            field.typeText("\n")
+        }
+    }
+
     private func openGlobalSearch(in app: XCUIApplication) -> XCUIElement {
         XCTAssertFalse(app.searchFields.firstMatch.exists)
         let searchButton = app.buttons["home-search-button"]
@@ -8153,8 +8236,9 @@ extension TiebaPureUITests {
         try duo(app, .wide, "search-wide")
         XCTAssertTrue(field.waitForExistence(timeout: 10))
         XCTAssertEqual(field.value as? String, "pixel")
-        field.tap()
-        field.typeText("\n")
+        // Tapping an already focused field after unfolding opens the selection menu.
+        if !app.keyboards.firstMatch.exists { field.tap() }
+        submitFocusedSearch(field, in: app)
         assertFirstSearchRowFollowsControls(in: app)
         try duo(app, .tall, "search-results")
         try duo(app, .cover, "search-return")
@@ -8440,3 +8524,185 @@ extension TiebaPureUITests {
     }
 }
 #endif
+
+extension TiebaPureUITests {
+    func testDuplicateRecommendationPageAutomaticallyAdvances() {
+        let app = launchApp(scenario: "duplicateHomePage")
+        let first = app.buttons["确定性主帖：回复筛选与媒体布局"]
+        XCTAssertTrue(first.waitForExistence(timeout: 16))
+        let next = app.buttons["单张超宽图片布局"]
+        XCTAssertTrue(next.waitForExistence(timeout: 7), "第二页全部重复时应自动翻到第三页")
+    }
+}
+
+extension TiebaPureUITests {
+    func testDraftPreviewAndConfirmationReflectANewSaveOnReturn() throws {
+        let app = launchApp(
+            account: "loggedIn",
+            additionalArguments: ["UITEST_RESET_CONTENT_SUBMISSION"]
+        )
+        let previous = "第一版"
+        let addition = "最新内容"
+        let title = app.textFields["帖子标题"]
+        let editor = app.textViews["正文内容"]
+        let forum = app.navigationBars["测试吧"]
+        let entry = app.buttons["my-drafts-entry"]
+        let draft = app.buttons.matching(
+            NSPredicate(format: "identifier BEGINSWITH 'my-draft-' AND NOT (identifier BEGINSWITH 'my-draft-delete-')")
+        ).firstMatch
+        func closeAndSave() {
+            app.navigationBars["发布新帖"].buttons["取消"].tap()
+            let save = app.buttons["保存草稿并关闭"].firstMatch
+            XCTAssertTrue(save.waitForExistence(timeout: 6))
+            save.tap()
+            XCTAssertTrue(forum.waitForExistence(timeout: 8))
+        }
+        func goBack() {
+            let back = app.navigationBars.buttons.firstMatch
+            XCTAssertTrue(back.waitForExistence(timeout: 6))
+            back.tap()
+        }
+
+        _ = beginNewThreadInFollowedForum(app)
+        XCTAssertTrue(title.waitForExistence(timeout: 8))
+        title.tap()
+        title.typeText("草稿校验")
+        XCTAssertEqual(title.value as? String, "草稿校验")
+        editor.tap()
+        editor.typeText(previous)
+        XCTAssertEqual(editor.value as? String, previous)
+        closeAndSave()
+        goBack()
+        rootTab("我的", in: app).tap()
+        XCTAssertTrue(entry.waitForExistence(timeout: 10))
+        entry.tap()
+        XCTAssertTrue(draft.waitForExistence(timeout: 8))
+        XCTAssertTrue(draft.label.contains(previous), "first list: \(draft.label)")
+        draft.tap()
+        let compose = app.buttons["forum-new-thread-button"]
+        XCTAssertTrue(compose.waitForExistence(timeout: 8))
+        compose.tap()
+        XCTAssertTrue(waitForValueContaining(previous, on: editor, timeout: 7))
+        editor.tap()
+        editor.typeText(addition)
+        XCTAssertTrue(waitForValueContaining(addition, on: editor, timeout: 6), "Edited draft: \(editor.value ?? "")")
+        closeAndSave()
+        goBack()
+        XCTAssertTrue(draft.waitForExistence(timeout: 8))
+        let updated = XCTNSPredicateExpectation(
+            predicate: NSPredicate(format: "label CONTAINS %@", addition),
+            object: draft
+        )
+        XCTAssertEqual(XCTWaiter.wait(for: [updated], timeout: 5), .completed)
+        let trash = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'my-draft-delete-'")).firstMatch
+        XCTAssertTrue(trash.waitForExistence(timeout: 5))
+        trash.tap()
+        let message = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", addition)).firstMatch
+        XCTAssertTrue(message.waitForExistence(timeout: 5))
+        let delete = app.buttons["删除草稿"].firstMatch
+        XCTAssertTrue(delete.waitForExistence(timeout: 5))
+        delete.tap()
+        XCTAssertTrue(app.staticTexts["本机没有草稿"].firstMatch.waitForExistence(timeout: 6))
+    }
+}
+
+extension TiebaPureUITests {
+    private func openOwnReplies(_ scenario: String, id: String = "2002") -> XCUIApplication {
+        let app = launchApp(scenario: scenario, account: "loggedIn")
+        rootTab("我的", in: app).tap()
+        let entry = app.buttons["my-replies-entry"]
+        XCTAssertTrue(entry.waitForExistence(timeout: 8))
+        entry.tap()
+        XCTAssertTrue(app.buttons["my-reply-\(id)"].waitForExistence(timeout: 8))
+        return app
+    }
+
+    private func confirmFixtureReplyDeletion(in app: XCUIApplication) {
+        app.buttons["my-reply-delete-2002"].tap()
+        let confirm = app.buttons["删除回复"].firstMatch
+        XCTAssertTrue(confirm.waitForExistence(timeout: 6))
+        confirm.tap()
+    }
+
+    func testOwnReplyOpensItsFloor() {
+        let app = openOwnReplies("ownReplies")
+        app.buttons["my-reply-2002"].tap()
+        XCTAssertTrue(waitForLabelContaining("已定位搜索命中回复", in: app, maxSwipes: 3))
+        XCTAssertFalse(app.buttons["thread-subpost-done"].exists)
+    }
+
+    func testOwnNestedReplyScrollsToTargetOnSecondPageWithoutSwiping() {
+        let app = openOwnReplies("unnumberedSubposts", id: "3965")
+        app.buttons["my-reply-3965"].tap()
+        let done = app.buttons["thread-subpost-done"]
+        XCTAssertTrue(waitForHittable(done, expected: true, timeout: 10))
+        let reply = app.buttons["thread-subpost-like-button-3965"]
+        XCTAssertTrue(waitForHittable(reply, expected: true, timeout: 10))
+        attachScreenshot(named: "fixture-own-reply-second-page-target")
+        done.tap()
+        XCTAssertTrue(done.waitForNonExistence(timeout: 6))
+    }
+
+    func testOwnRepliesRetryKeepsFirstPageAndAdvancesPastDuplicates() {
+        let app = openOwnReplies("replyPageFailure")
+        app.buttons["my-replies-load-more"].tap()
+        let retry = app.buttons["重试"].firstMatch
+        XCTAssertTrue(retry.waitForExistence(timeout: 6))
+        XCTAssertTrue(app.buttons["my-reply-2002"].exists)
+        attachScreenshot(named: "fixture-own-reply-read-retry")
+        retry.tap()
+        XCTAssertTrue(app.buttons["my-reply-2103"].waitForExistence(timeout: 8))
+        XCTAssertTrue(app.buttons["my-reply-2002"].exists)
+        XCTAssertFalse(app.buttons["my-replies-load-more"].exists)
+    }
+
+    func testOwnReplyDeletionAsksForConfirmationAndHidesStaleRows() {
+        let app = openOwnReplies("ownReplies")
+        app.buttons["my-reply-delete-2002"].tap()
+        let dialog = app.sheets.firstMatch
+        XCTAssertTrue(dialog.waitForExistence(timeout: 5))
+        XCTAssertTrue(dialog.buttons["删除回复"].exists)
+        if dialog.buttons["取消"].exists {
+            dialog.buttons["取消"].tap()
+        } else {
+            // iOS 27 may present this as a popover without a cancel row.
+            app.coordinate(withNormalizedOffset: CGVector(dx: 0.04, dy: 0.55)).tap()
+        }
+        XCTAssertTrue(dialog.waitForNonExistence(timeout: 5))
+        XCTAssertTrue(waitForHittable(app.buttons["my-reply-delete-2002"], expected: true, timeout: 5))
+        confirmFixtureReplyDeletion(in: app)
+        let empty = app.descendants(matching: .any)["my-replies-empty"]
+        XCTAssertTrue(empty.waitForExistence(timeout: 6))
+        app.navigationBars.buttons.firstMatch.tap()
+        app.buttons["my-replies-entry"].tap()
+        XCTAssertTrue(empty.waitForExistence(timeout: 6))
+        XCTAssertFalse(app.buttons["my-reply-2002"].exists)
+    }
+
+    func testUnconfirmedReplyDeletionOnlyOffersAReadUntilChecked() {
+        let app = openOwnReplies("replyDeletionUnknown")
+        confirmFixtureReplyDeletion(in: app)
+        let alert = app.alerts["删除结果待确认"]
+        XCTAssertTrue(alert.waitForExistence(timeout: 6))
+        XCTAssertTrue(alert.buttons["刷新核对"].exists)
+        alert.buttons["好"].tap()
+        let check = app.buttons["my-reply-check-2002"]
+        XCTAssertTrue(check.waitForExistence(timeout: 5))
+        XCTAssertFalse(app.buttons["my-reply-delete-2002"].exists)
+        check.tap()
+        XCTAssertTrue(app.buttons["my-reply-delete-2002"].waitForExistence(timeout: 6))
+        XCTAssertTrue(app.buttons["my-reply-2002"].exists)
+    }
+
+    func testPendingReplyCannotBeDeletedAgainAfterReopeningList() {
+        let app = openOwnReplies("slowReplyDeletion")
+        confirmFixtureReplyDeletion(in: app)
+        XCTAssertTrue(app.buttons["my-reply-delete-2002"].waitForNonExistence(timeout: 6))
+        app.navigationBars.buttons.firstMatch.tap()
+        app.buttons["my-replies-entry"].tap()
+        let row = app.buttons["my-reply-2002"]
+        XCTAssertTrue(row.waitForExistence(timeout: 6))
+        XCTAssertFalse(row.isEnabled)
+        XCTAssertFalse(app.buttons["my-reply-delete-2002"].exists)
+    }
+}

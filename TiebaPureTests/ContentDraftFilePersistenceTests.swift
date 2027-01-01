@@ -447,3 +447,57 @@ final class ContentDraftFilePersistenceTests: XCTestCase {
         XCTAssertEqual(relaunched.draft(accountID: "account", target: draft.target), draft)
     }
 }
+
+extension ContentDraftFilePersistenceTests {
+    @MainActor
+    func testStaleSummaryMustNotRemoveNewerDraft() async throws {
+        let directory = try makeDirectory()
+        let first = ContentDraftStore(persistence: try FileContentDraftPersistenceBackend(directoryURL: directory))
+        let second = ContentDraftStore(persistence: try FileContentDraftPersistenceBackend(directoryURL: directory))
+        let old = makeDraft(threadID: 119, marker: 1, updatedAt: 123)
+        var newer = makeDraft(threadID: 119, marker: 2, updatedAt: 456)
+        newer.body = "edited after the list was loaded"
+        XCTAssertTrue(first.save(old))
+        let entries = try await first.summaries(accountID: old.accountID)
+        let displayed = try XCTUnwrap(entries.first)
+        XCTAssertTrue(second.save(newer))
+        XCTAssertEqual(first.draft(accountID: old.accountID, target: old.target), newer)
+        XCTAssertEqual(first.delete(displayed), .changed)
+        XCTAssertEqual(second.draft(accountID: newer.accountID, target: newer.target)?.body, newer.body)
+    }
+
+    @MainActor
+    func testBadAttachmentMustNotHideOtherDrafts() async throws {
+        let directory = try makeDirectory()
+        let store = ContentDraftStore(persistence: try FileContentDraftPersistenceBackend(directoryURL: directory))
+        let bad = makeDraft(threadID: 1, marker: 1)
+        let good = makeDraft(threadID: 2, marker: 2)
+        XCTAssertTrue(store.save(bad))
+        let blob = try XCTUnwrap(blobURLs(in: directory).first)
+        XCTAssertTrue(store.save(good))
+        var data = try Data(contentsOf: blob)
+        data[data.index(before: data.endIndex)] ^= 0xff
+        try data.write(to: blob, options: [.atomic, .completeFileProtection])
+        XCTAssertEqual(store.draft(accountID: good.accountID, target: good.target), good)
+        let summaries = try await store.summaries(accountID: good.accountID)
+        XCTAssertTrue(summaries.contains { $0.target.draftKey == good.target.draftKey })
+    }
+
+    @MainActor
+    func testReplacingOnlyAnAttachmentDoesNotHonorAnOldConfirmation() async throws {
+        let directory = try makeDirectory()
+        let store = ContentDraftStore(persistence: try FileContentDraftPersistenceBackend(directoryURL: directory))
+        let first = makeDraft(threadID: 2, marker: 3)
+        XCTAssertTrue(store.save(first))
+        let rows = try await store.summaries(accountID: first.accountID)
+        let old = try XCTUnwrap(rows.first)
+        let replacement = makeDraft(threadID: 2, marker: 4)
+        XCTAssertTrue(store.save(replacement))
+        XCTAssertEqual(store.delete(old), .changed)
+        XCTAssertEqual(store.draft(accountID: first.accountID, target: first.target), replacement)
+        let refreshed = try await store.summaries(accountID: first.accountID)
+        XCTAssertEqual(store.delete(try XCTUnwrap(refreshed.first)), .removed)
+        let empty = try await store.summaries(accountID: first.accountID)
+        XCTAssertTrue(empty.isEmpty)
+    }
+}

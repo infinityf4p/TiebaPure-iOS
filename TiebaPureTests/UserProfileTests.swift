@@ -123,6 +123,52 @@ final class UserProfileTests: XCTestCase {
         XCTAssertEqual(profile.followedForumsVisibility, .visible)
     }
 
+    /// The followed-forum rows of a profile arrive without an avatar: the
+    /// service's `likeForum` ships only a name and an id. The row therefore
+    /// falls back to the forum's first character, asserted here on the
+    /// mapper's own output.
+    func testProfileFollowedForumsProvideInitialBadges() {
+        var forum = Tieba_LikeForumInfo()
+        forum.forumID = 101
+        forum.forumName = "测试"
+        var latinForum = Tieba_LikeForumInfo()
+        latinForum.forumID = 102
+        latinForum.forumName = "steam"
+        var proto = Tieba_User()
+        proto.id = 99
+        proto.likeForum = [forum, latinForum]
+
+        let profile = UserProfileMapper.profile(
+            from: proto,
+            fallback: UserSummary(id: 99, name: "", displayName: "", portrait: ""),
+            isCurrentUser: false
+        )
+
+        XCTAssertEqual(profile.followedForums.compactMap(\.avatarURL), [])
+        XCTAssertEqual(
+            profile.followedForums.map { AvatarInitialPolicy.initial(from: $0.name, $0.displayName) },
+            ["测", "S"]
+        )
+    }
+
+    func testAvatarInitialPolicyFallsBackThroughCandidates() {
+        XCTAssertNil(AvatarInitialPolicy.initial(from: "", "   "))
+        XCTAssertEqual(AvatarInitialPolicy.initial(from: "  ", "网吧"), "网")
+        XCTAssertEqual(AvatarInitialPolicy.initial(from: "steam"), "S")
+        XCTAssertEqual(AvatarInitialPolicy.initial(from: "🎮游戏"), "🎮")
+    }
+
+    func testAvatarInitialPaletteIsStableAndBounded() {
+        let count = AvatarInitialPalette.colors.count
+        XCTAssertGreaterThan(count, 1)
+        for seed in ["孙笑川", "steam", "武汉大学", ""] {
+            let index = AvatarInitialPalette.index(for: seed, count: count)
+            XCTAssertEqual(index, AvatarInitialPalette.index(for: seed, count: count))
+            XCTAssertTrue((0..<count).contains(index))
+        }
+        XCTAssertEqual(AvatarInitialPalette.index(for: "任何名字", count: 0), 0)
+    }
+
     func testPrivacyPolicyDistinguishesPrivateFromPublicEmptyForums() {
         XCTAssertEqual(
             UserProfilePrivacyPolicy.followedForumsVisibility(
@@ -257,7 +303,10 @@ final class UserProfileTests: XCTestCase {
             "portrait": "portrait-token",
             "tbs": "tbs"
         ])
-        XCTAssertEqual(TiebaEndpoint.login.url.host, "c.tieba.baidu.com")
+        // 登录必须落在 protobuf 主机：应用主机那条 `/c/s/login` 是同步长连接，
+        // 实测每次都要停满 20.1 秒才回包。
+        XCTAssertEqual(TiebaEndpoint.login.url.host, "tiebac.baidu.com")
+        XCTAssertEqual(TiebaEndpoint.login.url.path, "/c/s/login")
         XCTAssertEqual(TiebaEndpoint.initNickname.url.host, "c.tieba.baidu.com")
         XCTAssertEqual(TiebaEndpoint.followedForums.url.host, "c.tieba.baidu.com")
         XCTAssertEqual(TiebaEndpoint.followUser.url.host, "tiebac.baidu.com")
@@ -578,12 +627,18 @@ final class UserProfileTests: XCTestCase {
             let path = try XCTUnwrap(request.url?.path)
             switch path {
             case "/c/s/login":
-                XCTAssertEqual(request.url?.host, "c.tieba.baidu.com")
+                // The write token is minted on the protobuf host: the app host's
+                // route carries the sync channel and parks the request for the
+                // length of its poll window, which measured 20.1s on device.
+                XCTAssertEqual(request.url?.host, "tiebac.baidu.com")
                 let fields = try Self.formFields(request)
-                XCTAssertEqual(fields["bdusstoken"], "bduss|")
-                XCTAssertEqual(fields["_client_id"], "profile-test-client")
-                XCTAssertEqual(fields["from"], "tieba")
+                XCTAssertEqual(fields["_client_version"], "22.5.1.0")
+                XCTAssertEqual(fields["bdusstoken"], "bduss")
                 XCTAssertNotNil(fields["sign"])
+                XCTAssertEqual(
+                    request.value(forHTTPHeaderField: "User-Agent"),
+                    "tieba/22.5.1.0 skin/default"
+                )
                 return Data(#"{"error_code":"0","anti":{"tbs":"fresh-tbs"}}"#.utf8)
             case "/c/c/user/follow":
                 mutationCount.withLock { $0 += 1 }
@@ -661,7 +716,7 @@ final class UserProfileTests: XCTestCase {
             let path = try XCTUnwrap(request.url?.path)
             switch path {
             case "/c/s/login":
-                XCTAssertEqual(request.url?.host, "c.tieba.baidu.com")
+                XCTAssertEqual(request.url?.host, "tiebac.baidu.com")
                 return Data(#"{"error_code":"110001","error_msg":"登录已失效"}"#.utf8)
             case "/mo/q/newmoindex":
                 XCTAssertEqual(request.url?.host, "tieba.baidu.com")

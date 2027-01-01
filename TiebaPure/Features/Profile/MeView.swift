@@ -3,6 +3,7 @@ import SwiftUI
 struct MeView: View {
     let account: Account?
 
+    @EnvironmentObject private var environment: AppEnvironment
     @ObservedObject private var browsingHistoryStore = BrowsingHistoryStore.shared
     @ObservedObject private var blocklistStore = BlocklistStore.shared
     @State private var showsLogin = false
@@ -82,6 +83,30 @@ struct MeView: View {
                         .buttonStyle(.plain)
                         .accessibilityLabel("关注的吧")
                         .accessibilityHint("打开已关注的贴吧列表")
+
+                        Button {
+                            navigationPath.append(.myReplies)
+                        } label: {
+                            Label("我的回帖", systemImage: "text.bubble")
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("我的回帖")
+                        .accessibilityHint("查看并逐条删除这个账号发过的回复")
+                        .accessibilityIdentifier("my-replies-entry")
+
+                        Button {
+                            navigationPath.append(.myDrafts)
+                        } label: {
+                            Label("我的草稿", systemImage: "doc.text")
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("我的草稿")
+                        .accessibilityHint("查看本机保存的草稿，并逐条删除")
+                        .accessibilityIdentifier("my-drafts-entry")
                     }
                 } else {
                     Section("账号") {
@@ -180,12 +205,9 @@ struct MeView: View {
                         }
                 }
             }
-            .onChange(of: account?.id) { newValue in
-                if newValue != nil {
-                    showsLogin = false
-                } else {
-                    navigationPath = []
-                }
+            .onChange(of: account?.sessionIdentity) { newValue in
+                navigationPath = []
+                if newValue != nil { showsLogin = false }
             }
         }
         .toolbar(.visible, for: .tabBar)
@@ -227,6 +249,23 @@ struct MeView: View {
             if let account {
                 ForumListView(account: account, openForumInParent: openForum)
             }
+        case .myReplies:
+            if let account {
+                MyRepliesView(
+                    account: account,
+                    deletions: environment.ownReplyDeletions,
+                    openThreadInParent: openThread
+                )
+                .id(account.sessionIdentity)
+            }
+        case .myDrafts:
+            if let account {
+                MyDraftsView(
+                    account: account,
+                    openThreadInParent: openThread,
+                    openForumInParent: openForum
+                )
+            }
         case .followedUsers:
             if let account {
                 FollowedUsersView(account: account, openUserInParent: { user in
@@ -247,6 +286,7 @@ struct MeView: View {
                 threadID: threadRoute.threadID,
                 forumID: threadRoute.forumID,
                 initialPostID: threadRoute.initialPostID,
+                initialSubpostID: threadRoute.initialSubpostID,
                 initialDestination: threadRoute.initialDestination,
                 ownThreadDeletionTarget: threadRoute.ownThreadDeletionTarget,
                 openUserInParent: { user in
@@ -306,6 +346,8 @@ struct MeView: View {
 enum MeNavigationRoute: Hashable {
     case messages
     case followedForums
+    case myReplies
+    case myDrafts
     case followedUsers
     case threadFavorites
     case browsingHistory

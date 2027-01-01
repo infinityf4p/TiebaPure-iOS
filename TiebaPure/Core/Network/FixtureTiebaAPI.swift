@@ -4,6 +4,7 @@ import Foundation
 enum FixtureScenario: String {
     case success
     case refreshUpdate
+    case duplicateHomePage
     case slowPaginationRefresh
     case slowHomeRefresh
     case emptyThenSuccess
@@ -20,8 +21,14 @@ enum FixtureScenario: String {
     case largeLikeCount
     case subpostReference
     case unnumberedSubposts
+    case ownReplies
+    case replyPageFailure
+    case replyDeletionUnknown
+    case slowReplyDeletion
     case imageGesture
     case privateProfile
+    case missingProfileOnce
+    case missingProfilePrivatePosts
     case profileManagement
     case forumPinned
     case forumIDOnly
@@ -114,6 +121,11 @@ struct FixtureTiebaAPI: TiebaAPIService {
 
     func personalizedThreads(account: Account?, page: Int, loadType: Int) async throws -> [ThreadSummary] {
         try await prepare(page: page)
+        if scenario == .duplicateHomePage {
+            if page == 1 || page == 2 { return [Self.threads[0]] }
+            if page == 3 { return [Self.threads[2]] }
+            return []
+        }
         await AppLog.shared.record(.info, "首页推荐", "模拟数据")
         guard scenario != .empty else { return [] }
         if scenario == .slowHomeRefresh, page == 1 {
@@ -136,7 +148,8 @@ struct FixtureTiebaAPI: TiebaAPIService {
         }
         if (scenario == .refreshUpdate || scenario == .slowPaginationRefresh), page == 1 {
             let requestNumber = await state.nextPersonalizedPageOneRequestNumber()
-            return requestNumber == 1 ? Self.threads : [Self.refreshedThread]
+            guard requestNumber > 1 else { return Self.threads }
+            return scenario == .refreshUpdate ? Self.refreshedPage : [Self.refreshedThread]
         }
         return page == 1 ? personalizedFixtureThreads : []
     }
@@ -525,8 +538,59 @@ struct FixtureTiebaAPI: TiebaAPIService {
         return SubpostPage(items: fixtureSubposts + submittedSubposts, nextPage: nil)
     }
 
+    func subpostLocation(account: Account?, threadID: Int64, forumID: Int64, subpostID: UInt64) async throws -> SubpostLocation? {
+        guard scenario == .unnumberedSubposts, threadID == 1001, forumID == Self.forum.id,
+              Self.unnumberedReplies.contains(where: { $0.id == subpostID }) else { return nil }
+        return SubpostLocation(floorPostID: 2_002, floor: 2)
+    }
+
+    func ownReplies(account: Account, page: Int) async throws -> OwnRepliesPage {
+        try await prepare(page: page)
+        guard account.id == Self.account.id else { throw UserProfileAPIError.missingUserIdentifier }
+        var reply = OwnReply(
+            id: 2_002, forumID: Self.forum.id, forumName: Self.forum.name,
+            threadID: 1001, threadTitle: "测试主题", body: "确定性回复内容"
+        )
+        switch scenario {
+        case .unnumberedSubposts:
+            reply.id = 3_965
+            reply.body = "位于第二页的楼中楼"
+            reply.isSubpost = true
+        case .replyPageFailure:
+            if page == 2, await state.shouldFail(page: page) { throw URLError(.timedOut) }
+            if page == 3 {
+                reply.id = 2_103
+                reply.body = "跨过重复页后的回复"
+            }
+        case .ownReplies, .replyDeletionUnknown, .slowReplyDeletion:
+            break
+        default:
+            return OwnRepliesPage(replies: [], currentPage: page, hasMore: false, visibility: .visible)
+        }
+        return OwnRepliesPage(
+            replies: [reply], currentPage: page, hasMore: scenario == .replyPageFailure && page < 3, visibility: .visible
+        )
+    }
+
+    func deleteOwnReply(account: Account, reply: OwnReply) async throws {
+        guard account.id == Self.account.id, reply.id == 2_002 else {
+            throw UserProfileMutationError.invalidReplyID
+        }
+        // Keep returning the original feed to simulate a stale server snapshot.
+        switch scenario {
+        case .replyDeletionUnknown: throw UserProfileMutationError.outcomeUnknown
+        case .slowReplyDeletion: try await Task.sleep(nanoseconds: 15_000_000_000)
+        case .ownReplies: break
+        default: throw UserProfileMutationError.unsupportedByService
+        }
+    }
+
     func userProfile(account: Account?, user: UserSummary) async throws -> UserProfile {
         try await prepare()
+        if scenario == .missingProfilePrivatePosts { throw UserProfileAPIError.missingProfile }
+        if scenario == .missingProfileOnce, await state.isFirstProfileRequest() {
+            throw UserProfileAPIError.missingProfile
+        }
         let profileEdit: UserProfileEditRequest?
         if let account {
             profileEdit = await state.profileEdit(accountID: account.id)
@@ -856,7 +920,7 @@ struct FixtureTiebaAPI: TiebaAPIService {
 
     func userThreads(account: Account?, userID: Int64, page: Int) async throws -> UserThreadsPage {
         try await prepare(page: page)
-        if scenario == .privateProfile {
+        if scenario == .privateProfile || scenario == .missingProfilePrivatePosts {
             return UserThreadsPage(
                 threads: [],
                 currentPage: page,
@@ -1019,6 +1083,15 @@ struct FixtureTiebaAPI: TiebaAPIService {
         viewCount: 2,
         blocks: [.text("第二次首页请求返回的确定性刷新内容")]
     )
+
+    // Refresh replaces the whole feed. Give the new page enough distinct rows
+    // to scroll off the first one before tapping Home a second time.
+    private static let refreshedPage = [refreshedThread] + (1...8).map { offset in
+        var row = refreshedThread
+        row.id += Int64(offset)
+        row.title = "刷新后的第 \(offset + 1) 条推荐"
+        return row
+    }
 
     static let pinnedForumThread = ThreadSummary(
         id: 1999,
@@ -1408,6 +1481,13 @@ private actor FixtureRequestState {
     func isFirstTechRequest() -> Bool {
         defer { hasRequestedTech = true }
         return !hasRequestedTech
+    }
+
+    private var hasRequestedProfile = false
+
+    func isFirstProfileRequest() -> Bool {
+        defer { hasRequestedProfile = true }
+        return !hasRequestedProfile
     }
 
     private var hasAttemptedLogin = false

@@ -18,11 +18,7 @@ struct TiebaAPI: TiebaAPIService {
         }
         let loginResponse: LoginResponseDTO?
         do {
-            loginResponse = try await login(
-                bduss: cookies.bduss,
-                stoken: cookies.stoken,
-                baiduID: cookies.baiduID ?? ""
-            )
+            loginResponse = try await writeTokenLogin(bduss: cookies.bduss)
         } catch is CancellationError {
             throw CancellationError()
         } catch {
@@ -58,32 +54,26 @@ struct TiebaAPI: TiebaAPIService {
         return account
     }
 
-    func login(bduss: String, stoken: String, baiduID: String = "") async throws -> LoginResponseDTO {
-        let timestamp = Int64(Date().timeIntervalSince1970 * 1_000)
-        var fields = requestBuilder.officialCommonFields(
-            baiduID: baiduID,
-            clientVersion: "11.10.8.6",
-            timestamp: timestamp
-        )
-        fields["bdusstoken"] = "\(bduss)|"
-        fields["stoken"] = stoken
-        fields["channel_id"] = ""
-        fields["channel_uid"] = ""
-        fields["authsid"] = "null"
-
-        var headers = requestBuilder.officialHeaders(
-            baiduID: baiduID,
-            clientVersion: "11.10.8.6",
-            timestamp: timestamp
-        )
-        // The login route rejects these headers from the standard client set.
-        headers.removeValue(forKey: "Charset")
-        headers.removeValue(forKey: "client_type")
-
-        return try await client.postForm(
+    /// The login route: a session is established and a write token is minted
+    /// here, and this is the only place either happens.
+    ///
+    /// `/c/s/login` on the app host is the client's sync channel: it carries
+    /// `channel_id` / `authsid` and parks the request for the poll window
+    /// before it answers, which measured a steady 20.1–20.2s on device. The
+    /// same path on the protobuf host, asked with only the credential, answers
+    /// immediately with the same payload, and is the route the posting layer
+    /// has always used. Callers keep their own error mapping: this throws what
+    /// the transport throws and never inspects `error_code`.
+    func writeTokenLogin(bduss: String) async throws -> LoginResponseDTO {
+        try await client.postForm(
             .login,
-            fields: fields,
-            headers: headers,
+            fields: [
+                "_client_version": TiebaClientVersion.v22.rawValue,
+                "bdusstoken": bduss
+            ],
+            headers: [
+                "User-Agent": "tieba/\(TiebaClientVersion.v22.rawValue) skin/default"
+            ],
             signingSecret: "tiebaclient!!!",
             as: LoginResponseDTO.self
         )
@@ -434,7 +424,16 @@ extension TiebaAPI {
 
         try validateResponseCode(response.errorCode, message: response.errorMessage)
 
-        return response.forums.map(ForumMapper.fromFollowedForum)
+        let forums = response.forums.map(ForumMapper.fromFollowedForum)
+        // The only endpoint that returns avatars for the whole followed list.
+        // Handing them to the index is what lets a profile page show them.
+        let storedAvatarCount = ForumAvatarIndex.shared.store(forums: forums)
+        await AppLog.shared.record(
+            .info,
+            "关注吧头像",
+            "关注的吧列表 \(forums.count) 条，存入 \(storedAvatarCount) 个头像"
+        )
+        return forums
     }
 
     func forumThreads(
@@ -661,6 +660,61 @@ extension TiebaAPI {
         guard response.hasData else { throw TiebaAPIError.emptyResponse }
         try TiebaResponseValidator.validateParent(response.data, threadID: threadID, postID: postID)
         return PostMapper.subpostPage(from: response, requestedPage: page)
+    }
+
+    /// The floor that holds a 楼中楼 reply.
+    ///
+    /// The reply feed identifies a 楼中楼 only by its own post ID and carries no
+    /// parent floor with it, and that ID is not a floor, so a reader handed the
+    /// ID has nothing to scroll to. The service resolves a post ID inside a
+    /// thread to the floor it belongs to, so the reply ID is sent as both the
+    /// post to locate (`pid`) and the reply to open (`spid`); the answer's
+    /// `post` is then the parent floor.
+    func subpostLocation(
+        account: Account?,
+        threadID: Int64,
+        forumID: Int64,
+        subpostID: UInt64
+    ) async throws -> SubpostLocation? {
+        guard subpostID > 0, threadID > 0, forumID > 0 else { return nil }
+        let requestSubpostID = try TiebaRequestValuePolicy.signedIdentifier(subpostID)
+        var requestData = Tieba_PbFloor_PbFloorRequestData()
+        requestData.common = requestBuilder.common(account: account, version: .threadRead)
+        requestData.forumID = forumID
+        requestData.kz = threadID
+        requestData.pid = requestSubpostID
+        requestData.spid = requestSubpostID
+        requestData.pn = try TiebaRequestValuePolicy.signedPage(1)
+        requestData.scrDip = requestBuilder.screenScale
+        requestData.scrH = Int32(requestBuilder.screenHeight)
+        requestData.scrW = Int32(requestBuilder.screenWidth)
+        requestData.isCommReverse = 0
+        requestData.oriUgcType = 0
+
+        var request = Tieba_PbFloor_PbFloorRequest()
+        request.data = requestData
+
+        let multipart = try requestBuilder.multipart(
+            protobuf: request,
+            account: account,
+            includeSToken: false
+        )
+        let response = try await client.postProtobuf(
+            .pbFloor,
+            body: multipart.body,
+            contentType: multipart.contentType,
+            headers: ["User-Agent": requestData.common.userAgent],
+            as: Tieba_PbFloor_PbFloorResponse.self
+        )
+        try validateTiebaError(response.error)
+        guard response.hasData, response.data.hasPost else { return nil }
+        let floorPost = response.data.post
+        // The service answers with a floor, never with the 楼中楼 itself. A reply
+        // ID coming back means it resolved `pid` to the reply, and that ID cannot
+        // be used as a scroll target, so the location stays unknown.
+        guard floorPost.id > 0, floorPost.id != subpostID else { return nil }
+        try TiebaResponseValidator.validateParent(response.data, threadID: threadID, postID: floorPost.id)
+        return SubpostLocation(floorPostID: floorPost.id, floor: Int(floorPost.floor))
     }
 
     static func shouldFallbackFromForumProtobuf(_ error: Error) -> Bool {

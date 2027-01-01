@@ -15,6 +15,9 @@ struct ThreadDetailView: View {
     let threadID: Int64
     let forumID: Int64?
     let initialPostID: UInt64?
+    /// A 楼中楼 reply to locate at its parent floor. It is not a floor itself,
+    /// so the floor holding it is resolved once the first page lands.
+    let initialSubpostID: UInt64?
     let initialDestination: ThreadDetailInitialDestination?
     private let mainPostFallback: ThreadMainPostFallback?
     private let ownThreadDeletionTarget: OwnThreadDeletionTarget?
@@ -61,6 +64,9 @@ struct ThreadDetailView: View {
     @State private var readingTrackingState = ThreadReadingTrackingState()
     @State private var legacyReadingViewportState = ThreadLegacyReadingViewportState()
     @State private var didResolveSavedReadingPosition = false
+    @State private var didResolveInitialSubpost = false
+    @State private var highlightedPostID: UInt64?
+    @State private var highlightClearTask: Task<Void, Never>?
     @State private var scrollRequest: ThreadPostScrollRequest?
     @State private var preciseScrollSession: ThreadPreciseScrollSession?
     @State private var preciseScrollTask: Task<Void, Never>?
@@ -98,6 +104,7 @@ struct ThreadDetailView: View {
         threadID: Int64,
         forumID: Int64? = nil,
         initialPostID: UInt64? = nil,
+        initialSubpostID: UInt64? = nil,
         initialDestination: ThreadDetailInitialDestination? = nil,
         ownThreadDeletionTarget: OwnThreadDeletionTarget? = nil,
         mainPostFallback: ThreadMainPostFallback? = nil,
@@ -111,6 +118,7 @@ struct ThreadDetailView: View {
         self.threadID = threadID
         self.forumID = forumID
         self.initialPostID = initialPostID
+        self.initialSubpostID = initialSubpostID
         self.initialDestination = initialDestination
         self.mainPostFallback = mainPostFallback
         self.ownThreadDeletionTarget = ownThreadDeletionTarget
@@ -393,6 +401,7 @@ struct ThreadDetailView: View {
         guard didLoad == false else { return }
         applyDefaultReplySortIfNeeded()
         await reload()
+        await locateInitialSubpostIfNeeded()
     }
 
     private func resetForAccountChange() {
@@ -429,6 +438,8 @@ struct ThreadDetailView: View {
         pendingPostTarget = initialPostID.map(ThreadPostTarget.explicit)
         pendingInitialDestination = initialDestination
         didResolveSavedReadingPosition = false
+        didResolveInitialSubpost = false
+        cancelPostHighlight()
         readingBannerClearance = 0
         hideRestoredReadingBanner()
         cancelPreciseScroll()
@@ -595,6 +606,7 @@ struct ThreadDetailView: View {
                 )
                 .equatable()
                 .padding(.bottom, TiebaPureTheme.Spacing.xs)
+                .readerTargetHighlight(highlightedPostID == mainPost.id)
                 .threadPreciseScrollAnchor(
                     post: mainPost,
                     isEnabled: preciseScrollSession?.postID == mainPost.id
@@ -669,6 +681,7 @@ struct ThreadDetailView: View {
                         : nil
                 )
                 .equatable()
+                .readerTargetHighlight(highlightedPostID == post.id)
                 .threadPreciseScrollAnchor(
                     post: post,
                     isEnabled: preciseScrollSession?.postID == post.id
@@ -1460,6 +1473,7 @@ struct ThreadDetailView: View {
         guard didResolveSavedReadingPosition == false else { return }
         didResolveSavedReadingPosition = true
         guard initialPostID == nil,
+              initialSubpostID == nil,
               initialDestination == nil,
               pendingPostTarget == nil,
               let position = localThreadLibraryStore.position(for: threadID) else { return }
@@ -1475,7 +1489,7 @@ struct ThreadDetailView: View {
         didApplyDefaultReplySort = true
         sortType = ThreadInitialReplySortPolicy.resolve(
             defaultReplySort: readingPreferences.defaultReplySort,
-            initialPostID: initialPostID
+            initialPostID: initialPostID ?? initialSubpostID
         )
     }
 
@@ -1503,6 +1517,91 @@ struct ThreadDetailView: View {
     private func requestScroll(to postID: UInt64) {
         guard postID > 0 else { return }
         scrollRequest = ThreadPostScrollRequest(id: UUID(), postID: postID)
+    }
+
+    /// The reply feed carries no parent floor, so the loaded page is searched
+    /// first — a floor's payload previews its own 楼中楼 — and only a miss asks
+    /// the service which floor owns the reply. A floor the service names but the
+    /// page does not hold is fetched once by post ID before giving up, and giving
+    /// up only means the thread stays where it opened.
+    private func locateInitialSubpostIfNeeded() async {
+        guard didResolveInitialSubpost == false,
+              let target = initialSubpostID,
+              target > 0 else { return }
+        didResolveInitialSubpost = true
+
+        if let floorPost = postHoldingSubpost(target) {
+            presentLocatedSubpost(target, floorPost: floorPost)
+            return
+        }
+
+        guard let resolvedForumID else {
+            return
+        }
+
+        let location: SubpostLocation?
+        do {
+            location = try await environment.api.subpostLocation(
+                account: account,
+                threadID: threadID,
+                forumID: resolvedForumID,
+                subpostID: target
+            )
+        } catch {
+            return
+        }
+        guard let location else {
+            return
+        }
+        guard Task.isCancelled == false else { return }
+
+        if let floorPost = post(withID: location.floorPostID) {
+            presentLocatedSubpost(target, floorPost: floorPost)
+            return
+        }
+
+        pendingPostTarget = .explicit(location.floorPostID)
+        await reload()
+        guard Task.isCancelled == false else { return }
+        guard let floorPost = post(withID: location.floorPostID) else {
+            return
+        }
+        presentLocatedSubpost(target, floorPost: floorPost)
+    }
+
+    /// The floor whose payload already previews this 楼中楼 reply.
+    private func postHoldingSubpost(_ subpostID: UInt64) -> Post? {
+        let candidates = posts + (mainPost.map { [$0] } ?? [])
+        return candidates.first { post in
+            post.previewSubposts.contains { $0.id == subpostID }
+        }
+    }
+
+    private func post(withID postID: UInt64) -> Post? {
+        if mainPost?.id == postID { return mainPost }
+        return posts.first { $0.id == postID }
+    }
+
+    private func presentLocatedSubpost(
+        _ subpostID: UInt64,
+        floorPost: Post
+    ) {
+        requestScroll(to: floorPost.id)
+        highlightedPostID = floorPost.id
+        highlightClearTask?.cancel()
+        highlightClearTask = Task {
+            try? await Task.sleep(nanoseconds: 5_000_000_000)
+            guard Task.isCancelled == false else { return }
+            highlightedPostID = nil
+        }
+        selectedSubpostPost = floorPost
+        pendingSubpostInitialID = subpostID
+    }
+
+    private func cancelPostHighlight() {
+        highlightClearTask?.cancel()
+        highlightClearTask = nil
+        highlightedPostID = nil
     }
 
     private func requestInitialDestinationScrollIfReady() {
@@ -2621,18 +2720,19 @@ private struct ReplyControlBar: View {
 
     var body: some View {
         ViewThatFits(in: .horizontal) {
-            HStack(spacing: TiebaPureTheme.Spacing.sm) {
+            // A single flexible gap keeps both groups readable on compact phones.
+            HStack(spacing: 0) {
                 filterControls
-                Spacer(minLength: TiebaPureTheme.Spacing.sm)
+                Spacer(minLength: TiebaPureTheme.Spacing.xs)
                 sortControls
             }
-            VStack(alignment: .leading, spacing: TiebaPureTheme.Spacing.xs) {
+            VStack(spacing: TiebaPureTheme.Spacing.xs) {
                 filterControls
                 sortControls
             }
         }
         .padding(.horizontal, TiebaPureTheme.Spacing.md)
-        .frame(minHeight: controlHeight, alignment: .center)
+        .frame(maxWidth: .infinity, minHeight: controlHeight, alignment: .center)
         .background { controlBackground }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("thread-reply-control-bar")
@@ -2843,6 +2943,11 @@ private struct SubpostListSheet: View {
     @State private var composerRoute: ContentComposerRoute?
     @State private var contentActionError: String?
     @State private var pendingSubmittedSubpostID: UInt64?
+    /// The 楼中楼 the sheet was opened at, ringed for a few seconds so a jump
+    /// from a reply list lands on something visible rather than a loaded page.
+    @State private var pendingInitialScrollID: UInt64?
+    @State private var highlightedSubpostID: UInt64?
+    @State private var highlightClearTask: Task<Void, Never>?
     @State private var hasPendingSubmission = false
     @State private var pendingSubmissionAccount: Account?
     @State private var pendingSubmissionRouteID: UUID?
@@ -2867,6 +2972,7 @@ private struct SubpostListSheet: View {
         self.onInteractiveDismiss = onInteractiveDismiss
         _post = State(initialValue: post)
         _pendingSubmittedSubpostID = State(initialValue: initialSubpostID)
+        _pendingInitialScrollID = State(initialValue: initialSubpostID)
     }
 
     var body: some View {
@@ -2885,69 +2991,82 @@ private struct SubpostListSheet: View {
                         }
                     }
                 } else {
-                    ScrollView {
-                        LazyVStack(spacing: 0) {
-                            parentPostCard
+                    ScrollViewReader { proxy in
+                        ScrollView {
+                            LazyVStack(spacing: 0) {
+                                parentPostCard
 
-                            SubpostSectionSeparator()
+                                SubpostSectionSeparator()
 
-                            ForEach(subposts.indexedRows, id: \.element.id) { index, subpost in
-                                SubpostRowView(
-                                    subpost: subpost,
-                                    threadAuthorID: threadAuthorID,
-                                    onOpenUser: openUser,
-                                    isLikeUpdating: updatingLikeIDs.contains(subpost.id),
-                                    onToggleLike: contentSubmissionSettingsStore.likesEnabled
-                                        ? { toggleSubpostLike(subpost) }
-                                        : nil,
-                                    onReply: contentSubmissionSettingsStore.repliesEnabled
-                                        ? { openSubpostReplyComposer(subpost) }
-                                        : nil
-                                )
-                                    .onAppear {
-                                        guard PaginationPrefetchPolicy.shouldLoadMore(
-                                            currentIndex: index,
-                                            totalCount: subposts.count
-                                        ) else { return }
+                                ForEach(subposts.indexedRows, id: \.element.id) { index, subpost in
+                                    SubpostRowView(
+                                        subpost: subpost,
+                                        threadAuthorID: threadAuthorID,
+                                        onOpenUser: openUser,
+                                        isLikeUpdating: updatingLikeIDs.contains(subpost.id),
+                                        onToggleLike: contentSubmissionSettingsStore.likesEnabled
+                                            ? { toggleSubpostLike(subpost) }
+                                            : nil,
+                                        onReply: contentSubmissionSettingsStore.repliesEnabled
+                                            ? { openSubpostReplyComposer(subpost) }
+                                            : nil
+                                    )
+                                        .id(subpost.id)
+                                        .readerTargetHighlight(highlightedSubpostID == subpost.id)
+                                        .onAppear {
+                                            guard PaginationPrefetchPolicy.shouldLoadMore(
+                                                currentIndex: index,
+                                                totalCount: subposts.count
+                                            ) else { return }
+                                            Task { await loadMore() }
+                                        }
+                                }
+
+                                if isLoading, didLoad {
+                                    ProgressView()
+                                        .padding(TiebaPureTheme.Spacing.md)
+                                }
+
+                                if let errorMessage {
+                                    InlineLoadErrorView(message: errorMessage) {
+                                        Task {
+                                            if nextPage <= 1 { await reload() } else { await loadMore() }
+                                        }
+                                    }
+                                } else if hasMore, isLoading == false, didLoad {
+                                    Button {
                                         Task { await loadMore() }
+                                    } label: {
+                                        Text("加载更多楼中楼回复")
+                                            .font(.footnote)
+                                            .foregroundStyle(.secondary)
+                                            .frame(maxWidth: .infinity)
                                     }
-                            }
-
-                            if isLoading, didLoad {
-                                ProgressView()
-                                    .padding(TiebaPureTheme.Spacing.md)
-                            }
-
-                            if let errorMessage {
-                                InlineLoadErrorView(message: errorMessage) {
-                                    Task {
-                                        if nextPage <= 1 { await reload() } else { await loadMore() }
-                                    }
+                                    .buttonStyle(.plain)
+                                    .minTouchTarget()
+                                    .padding(.vertical, TiebaPureTheme.Spacing.xs)
+                                    .accessibilityIdentifier("subposts-load-more")
                                 }
-                            } else if hasMore, isLoading == false, didLoad {
-                                Button {
-                                    Task { await loadMore() }
-                                } label: {
-                                    Text("加载更多楼中楼回复")
-                                        .font(.footnote)
-                                        .foregroundStyle(.secondary)
-                                        .frame(maxWidth: .infinity)
-                                }
-                                .buttonStyle(.plain)
-                                .minTouchTarget()
-                                .padding(.vertical, TiebaPureTheme.Spacing.xs)
-                                .accessibilityIdentifier("subposts-load-more")
-                            }
 
-                            Color.clear
-                                .frame(height: 24)
-                                .accessibilityHidden(true)
+                                Color.clear
+                                    .frame(height: 24)
+                                    .accessibilityHidden(true)
+                            }
+                            .modifier(SubpostSheetRowInteraction())
+                            .readableWidth()
                         }
-                        .modifier(SubpostSheetRowInteraction())
-                        .readableWidth()
+                        .subpostSheetScrollTelemetry()
+                        .background(TiebaPureTheme.ColorToken.readerGroupedBackground)
+                        .task(id: loadedTargetID) {
+                            guard let id = loadedTargetID else { return }
+                            await Task.yield()
+                            guard !Task.isCancelled, loadedTargetID == id else { return }
+                            proxy.scrollTo(id, anchor: .center)
+                            pendingInitialScrollID = nil
+                            highlightedSubpostID = id
+                            scheduleSubpostHighlightClear()
+                        }
                     }
-                    .subpostSheetScrollTelemetry()
-                    .background(TiebaPureTheme.ColorToken.readerGroupedBackground)
                 }
                 }
                 .navigationTitle(SubpostSheetTitle.text(
@@ -3033,6 +3152,8 @@ private struct SubpostListSheet: View {
             }
             .onDisappear {
                 cancelSubmissionReload()
+                highlightClearTask?.cancel()
+                highlightedSubpostID = nil
                 loadTask?.cancel()
                 requestGeneration += 1
                 isLoading = false
@@ -3045,6 +3166,11 @@ private struct SubpostListSheet: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .background(Color(uiColor: .systemBackground))
         }
+    }
+
+    private var loadedTargetID: UInt64? {
+        guard let id = pendingInitialScrollID, subposts.contains(where: { $0.id == id }) else { return nil }
+        return id
     }
 
     private var parentPostCard: some View {
@@ -3195,6 +3321,19 @@ private struct SubpostListSheet: View {
         )
     }
 
+    /// The ring is a landing marker, not a state: it fades on its own so a
+    /// sheet opened again later does not keep claiming one reply is special.
+    private func scheduleSubpostHighlightClear() {
+        guard let highlightedSubpostID else { return }
+        highlightClearTask?.cancel()
+        highlightClearTask = Task {
+            try? await Task.sleep(nanoseconds: 5_000_000_000)
+            guard Task.isCancelled == false,
+                  self.highlightedSubpostID == highlightedSubpostID else { return }
+            self.highlightedSubpostID = nil
+        }
+    }
+
     private func openUser(_ user: UserSummary) {
         cancelUserResolution()
         userResolutionError = nil
@@ -3283,10 +3422,15 @@ private struct SubpostListSheet: View {
             let visibleSubposts = loaded.items.filter(TiebaContentFilter.shouldKeep(subpost:))
             let inserted = subposts.mergePage(visibleSubposts, replacing: requestedPage == 1)
             if requestedPage == 1 { pendingSubmittedSubpostID = nil }
-            hasMore = loaded.nextPage != nil
-            if let next = loaded.nextPage { nextPage = next }
+            hasMore = loaded.nextPage.map { $0 > requestedPage } ?? false
+            if hasMore, let next = loaded.nextPage { nextPage = next }
+            let seeksTarget = pendingInitialScrollID.map { target in
+                !subposts.contains { $0.id == target } && !loaded.items.contains { $0.id == target }
+            } ?? false
+            // Some responses start at page one even with a target ID. Look
+            // ahead within the existing limit, leaving further pages manual.
             continuation = LocallyFilteredPaginationPolicy.decision(
-                visibleItemCount: inserted.count,
+                visibleItemCount: seeksTarget ? 0 : inserted.count,
                 serverHasMore: hasMore,
                 consecutiveHiddenPageCount: consecutiveHiddenPageCount
             )

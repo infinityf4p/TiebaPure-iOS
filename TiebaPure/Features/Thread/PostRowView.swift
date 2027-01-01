@@ -238,7 +238,7 @@ struct UserHeaderView: View {
                     .frame(minWidth: 44, minHeight: 44, alignment: .trailing)
                     .contentShape(Rectangle())
                 }
-                .buttonStyle(.plain)
+                .modifier(PostRowButtonAppearance())
                 .disabled(isLikeUpdating)
                 .accessibilityLabel(isLiked ? "取消点赞" : "点赞")
                 .accessibilityValue("当前\(trailingLikeCount)个赞")
@@ -288,7 +288,7 @@ struct UserHeaderView: View {
                 content
                     .contentShape(Rectangle())
             }
-            .buttonStyle(.plain)
+            .modifier(PostRowButtonAppearance())
             .frame(minHeight: 44)
             .contentShape(Rectangle())
             .accessibilityLabel("查看用户\(author.displayNameResolved)的主页")
@@ -462,7 +462,7 @@ struct ThreadPostMetadataView: View {
                             )
                             .contentShape(Rectangle())
                     }
-                    .buttonStyle(.plain)
+                    .modifier(PostRowButtonAppearance())
                     .contentShape(
                         .interaction,
                         Rectangle().inset(by: -placement.hitExpansion)
