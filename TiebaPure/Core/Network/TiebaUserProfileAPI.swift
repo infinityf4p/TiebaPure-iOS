@@ -278,6 +278,39 @@ extension TiebaAPI {
             user: user,
             requestBuilder: requestBuilder
         )
+        let loaded = try await profileUser(account: account, context: context)
+        let author: Tieba_User
+        if let loaded {
+            guard user.id <= 0 || loaded.id == user.id else {
+                throw TiebaHTTPError.invalidResponse
+            }
+            author = loaded
+        } else {
+            // A successful lookup by ID can omit the user. Try only the portrait
+            // from this same author, with the same session and a verified ID.
+            let portrait = user.portrait.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !context.isCurrentUser, user.id > 0, !portrait.isEmpty else {
+                throw UserProfileAPIError.missingProfile
+            }
+            try Task.checkCancellation()
+            var alternate = context
+            alternate.request.data.clearFriendUid()
+            alternate.request.data.friendUidPortrait = portrait
+            guard let recovered = try await profileUser(account: account, context: alternate) else {
+                throw UserProfileAPIError.missingProfile
+            }
+            guard recovered.id == user.id else { throw TiebaHTTPError.invalidResponse }
+            author = recovered
+        }
+        return UserProfileMapper.profile(
+            from: author,
+            fallback: user,
+            isCurrentUser: account.flatMap { Int64($0.uid) } == author.id
+        )
+    }
+
+    private func profileUser(account: Account?, context: UserProfileRequestContext) async throws -> Tieba_User? {
+        try Task.checkCancellation()
         let multipart = try requestBuilder.multipart(
             protobuf: context.request,
             account: account,
@@ -294,14 +327,8 @@ extension TiebaAPI {
             code: Int(response.error.errorCode),
             message: response.error.userMsg.isEmpty ? response.error.errorMsg : response.error.userMsg
         )
-        guard response.hasData, response.data.hasUser else {
-            throw UserProfileAPIError.missingProfile
-        }
-        return UserProfileMapper.profile(
-            from: response.data.user,
-            fallback: user,
-            isCurrentUser: context.isCurrentUser
-        )
+        guard response.hasData, response.data.hasUser, response.data.user.id > 0 else { return nil }
+        return response.data.user
     }
 
     func userThreads(account: Account?, userID: Int64, page: Int) async throws -> UserThreadsPage {

@@ -367,6 +367,30 @@ final class TiebaPureUITests: XCTestCase {
         attachScreenshot(named: "fixture-public-user-profile-dark-long-name")
     }
 
+    func testMissingProfileStillOpensPublicPostsAndRetriesWithoutShowingActions() {
+        let app = launchApp(scenario: "missingProfileOnce")
+        openFirstThread(in: app)
+        app.buttons["thread-main-user-button"].tap()
+        let partial = app.staticTexts["user-profile-public-posts-author"]
+        XCTAssertTrue(partial.waitForExistence(timeout: 8))
+        XCTAssertTrue(app.buttons["user-profile-thread-row-1001"].waitForExistence(timeout: 8))
+        XCTAssertFalse(app.buttons["user-profile-follow-button"].exists)
+        XCTAssertFalse(app.buttons["user-profile-forums-tab"].exists)
+        attachScreenshot(named: "fixture-profile-public-posts-only")
+        app.buttons["重试"].firstMatch.tap()
+        XCTAssertTrue(app.buttons["user-profile-follow-button"].waitForExistence(timeout: 8))
+        XCTAssertFalse(partial.exists)
+    }
+
+    func testMissingProfileRespectsPrivatePosts() {
+        let app = launchApp(scenario: "missingProfilePrivatePosts")
+        openFirstThread(in: app)
+        app.buttons["thread-main-user-button"].tap()
+        XCTAssertTrue(app.descendants(matching: .any)["user-profile-private-posts"].waitForExistence(timeout: 8))
+        XCTAssertFalse(app.buttons["user-profile-thread-row-1001"].exists)
+        XCTAssertFalse(app.buttons["user-profile-follow-button"].exists)
+    }
+
     func testPrivateUserProfileShowsExplicitPrivacyStates() {
         let app = launchApp(scenario: "privateProfile")
         openFirstThread(in: app)

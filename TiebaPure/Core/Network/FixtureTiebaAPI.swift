@@ -23,6 +23,8 @@ enum FixtureScenario: String {
     case unnumberedSubposts
     case imageGesture
     case privateProfile
+    case missingProfileOnce
+    case missingProfilePrivatePosts
     case profileManagement
     case forumPinned
     case forumIDOnly
@@ -533,6 +535,10 @@ struct FixtureTiebaAPI: TiebaAPIService {
 
     func userProfile(account: Account?, user: UserSummary) async throws -> UserProfile {
         try await prepare()
+        if scenario == .missingProfilePrivatePosts { throw UserProfileAPIError.missingProfile }
+        if scenario == .missingProfileOnce, await state.isFirstProfileRequest() {
+            throw UserProfileAPIError.missingProfile
+        }
         let profileEdit: UserProfileEditRequest?
         if let account {
             profileEdit = await state.profileEdit(accountID: account.id)
@@ -862,7 +868,7 @@ struct FixtureTiebaAPI: TiebaAPIService {
 
     func userThreads(account: Account?, userID: Int64, page: Int) async throws -> UserThreadsPage {
         try await prepare(page: page)
-        if scenario == .privateProfile {
+        if scenario == .privateProfile || scenario == .missingProfilePrivatePosts {
             return UserThreadsPage(
                 threads: [],
                 currentPage: page,
@@ -1414,6 +1420,13 @@ private actor FixtureRequestState {
     func isFirstTechRequest() -> Bool {
         defer { hasRequestedTech = true }
         return !hasRequestedTech
+    }
+
+    private var hasRequestedProfile = false
+
+    func isFirstProfileRequest() -> Bool {
+        defer { hasRequestedProfile = true }
+        return !hasRequestedProfile
     }
 
     private var hasAttemptedLogin = false

@@ -1494,6 +1494,7 @@ private enum ProfileMutationStubMode: Sendable {
     case businessError
     case sessionExpired
     case finalResponse(Data)
+    case profileResponses([Data])
     case transportFailure
     case decodeFailure
     case holdFinalRequest
@@ -1552,6 +1553,13 @@ private final class ProfileMutationURLProtocol: URLProtocol {
         switch url.path {
         case "/c/s/login":
             respond(Data(#"{"error_code":"0","anti":{"tbs":"fresh-tbs"}}"#.utf8))
+        case "/c/u/user/profile":
+            guard case .profileResponses(let payloads) = mode,
+                  let index = Self.records(id: id).indices.last, payloads.indices.contains(index) else {
+                client?.urlProtocol(self, didFailWithError: URLError(.badServerResponse))
+                return
+            }
+            respond(payloads[index])
         case "/c/f/pb/floor":
             // The floor lookup that turns a 楼中楼 reply ID into its parent floor.
             switch mode {
@@ -1576,6 +1584,8 @@ private final class ProfileMutationURLProtocol: URLProtocol {
                 client?.urlProtocol(self, didFailWithError: URLError(.networkConnectionLost))
             case .decodeFailure:
                 respond(Data("{".utf8))
+            case .profileResponses:
+                client?.urlProtocol(self, didFailWithError: URLError(.unsupportedURL))
             case .holdFinalRequest:
                 break
             }
@@ -1691,6 +1701,71 @@ extension UserProfileMutationTests {
                 XCTAssertNil(answer, "lookup should refuse a mismatched \(which == 1 ? "post.tid" : "thread.id")")
             } catch TiebaHTTPError.invalidResponse {
                 continue
+            }
+        }
+    }
+}
+
+extension UserProfileMutationTests {
+    private func profilePayload(id: Int64? = nil, status: Int32 = 0, hasData: Bool = true) throws -> Data {
+        var response = Tiebapure_Profile_UserProfileResponse()
+        response.error.errorCode = status
+        if hasData { response.data = Tiebapure_Profile_UserProfileResponseData() }
+        if let id { response.data.user.id = id }
+        return try response.serializedData()
+    }
+
+    func testEmptyProfileRecoversByPortraitOnlyForTheSameAuthor() async throws {
+        let target = UserSummary(id: 99, name: "reader", displayName: "作者", portrait: "known-portrait")
+        for account in [nil, Self.account] {
+            for empty in try [profilePayload(hasData: false), profilePayload(), profilePayload(id: 0)] {
+                let harness = makeAPI(mode: .profileResponses([empty, try profilePayload(id: target.id)]))
+                defer { ProfileMutationURLProtocol.remove(id: harness.id) }
+                let profile = try await harness.api.userProfile(account: account, user: target)
+                XCTAssertEqual(profile.user.id, target.id)
+                XCTAssertFalse(profile.isCurrentUser)
+                let records = ProfileMutationURLProtocol.records(id: harness.id)
+                XCTAssertEqual(records.map(\.path), ["/c/u/user/profile", "/c/u/user/profile"])
+                let first = try XCTUnwrap(records.first?.body)
+                let last = try XCTUnwrap(records.last?.body)
+                XCTAssertNil(first.range(of: Data(target.portrait.utf8)))
+                XCTAssertNotNil(last.range(of: Data(target.portrait.utf8)))
+            }
+        }
+    }
+
+    func testProfilesNeverAcceptAMismatchedAuthorOrFallbackOnSessionErrors() async throws {
+        let target = UserSummary(id: 99, name: "reader", displayName: "作者", portrait: "known-portrait")
+        let mismatch = try profilePayload(id: 98)
+        let missing = try profilePayload()
+        let expired = try profilePayload(status: 110001)
+        for responses in [[mismatch], [missing, mismatch], [expired], [missing, expired], [missing, missing]] {
+            let harness = makeAPI(mode: .profileResponses(responses))
+            defer { ProfileMutationURLProtocol.remove(id: harness.id) }
+            do {
+                _ = try await harness.api.userProfile(account: Self.account, user: target)
+                XCTFail("An unverified profile must never be shown")
+            } catch TiebaAPIError.sessionExpired {
+                XCTAssertEqual(responses.last, expired)
+            } catch TiebaHTTPError.invalidResponse {
+                XCTAssertEqual(responses.last, mismatch)
+            } catch UserProfileAPIError.missingProfile {
+                XCTAssertEqual(responses.last, missing)
+            }
+            XCTAssertEqual(ProfileMutationURLProtocol.records(id: harness.id).count, responses.count)
+        }
+    }
+
+    func testNoProfileRetryForSelfOrMissingLookupKeys() async throws {
+        for (uid, portrait) in [(42, "self"), (99, "  "), (0, "portrait-only")] {
+            let harness = makeAPI(mode: .profileResponses([try profilePayload()]))
+            defer { ProfileMutationURLProtocol.remove(id: harness.id) }
+            let target = UserSummary(id: Int64(uid), name: "reader", displayName: "作者", portrait: portrait)
+            do {
+                _ = try await harness.api.userProfile(account: Self.account, user: target)
+                XCTFail("Missing data must remain an explicit failure")
+            } catch UserProfileAPIError.missingProfile {
+                XCTAssertEqual(ProfileMutationURLProtocol.records(id: harness.id).count, 1)
             }
         }
     }
